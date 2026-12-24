@@ -1936,7 +1936,11 @@ export class BeaconChain implements IBeaconChain {
       });
     }
 
-    return getJustifiedBalances(state);
+    // A state of the next epoch still has the core of the checkpoint, unless the checkpoint is from before Izar
+    const isCoreAvailable =
+      state.epoch === checkpoint.epoch + 1 &&
+      isForkPostIzar(this.config.getForkName(computeStartSlotAtEpoch(checkpoint.epoch)));
+    return getJustifiedBalances(state, isCoreAvailable ? checkpoint.epoch : state.epoch);
   }
 
   /**

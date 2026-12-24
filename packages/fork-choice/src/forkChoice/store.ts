@@ -1,6 +1,6 @@
 import {isForkPostIzar} from "@lodestar/params";
 import {EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
-import {RootHex, Slot, ValidatorIndex, phase0} from "@lodestar/types";
+import {Epoch, RootHex, Slot, ValidatorIndex, phase0} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {ForkChoiceStateGetter, IFastConfirmationStore} from "./fastConfirmation/types.js";
 import {CheckpointWithBalance, CheckpointWithTotalBalance, PtcQuorumEvent} from "./interface.js";
@@ -193,9 +193,10 @@ export function computeTotalBalance(balances: EffectiveBalanceIncrements): numbe
   return totalBalance;
 }
 
-export function getJustifiedBalances(state: IBeaconStateView): JustifiedBalances {
+/** `coreEpoch` differs from the epoch of `state` if the state of the justified checkpoint is not at hand */
+export function getJustifiedBalances(state: IBeaconStateView, coreEpoch: Epoch = state.epoch): JustifiedBalances {
   return {
     balances: state.getEffectiveBalanceIncrementsZeroInactive(),
-    ...(isForkPostIzar(state.forkName) ? {core: state.getAttestingSet(state.epoch).core} : {}),
+    ...(isForkPostIzar(state.forkName) ? {core: state.getAttestingSet(coreEpoch).core} : {}),
   };
 }
