@@ -14,9 +14,7 @@ import {
   MAX_ATTESTER_SLASHINGS_IZAR,
   MAX_COMMITTEES_PER_SLOT,
   MAX_PROPOSER_SLASHINGS,
-  MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD,
   MAX_VALIDATORS_PER_COMMITTEE,
-  MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
   MIN_SEED_LOOKAHEAD,
   PTC_SIZE_IZAR,
   SLOTS_PER_EPOCH,
@@ -211,35 +209,6 @@ export const SignedExecutionPayloadBid = new ContainerType(
   {typeName: "SignedExecutionPayloadBid", jsonCase: "eth2"}
 );
 
-// The system contract verifies the signature of a voluntary exit, so its request carries none
-export const VoluntaryExitRequest = new ContainerType(
-  {
-    pubkey: XMSSPubkey,
-  },
-  {typeName: "VoluntaryExitRequest", jsonCase: "eth2"}
-);
-
-// [New in Izar:EIP8148]
-export const SetSweepThresholdRequest = new ContainerType(
-  {
-    sourceAddress: ExecutionAddress,
-    validatorPubkey: XMSSPubkey,
-    // An EL request can carry any uint64, and processing ignores one above MAX_EFFECTIVE_BALANCE_IZAR
-    threshold: UintBn64,
-  },
-  {typeName: "SetSweepThresholdRequest", jsonCase: "eth2"}
-);
-
-export const SweepThresholdRequests = new ProgressiveListCompositeType(SetSweepThresholdRequest, {
-  typeName: "SweepThresholdRequests",
-  limit: MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD,
-});
-
-export const VoluntaryExitRequests = new ProgressiveListCompositeType(VoluntaryExitRequest, {
-  typeName: "VoluntaryExitRequests",
-  limit: MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD,
-});
-
 export const AttestingSetIndices = new ProgressiveListBasicType(ValidatorIndex, {
   typeName: "AttestingSetIndices",
   limit: ATTESTING_SET_LIMIT,
@@ -259,15 +228,7 @@ export const AttestingSets = new VectorCompositeType(AttestingSet, ATTESTING_SET
 
 // The PQ registration requests stay so the first block after the upgrade can carry those of a
 // full parent from before it
-export const ExecutionRequests = new ProgressiveContainerType(
-  {
-    ...hezeSsz.ExecutionRequests.fields,
-    voluntaryExits: VoluntaryExitRequests,
-    sweepThresholds: SweepThresholdRequests,
-  },
-  activeFields(9),
-  {typeName: "ExecutionRequests", jsonCase: "eth2"}
-);
+export const ExecutionRequests = hezeSsz.ExecutionRequests;
 
 export const NewPayloadRequest = new ProgressiveContainerType(
   {
@@ -338,7 +299,7 @@ export const BeaconBlockBody = new ProgressiveContainerType(
     signedExecutionPayloadBid: SignedExecutionPayloadBid,
     parentExecutionRequests: ExecutionRequests,
   },
-  // [Modified in PQ:EIP8390:EIP8530:EIP8531] gaps keep the surviving generalized indices stable
+  // [Modified in Izar:EIP8390:EIP8530] gaps keep the surviving generalized indices stable
   activeFields(13, [1, 6, 7, 8, 9, 11]),
   {typeName: "BeaconBlockBody", jsonCase: "eth2", cachePermanentRootStruct: true}
 );

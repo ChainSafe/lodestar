@@ -257,7 +257,7 @@ export function getCoreTopicsAtFork(
 ): GossipTopicTypeMap[keyof GossipTopicTypeMap][] {
   // Common topics for all forks
   const topics: GossipTopicTypeMap[keyof GossipTopicTypeMap][] = [{type: GossipType.beacon_block}];
-  // [Modified in PQ:EIP8531:EIP8558] aggregation and voluntary exit messages are removed
+  // [Modified in Izar] aggregation and voluntary exit messages are removed
   if (!isForkPostIzar(fork)) {
     topics.push({type: GossipType.beacon_aggregate_and_proof}, {type: GossipType.voluntary_exit});
   }

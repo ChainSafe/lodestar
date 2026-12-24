@@ -169,7 +169,7 @@ describe("ValidatorStore with XMSS keys", () => {
     const store = await initStore();
     await expect(store.signAttestationSelectionProof(pubkey, slot)).rejects.toThrow("is not signed");
     await expect(store.signSyncCommitteeSignature(pubkey, 7, slot, Buffer.alloc(32))).rejects.toThrow("is not signed");
-    await expect(store.signVoluntaryExit(pubkey, 7, epoch, slot)).rejects.toThrow("Voluntary exits are not signed");
+    await expect(store.signVoluntaryExit(pubkey, 7, epoch, slot)).rejects.toThrow("Voluntary exits are removed");
     expect(await leafStore.nextLeaf(xmssPubkey, 0, 63)).toBe(1);
   });
 
