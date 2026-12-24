@@ -80,6 +80,8 @@ export enum BlockErrorCode {
   TOO_MANY_KZG_COMMITMENTS = "BLOCK_ERROR_TOO_MANY_KZG_COMMITMENTS",
   /** [izar] Block carries more attestation or attester slashing signatures than a block can */
   TOO_MANY_SIGNATURES = "BLOCK_ERROR_TOO_MANY_SIGNATURES",
+  /** [izar] An attestation or attester slashing of the block does not have one signature for each attester */
+  WRONG_SIGNATURE_COUNT = "BLOCK_ERROR_WRONG_SIGNATURE_COUNT",
   /** Bid parent block root does not match block parent root */
   BID_PARENT_ROOT_MISMATCH = "BLOCK_ERROR_BID_PARENT_ROOT_MISMATCH",
   /** The parent block's execution payload has been verified as invalid */
@@ -162,6 +164,7 @@ export type BlockErrorType =
       commitmentLimit: number;
     }
   | {code: BlockErrorCode.TOO_MANY_SIGNATURES; slot: Slot; root: RootHex}
+  | {code: BlockErrorCode.WRONG_SIGNATURE_COUNT; slot: Slot; root: RootHex}
   | {
       code: BlockErrorCode.BID_PARENT_ROOT_MISMATCH;
       slot: Slot;
