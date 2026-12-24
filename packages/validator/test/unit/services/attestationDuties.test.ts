@@ -225,6 +225,10 @@ describe("AttestationDutiesService", () => {
       await clock.tickEpochFns(epoch, controller.signal);
 
       expect(api.validator.getAttesterDuties).toHaveBeenCalledWith({epoch, indices: [existingCount]});
+      expect(validatorStore.isDoppelgangerSafe).toHaveBeenCalledWith(
+        toHexString(duties[existingCount].pubkey),
+        existingCount
+      );
       expect(dutiesService.getDutiesAtSlot(slot).map(({duty}) => duty)).toEqual(duties);
     }
   );

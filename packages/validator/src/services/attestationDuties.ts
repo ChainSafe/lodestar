@@ -260,7 +260,10 @@ export class AttestationDutiesService {
     const {dependentRoot} = res.meta();
     const relevantDuties = attesterDuties.filter((duty) => {
       const pubkeyHex = toPubkeyHex(duty.pubkey);
-      return this.validatorStore.hasVotingPubkey(pubkeyHex) && this.validatorStore.isDoppelgangerSafe(pubkeyHex);
+      return (
+        this.validatorStore.hasVotingPubkey(pubkeyHex) &&
+        this.validatorStore.isDoppelgangerSafe(pubkeyHex, duty.validatorIndex)
+      );
     });
 
     this.logger.debug("Downloaded attester duties", {epoch, dependentRoot, count: relevantDuties.length});

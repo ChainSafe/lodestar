@@ -154,7 +154,10 @@ export class PtcDutiesService {
     const {dependentRoot} = res.meta();
     const relevantDuties = ptcDuties.filter((duty) => {
       const pubkeyHex = toPubkeyHex(duty.pubkey);
-      return this.validatorStore.hasVotingPubkey(pubkeyHex) && this.validatorStore.isDoppelgangerSafe(pubkeyHex);
+      return (
+        this.validatorStore.hasVotingPubkey(pubkeyHex) &&
+        this.validatorStore.isDoppelgangerSafe(pubkeyHex, duty.validatorIndex)
+      );
     });
 
     this.logger.debug("Downloaded PTC duties", {epoch, dependentRoot, count: relevantDuties.length});

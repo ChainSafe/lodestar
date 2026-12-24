@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {afterEach, beforeAll, beforeEach, describe, expect, it} from "vitest";
+import {afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
 import {routes} from "@lodestar/api";
 import {ChainConfig, createBeaconConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
@@ -13,6 +13,7 @@ import {DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, DOMAIN_PTC_ATTESTER, SLO
 import {computeSigningRoot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {izar, phase0, ssz} from "@lodestar/types";
 import {toPubkeyHex} from "@lodestar/utils";
+import {DoppelgangerService} from "../../src/services/doppelgangerService.js";
 import {IndicesService} from "../../src/services/indices.js";
 import {Signer, SignerLocalXmss, SignerType, ValidatorStore} from "../../src/services/validatorStore.js";
 import {XmssLeafStore} from "../../src/slashingProtection/xmssLeaf.js";
@@ -66,7 +67,10 @@ describe("ValidatorStore with XMSS keys", () => {
     fs.rmSync(dbLocation, {recursive: true, force: true});
   });
 
-  async function initStore(customConfig: ChainConfig = izarAtGenesis): Promise<ValidatorStore> {
+  async function initStore(
+    customConfig: ChainConfig = izarAtGenesis,
+    doppelgangerService: DoppelgangerService | null = null
+  ): Promise<ValidatorStore> {
     const config = createBeaconConfig(customConfig, Buffer.alloc(32, 0xdd));
     const signers: Signer[] = [signer, {type: SignerType.Local, secretKey: blsSecretKey}];
     return ValidatorStore.init(
@@ -74,7 +78,7 @@ describe("ValidatorStore with XMSS keys", () => {
         config,
         slashingProtection: new SlashingProtectionMock(),
         indicesService: new IndicesService(testLogger(), getApiClientStub(), null),
-        doppelgangerService: null,
+        doppelgangerService,
         metrics: null,
         xmssLeafStore: leafStore,
       },
@@ -108,6 +112,15 @@ describe("ValidatorStore with XMSS keys", () => {
     expect(pubkey.subarray(0, pubkey.length - xmssPubkey.length)).toEqual(
       new Uint8Array(pubkey.length - xmssPubkey.length)
     );
+  });
+
+  it("is checked for doppelgangers from the Izar fork on, and its BLS key until then", async () => {
+    const registerValidator = vi.fn();
+    await initStore({...izarAtGenesis, IZAR_FORK_EPOCH: 5}, {
+      registerValidator,
+    } as Partial<DoppelgangerService> as DoppelgangerService);
+    expect(registerValidator).toHaveBeenCalledWith(toPubkeyHex(pubkey), {firstEpoch: 5});
+    expect(registerValidator).toHaveBeenCalledWith(toPubkeyHex(blsPubkey), {endEpoch: 5});
   });
 
   it("signs each attestation at a new leaf", async () => {

@@ -187,6 +187,10 @@ describe("PtcService", () => {
       await clock.tickEpochFns(0, controller.signal);
 
       expect(api.validator.getPtcDuties).toHaveBeenCalledWith({epoch: 0, indices: [existingCount]});
+      expect(validatorStore.isDoppelgangerSafe).toHaveBeenCalledWith(
+        toHexString(duties[existingCount].pubkey),
+        existingCount
+      );
       expect(ptcDutiesService.getDutiesAtSlot(0)).toEqual(duties);
       expect(ptcDutiesService.getDutiesAtSlot(SLOTS_PER_EPOCH)).toEqual(
         duties.map((duty) => ({...duty, slot: SLOTS_PER_EPOCH}))
