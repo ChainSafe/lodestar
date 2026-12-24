@@ -489,6 +489,8 @@
                 .imports = .{
                     .bls,
                     .bls_options,
+                    .lean_xmss,
+                    .lean_xmss_signer,
                     .cpu_count,
                     .swap_or_not_shuffle,
                     .execution_block_hash,

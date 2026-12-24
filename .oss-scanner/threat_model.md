@@ -26,18 +26,25 @@ engines or signers have different authority from arbitrary peers. Identify the
 actual trust boundary crossed. Do not assume a public key-manager API or a
 malicious operator without demonstrating a supported deployment path.
 
-## Experimental leanXMSS signer
+## Experimental leanXMSS signing and verification
 
 `src/lean_xmss` uses `src/keccak` for key generation, signing and verification.
-These Zig modules and `src/lean_xmss_signer` have no Node.js or network entry
-point. The caller supplies a trusted public key, seed and local key directory.
-Treat messages and signatures presented for verification as untrusted.
+[`@lodestar/native/xmss`](../bindings/src/xmss.d.ts) exposes these operations
+and the persistent signer in `src/lean_xmss_signer` to Node.js. Lodestar's
+validator client and network handlers do not yet call these bindings.
+
+Treat public keys, messages and signatures supplied for verification as
+untrusted, including each entry in a batch. For signing, the caller supplies
+a trusted public key, seed and private local directory. When importing leaf
+history, the caller must verify the key, chain and completeness of the history.
+Check typed array lengths, ownership and lifetime at the NAPI boundary.
 
 The persistent signer must durably reserve a leaf before signing with it.
 A crash can waste leaves. It must never make them available again. The
 directory lock coordinates callers using that directory. Restoring an old
 history or running two copies of the directory can still cause leaf reuse.
-The raw signing APIs leave reservations to their caller.
+The Node.js signer manages reservations. Callers of the raw Zig signing APIs
+must manage their own reservations.
 
 The tree cache is rebuildable and each subtree is checked against the trusted
 public key. Leaf history is the only record of reservations. Its checksum

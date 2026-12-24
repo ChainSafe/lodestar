@@ -24,6 +24,7 @@
 const Store = @import("Store.zig");
 
 pub const Signer = @import("Signer.zig").Signer;
+pub const max_history_ranges = @import("LeafUsage.zig").max_stored_ranges;
 
 /// Initialize empty history for a key that has never signed. Returns
 /// `error.PathAlreadyExists` for an existing directory, even an empty one.
@@ -39,7 +40,7 @@ pub const exportLeafHistory = Store.exportLeafHistory;
 /// inclusive ranges with local history, ignoring order and duplicates.
 /// After a failure, do not sign until a retry with the same history succeeds.
 ///
-/// The input and merged history are each limited to 2^20 + 1 ranges.
+/// The input and merged history are each limited to `max_history_ranges`.
 /// A merged history at that limit must include leaf 0.
 pub const importLeafHistory = Store.importLeafHistory;
 
