@@ -43,6 +43,7 @@ test "resize exposes in-place writes and preserves the array on overflow" {
     try a.resize(3);
     try testing.expectEqualStrings("abc", a.constSlice());
     try testing.expectEqual(0, a.unusedCapacitySlice().len);
+    try testing.expectError(error.Overflow, a.resize(4));
     try testing.expectError(error.Overflow, a.resize(256));
     try testing.expectEqualStrings("abc", a.constSlice());
     try a.resize(1);
