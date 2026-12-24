@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
-import {BeaconStateView} from "@lodestar/state-transition";
+import {BeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
 import {GossipAction} from "../../../../src/chain/errors/gossipValidation.js";
@@ -51,6 +51,48 @@ describe("GossipMessageValidator", () => {
         expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
       }
     );
+
+    it.each([
+      ["gossip", validateGossipAttesterSlashing],
+      ["api", validateApiAttesterSlashing],
+    ])("should ignore attester slashing with BLS signatures from Izar on - %s", async (_, validate) => {
+      const izarForkEpoch = 1;
+      const chain = getMockedBeaconChain({
+        config: createBeaconConfig(
+          {
+            ...chainConfigDef,
+            ALTAIR_FORK_EPOCH: 0,
+            BELLATRIX_FORK_EPOCH: 0,
+            CAPELLA_FORK_EPOCH: 0,
+            DENEB_FORK_EPOCH: 0,
+            ELECTRA_FORK_EPOCH: 0,
+            FULU_FORK_EPOCH: 0,
+            GLOAS_FORK_EPOCH: 0,
+            HEZE_FORK_EPOCH: 0,
+            IZAR_FORK_EPOCH: izarForkEpoch,
+            ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
+          },
+          Buffer.alloc(32, 0xaa)
+        ),
+      });
+      // Opting out of EIP-8560 does not bring them back after the upgrade
+      chain.opts.rejectAttesterSlashings = false;
+      chain.getHeadState.mockReturnValue(chainStub.getHeadState());
+      const currentSlot = vi.spyOn(chain.clock, "currentSlot", "get");
+      const slashing = ssz.electra.AttesterSlashing.defaultValue();
+      slashing.attestation1.attestingIndices = [0];
+      slashing.attestation2.attestingIndices = [0];
+      slashing.attestation2.data.slot = BigInt(1);
+
+      currentSlot.mockReturnValue(computeStartSlotAtEpoch(izarForkEpoch) - 1);
+      await expect(validate(chain, slashing)).resolves.toHaveLength(2);
+
+      currentSlot.mockReturnValue(computeStartSlotAtEpoch(izarForkEpoch));
+      await expect(validate(chain, slashing)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: AttesterSlashingErrorCode.PRE_IZAR},
+      });
+    });
 
     it("should return invalid attester slashing - already exisits", async () => {
       const attesterSlashing = ssz.phase0.AttesterSlashing.defaultValue();
