@@ -114,7 +114,6 @@ pub const DataColumn = heze.DataColumn;
 pub const KZGProofs = heze.KZGProofs;
 pub const ExecutionPayloadBid = heze.ExecutionPayloadBid;
 
-// [New in PQ:EIP8530]
 pub const XMSSPubkey = ssz.ByteVectorType(c.XMSS_PUBKEY_SIZE);
 pub const XMSSSignature = ssz.ByteVectorType(c.XMSS_SIGNATURE_SIZE);
 /// The XMSS signatures of the participants of an attestation, in the order of their validator indices.
@@ -204,7 +203,6 @@ pub const SignedExecutionPayloadBid = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// [New in PQ:EIP8558]
 pub const AttestingSetIndices = ssz.FixedProgressiveListType(p.ValidatorIndex, .{ .limit = preset.ATTESTING_SET_LIMIT });
 pub const AttestingSet = ssz.VariableContainerType(struct {
     epoch: p.Epoch,
@@ -262,7 +260,7 @@ pub const SignedBeaconBlock = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// [Modified in PQ:EIP8390:EIP8530:EIP8558] Removed the sync committees (22, 23) and the
+// Removed the sync committees (22, 23) and the
 // EIP-8483 registrations (46, 47)
 pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     genesis_time: p.Uint64,
