@@ -1,8 +1,9 @@
 import {beforeEach, describe, expect, it} from "vitest";
+import {BitArray} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkName, MAX_ATTESTATION_SIGNATURES_PER_BLOCK, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {RootHex, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -476,6 +477,40 @@ describe("attester slashings", () => {
       }
     }
   );
+});
+
+describe("izar signature counts", () => {
+  const izarConfig = createChainForkConfig({
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+    HEZE_FORK_EPOCH: 0,
+    IZAR_FORK_EPOCH: 0,
+  });
+
+  it.each([
+    {name: "one signature for each attester", attesters: 2, signatures: 2, code: null},
+    {name: "one signature short", attesters: 2, signatures: 1, code: DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT},
+    {name: "one signature extra", attesters: 2, signatures: 3, code: DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT},
+    {
+      name: "too many signatures",
+      attesters: MAX_ATTESTATION_SIGNATURES_PER_BLOCK + 1,
+      signatures: MAX_ATTESTATION_SIGNATURES_PER_BLOCK + 1,
+      code: DownloadByRangeErrorCode.TOO_MANY_SIGNATURES,
+    },
+  ])("block with $name, code=$code", ({attesters, signatures, code}) => {
+    const attestation = ssz.izar.Attestation.defaultValue();
+    attestation.aggregationBits = BitArray.fromBoolArray(Array.from({length: attesters}, () => true));
+    attestation.signature = Array.from({length: signatures}, () => ssz.izar.XMSSSignature.defaultValue());
+    const block = ssz.izar.SignedBeaconBlock.defaultValue();
+    block.message.body.attestations = [attestation];
+    const validate = () => validateBlockByRangeResponse(izarConfig, {startSlot: 0, count: 1, step: 1}, [block]);
+
+    if (code === null) {
+      expect(validate().result).toHaveLength(1);
+    } else {
+      expect(validate).toThrowError(expect.objectContaining({type: {code, slot: 0}}));
+    }
+  });
 });
 
 describe("block commitment limit", () => {
