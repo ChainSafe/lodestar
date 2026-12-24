@@ -114,7 +114,6 @@ pub const DataColumn = heze.DataColumn;
 pub const KZGProofs = heze.KZGProofs;
 pub const ExecutionPayloadBid = heze.ExecutionPayloadBid;
 
-// [New in PQ:EIP8530]
 pub const XMSSPubkey = ssz.ByteVectorType(c.XMSS_PUBKEY_SIZE);
 pub const XMSSSignature = ssz.ByteVectorType(c.XMSS_SIGNATURE_SIZE);
 /// The XMSS signatures of the participants of an attestation, in the order of their validator indices.
@@ -204,21 +203,6 @@ pub const SignedExecutionPayloadBid = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// [New in PQ:EIP8531] The system contract verifies the signature of a voluntary exit, so its
-// request carries none.
-pub const VoluntaryExitRequest = ssz.FixedContainerType(struct {
-    pubkey: XMSSPubkey,
-});
-// [New in Izar:EIP8148]
-pub const SetSweepThresholdRequest = ssz.FixedContainerType(struct {
-    source_address: p.ExecutionAddress,
-    validator_pubkey: XMSSPubkey,
-    threshold: p.Gwei,
-});
-pub const VoluntaryExitRequests = ssz.FixedProgressiveListType(VoluntaryExitRequest, .{ .limit = preset.MAX_VOLUNTARY_EXIT_REQUESTS_PER_PAYLOAD });
-pub const SweepThresholdRequests = ssz.FixedProgressiveListType(SetSweepThresholdRequest, .{ .limit = preset.MAX_SET_SWEEP_THRESHOLD_REQUESTS_PER_PAYLOAD });
-
-// [New in PQ:EIP8558]
 pub const AttestingSetIndices = ssz.FixedProgressiveListType(p.ValidatorIndex, .{ .limit = preset.ATTESTING_SET_LIMIT });
 pub const AttestingSet = ssz.VariableContainerType(struct {
     epoch: p.Epoch,
@@ -230,17 +214,7 @@ pub const AttestingSets = ssz.VariableVectorType(AttestingSet, preset.ATTESTING_
 
 // The PQ registration request lists stay so that the first block after the upgrade can carry the
 // requests of a full parent from before it.
-pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
-    deposits: DepositRequests,
-    withdrawals: WithdrawalRequests,
-    consolidations: ConsolidationRequests,
-    builder_deposits: BuilderDepositRequests,
-    builder_exits: BuilderExitRequests,
-    validator_pq_registrations: ValidatorPQRegistrationRequests,
-    builder_pq_registrations: BuilderPQRegistrationRequests,
-    voluntary_exits: VoluntaryExitRequests,
-    sweep_thresholds: SweepThresholdRequests,
-}, &@as([9]u1, @splat(1)));
+pub const ExecutionRequests = heze.ExecutionRequests;
 
 pub const NewPayloadRequest = ssz.VariableProgressiveContainerType(struct {
     execution_payload: ExecutionPayload,
@@ -261,7 +235,7 @@ pub const SignedExecutionPayloadEnvelope = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// [Modified in PQ:EIP8390:EIP8530:EIP8531] Removed voluntary_exits (7), sync_aggregate (8),
+// Removed voluntary_exits (7), sync_aggregate (8),
 // bls_to_execution_changes (9) and payload_attestations (11)
 pub const BeaconBlockBody = ssz.VariableProgressiveContainerType(struct {
     randao_reveal: VRFProof,
@@ -286,7 +260,7 @@ pub const SignedBeaconBlock = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// [Modified in PQ:EIP8390:EIP8530:EIP8558] Removed the sync committees (22, 23) and the
+// Removed the sync committees (22, 23) and the
 // EIP-8483 registrations (46, 47)
 pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     genesis_time: p.Uint64,

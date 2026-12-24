@@ -1053,7 +1053,7 @@ export class ValidatorStore {
     currentSlot: Slot
   ): Promise<phase0.SignedVoluntaryExit> {
     if (isForkPostIzar(this.config.getForkName(currentSlot))) {
-      throw Error("Voluntary exits are not signed by the validator client from Izar on, see EIP-8531");
+      throw Error("Voluntary exits are removed from Izar on, exit with a full exit withdrawal request");
     }
     const signingSlot = getVoluntaryExitDomainSlot(this.config, exitEpoch, currentSlot);
     const domain = this.config.getDomainForVoluntaryExit(signingSlot);

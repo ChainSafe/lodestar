@@ -114,7 +114,6 @@ pub fn processOperations(
         );
     }
 
-    // [Modified in PQ:EIP8531] Izar takes voluntary exits as execution layer requests
     if (comptime fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.voluntary_exits.items, 0..) |*voluntary_exit, i| {

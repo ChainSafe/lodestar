@@ -88,7 +88,7 @@ If no `pubkeys` are provided, it will exit all validators that have been importe
     const currentSlot = getCurrentSlot(config, genesisTime);
     if (isForkPostIzar(config.getForkName(currentSlot))) {
       throw new YargsError(
-        "Voluntary exits are submitted to the voluntary exit system contract from Izar on (EIP-8531), not signed here"
+        "Voluntary exits are removed from Izar on, exit with a full exit withdrawal request from the execution address"
       );
     }
     const exitEpoch = args.exitEpoch ?? computeEpochAtSlot(currentSlot);
