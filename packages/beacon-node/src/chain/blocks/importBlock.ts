@@ -295,7 +295,8 @@ export async function importBlock(
   if (isGloasBeaconBlock(block.message)) {
     for (const payloadAttestation of block.message.body.payloadAttestations) {
       try {
-        // Extract PTC indices from aggregation bits
+        // Unlike the spec, set bits are not expanded to every PTC seat of their validator: honest aggregators set
+        // all seats, and a malicious proposer can omit votes anyway. https://github.com/ChainSafe/lodestar/pull/10129
         const ptcIndices: number[] = [];
         for (let i = 0; i < payloadAttestation.aggregationBits.bitLen; i++) {
           if (payloadAttestation.aggregationBits.get(i)) {
