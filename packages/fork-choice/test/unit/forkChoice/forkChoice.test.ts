@@ -88,7 +88,7 @@ describe("Forkchoice", () => {
       root: fromHexString(finalizedRoot),
       rootHex: finalizedRoot,
     },
-    justifiedBalancesGetter: () => new Uint16Array([32]),
+    justifiedBalancesGetter: () => ({balances: new Uint16Array([32])}),
     equivocatingIndices: new Set(),
     confirmedRoot: finalizedRoot,
     previousEpochObservedJustifiedCheckpoint: {
@@ -189,8 +189,8 @@ describe("Forkchoice", () => {
       justifiedCheckpoint,
       finalizedCheckpoint,
       null,
-      new Uint16Array([32]),
-      () => new Uint16Array([32]),
+      {balances: new Uint16Array([32])},
+      () => ({balances: new Uint16Array([32])}),
       () => null
     );
 

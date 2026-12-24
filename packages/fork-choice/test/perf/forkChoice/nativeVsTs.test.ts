@@ -50,7 +50,7 @@ function newStore(): IForkChoiceStore {
     finalizedBlockDependentRoots: null,
     finalizedCheckpoint: checkpoint,
     unrealizedFinalizedCheckpoint: checkpoint,
-    justifiedBalancesGetter: () => balances,
+    justifiedBalancesGetter: () => ({balances}),
     equivocatingIndices: new Set(),
     confirmedRoot: genesisRoot,
     previousEpochObservedJustifiedCheckpoint: checkpoint,

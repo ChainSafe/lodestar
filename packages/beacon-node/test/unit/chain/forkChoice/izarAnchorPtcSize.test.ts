@@ -1,6 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
+import {getJustifiedBalances} from "@lodestar/fork-choice";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {
   ATTESTING_SET_EPOCHS,
@@ -61,7 +62,7 @@ describe.each([
         anchorState,
         isFinalizedState,
         {nativeForkChoice},
-        (_checkpoint, state) => state.getEffectiveBalanceIncrementsZeroInactive(),
+        (_checkpoint, state) => getJustifiedBalances(state),
         () => null,
         null
       );

@@ -727,7 +727,7 @@ pub const Store = struct {
             const block = self.getCheckpointBlock(anchor_index, checkpoint.epoch) orelse return error.AnchorCheckpointNotAncestor;
             if (!std.mem.eql(u8, &self.blockRoot(block), &checkpoint.root)) return error.AnchorCheckpointNotAncestor;
         }
-        self.installJustifiedBalances(try self.loadJustifiedBalances(self.justified_checkpoint));
+        try self.reloadJustifiedBalances();
         return self;
     }
 
@@ -995,6 +995,12 @@ pub const Store = struct {
             self.finalized_checkpoint = self.unrealized_finalized_checkpoint;
             self.head_cache.dirty = true;
         }
+    }
+
+    /// Asks the provider for the balances of the justified checkpoint again, for a caller that
+    /// replaced them.
+    pub fn reloadJustifiedBalances(self: *Store) !void {
+        self.installJustifiedBalances(try self.loadJustifiedBalances(self.justified_checkpoint));
     }
 
     fn loadJustifiedBalances(self: *const Store, checkpoint: Checkpoint) !LoadedBalances {

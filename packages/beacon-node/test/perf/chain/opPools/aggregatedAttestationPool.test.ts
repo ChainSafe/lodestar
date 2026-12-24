@@ -143,7 +143,7 @@ describe.skip(`getAttestationsForBlock vc=${vc}`, () => {
           ...finalizedCheckpoint,
           rootHex: toHexString(finalizedCheckpoint.root),
         },
-        justifiedBalancesGetter: () => originalState.epochCtx.effectiveBalanceIncrements,
+        justifiedBalancesGetter: () => ({balances: originalState.epochCtx.effectiveBalanceIncrements}),
         equivocatingIndices: new Set(),
         confirmedRoot: toHexString(finalizedCheckpoint.root),
         previousEpochObservedJustifiedCheckpoint: {

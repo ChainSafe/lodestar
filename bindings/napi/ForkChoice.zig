@@ -426,6 +426,11 @@ pub fn onTick(self: *ForkChoice, time_ms: js.Number) !void {
     try self.inner.store.onTick(time);
 }
 
+pub fn reloadJustifiedBalances(self: *ForkChoice) !void {
+    try self.enter();
+    try self.inner.store.reloadJustifiedBalances();
+}
+
 // --- handlers ---------------------------------------------------------------------
 
 pub fn onBlock(self: *ForkChoice, block: js.Value) !js.Number {

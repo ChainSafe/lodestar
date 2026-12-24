@@ -29,7 +29,7 @@ describe("BeaconChain validators custody requirement", () => {
       },
       executionEngine: {setCustodyColumns: vi.fn()},
       beaconProposerCache: {getValidatorIndices: () => [0]},
-      checkpointBalancesCache: {get: () => [32]},
+      checkpointBalancesCache: {get: () => ({balances: [32]})},
       metrics: null,
       logger: getMockedLogger(),
       emitter: {emit: vi.fn()},

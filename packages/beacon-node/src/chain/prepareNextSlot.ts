@@ -302,6 +302,9 @@ export class PrepareNextSlotScheduler {
         this.computeStateHashTreeRoot(preparedState, isEpochTransition);
       }
 
+      // Last, it can run epoch transitions of its own
+      void this.chain.prepareIzarForkBalances();
+
       // assuming there is no reorg, it caches the checkpoint state & helps avoid doing a full state transition in the next slot
       //  + when gossip block comes, we need to validate and run state transition
       //  + if next slot is a skipped slot, it'd help getting target checkpoint state faster to validate attestations
