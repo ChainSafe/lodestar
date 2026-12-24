@@ -740,7 +740,7 @@ pub fn blockTimeliness(self: *ForkChoice, block: js.Number) !js.Array {
 
 pub fn ptcVotes(self: *ForkChoice, block: js.Number) !js.Uint8Array {
     try self.enter();
-    const votes = &self.inner.store.ptc_votes.items[try self.blockArg(block)];
+    const votes = self.inner.store.blockPtcVotes(try self.blockArg(block));
     return js.Uint8Array.from(@ptrCast(votes));
 }
 

@@ -1,6 +1,6 @@
 import {ContainerType, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
-import {MAX_VALIDATORS_PER_COMMITTEE} from "@lodestar/params";
+import {MAX_VALIDATORS_PER_COMMITTEE, PTC_SIZE_IZAR} from "@lodestar/params";
 import {
   ArrayOf,
   BuilderStatus,
@@ -19,7 +19,7 @@ import {
 } from "@lodestar/types";
 import {JsonOnlyReq, WithVersion} from "../../../utils/codecs.js";
 import {getPostElectraForkTypes} from "../../../utils/fork.js";
-import {Endpoint, RequestCodec, RouteDefinitions, Schema} from "../../../utils/index.js";
+import {Endpoint, RequestCodec, ResponseDataCodec, RouteDefinitions, Schema} from "../../../utils/index.js";
 import {
   ExecutionOptimisticAndFinalizedCodec,
   ExecutionOptimisticAndFinalizedMeta,
@@ -103,6 +103,10 @@ export const PtcResponseType = new ContainerType({
   slot: ssz.Slot,
   validators: ssz.gloas.PayloadTimelinessCommittee,
 });
+const PtcResponseTypeIzar = new ContainerType({
+  slot: ssz.Slot,
+  validators: ssz.izar.PayloadTimelinessCommittee,
+});
 export const ValidatorResponseListType = ArrayOf(ValidatorResponseType);
 export const BuilderResponseListType = ArrayOf(BuilderResponseType);
 export const ValidatorIdentitiesType = ArrayOf(ValidatorIdentityType);
@@ -123,6 +127,22 @@ export type BuilderResponseList = ValueOf<typeof BuilderResponseListType>;
 export type ValidatorIdentities = ValueOf<typeof ValidatorIdentitiesType>;
 export type EpochCommitteeResponseList = ValueOf<typeof EpochCommitteeResponseListType>;
 export type ValidatorBalanceList = ValueOf<typeof ValidatorBalanceListType>;
+
+function getPtcResponseType(ptcSize: number): typeof PtcResponseType {
+  return ptcSize === PTC_SIZE_IZAR ? PtcResponseTypeIzar : PtcResponseType;
+}
+
+/**
+ * The PTC is smaller from Izar. The response has no version, and its slot can be in another fork than the state that
+ * the PTC is read from, so the type is picked by the PTC size.
+ */
+const PtcResponseCodec: ResponseDataCodec<PtcResponse, ExecutionOptimisticAndFinalizedMeta> = {
+  toJson: (data) => getPtcResponseType(data.validators.length).toJson(data),
+  fromJson: (data) => getPtcResponseType((data as {validators: unknown[]}).validators.length).fromJson(data),
+  serialize: (data) => getPtcResponseType(data.validators.length).serialize(data),
+  deserialize: (data) =>
+    (data.length === PtcResponseTypeIzar.fixedSize ? PtcResponseTypeIzar : PtcResponseType).deserialize(data),
+};
 
 export type Endpoints = {
   /**
@@ -482,7 +502,7 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
         },
       },
       resp: {
-        data: PtcResponseType,
+        data: PtcResponseCodec,
         meta: ExecutionOptimisticAndFinalizedCodec,
       },
     },
