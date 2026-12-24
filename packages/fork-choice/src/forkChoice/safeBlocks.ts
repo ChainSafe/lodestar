@@ -51,6 +51,11 @@ export function getFinalizedExecutionBlockHash(forkChoice: IForkChoice): RootHex
 }
 
 function getExecutionBlockHash(block: ProtoBlock): RootHex {
+  // Ancestors of an unfinalized anchor are known by root only and carry the payload hashes of the anchor
+  if (block.stateRoot === HEX_ZERO_HASH) {
+    return HEX_ZERO_HASH;
+  }
+
   if (isGloasBlock(block)) {
     return block.parentBlockHash;
   }
