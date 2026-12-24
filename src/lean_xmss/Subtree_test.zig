@@ -5,9 +5,8 @@ const xmss = @import("root.zig");
 
 test "a subtree signs out of order after the signing tree is freed" {
     const seed: xmss.Seed = @splat(5);
-    const leaves: xmss.LeafRange = .{ .first = 1023, .last = 2048 };
     const key, const subtree = blk: {
-        var tree = try xmss.SigningTree.generatePruned(allocator, testing.io, &seed, leaves, .none);
+        var tree = try xmss.SigningTree.generate(allocator, testing.io, &seed, 11, .none);
         defer tree.deinit(allocator);
         break :blk .{ tree.public_key, try tree.prepareSubtree(&seed, 1500) };
     };
@@ -20,44 +19,34 @@ test "a subtree signs out of order after the signing tree is freed" {
         try testing.expect(xmss.verify(&key, &message, &sig));
     }
     const message: xmss.Message = @splat(0);
-    try testing.expectError(error.LeafOutOfRange, subtree.sign(&seed, leaves.first, &message));
-    try testing.expectError(error.LeafOutOfRange, subtree.sign(&seed, leaves.last, &message));
+    try testing.expectError(error.LeafOutOfRange, subtree.sign(&seed, 1023, &message));
+    try testing.expectError(error.LeafOutOfRange, subtree.sign(&seed, 2048, &message));
 }
 
-test "partial subtrees keep the key's range for seed derivation" {
+test "a key smaller than a subtree signs only the retained leaves" {
     const seed: xmss.Seed = @splat(6);
-    const leaves: xmss.LeafRange = .{ .first = 1019, .last = 1030 };
-    var tree = try xmss.SigningTree.generatePruned(allocator, testing.io, &seed, leaves, .none);
+    var tree = try xmss.SigningTree.generate(allocator, testing.io, &seed, 3, .none);
     defer tree.deinit(allocator);
-    try testing.expectError(error.LeafOutOfRange, tree.prepareSubtree(&seed, 1018));
-    try testing.expectError(error.WrongSeed, tree.prepareSubtree(&@splat(7), 1024));
+    try testing.expectError(error.LeafOutOfRange, tree.prepareSubtree(&seed, 8));
+    try testing.expectError(error.WrongSeed, tree.prepareSubtree(&@splat(7), 0));
 
     const message: xmss.Message = @splat(4);
-    for ([_]xmss.LeafRange{ .{ .first = 1019, .last = 1023 }, .{ .first = 1024, .last = 1030 } }) |range| {
-        errdefer std.debug.print("range {any}\n", .{range});
-        const subtree = try tree.prepareSubtree(&seed, range.last);
-        try testing.expectEqual(range, subtree.leaves);
-        var pruned = try xmss.SigningTree.generatePruned(allocator, testing.io, &seed, range, .none);
-        defer pruned.deinit(allocator);
-        try testing.expect(!std.mem.eql(u8, &tree.public_key.parameter, &pruned.public_key.parameter));
-        try testing.expectError(error.LeafOutOfRange, subtree.sign(&seed, range.first - 1, &message));
-        try testing.expectError(error.LeafOutOfRange, subtree.sign(&seed, range.last + 1, &message));
-        try testing.expectError(error.WrongSeed, subtree.sign(&@splat(7), range.first, &message));
-        for (range.first..range.last + 1) |index| {
-            errdefer std.debug.print("leaf {d}\n", .{index});
-            const sig = try subtree.sign(&seed, @intCast(index), &message);
-            try testing.expect(xmss.verify(&tree.public_key, &message, &sig));
-            try testing.expect(!xmss.verify(&pruned.public_key, &message, &sig));
-        }
+    const subtree = try tree.prepareSubtree(&seed, 7);
+    try testing.expectEqual(xmss.LeafRange{ .first = 0, .last = 7 }, subtree.leaves);
+    try testing.expectError(error.LeafOutOfRange, subtree.sign(&seed, 8, &message));
+    try testing.expectError(error.WrongSeed, subtree.sign(&@splat(7), 0, &message));
+    for (0..8) |index| {
+        errdefer std.debug.print("leaf {d}\n", .{index});
+        const sig = try subtree.sign(&seed, @intCast(index), &message);
+        try testing.expect(xmss.verify(&tree.public_key, &message, &sig));
     }
 }
 
 test "preparation rejects a mismatched subtree root" {
     const seed: xmss.Seed = @splat(0);
-    const leaves: xmss.LeafRange = .{ .first = 2, .last = 4 };
-    var root = try xmss.SigningTree.subtreeRoot(&seed, leaves, 0);
+    var root = try xmss.SigningTree.subtreeRoot(&seed, 2, 0);
     root[0] ^= 1;
-    var tree = try xmss.SigningTree.fromSubtrees(allocator, &seed, leaves, &.{root});
+    var tree = try xmss.SigningTree.fromSubtrees(allocator, &seed, 2, &.{root});
     defer tree.deinit(allocator);
     try testing.expectError(error.SignatureFault, tree.prepareSubtree(&seed, 3));
 }

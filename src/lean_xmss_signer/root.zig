@@ -24,8 +24,7 @@ pub const exportLeafHistory = Store.exportLeafHistory;
 /// If an import fails, do not sign until a retry succeeds.
 ///
 /// The input and merged history are each limited to 2^20 + 1 ranges.
-/// A merged history at that limit must cover the key's first leaf.
-/// If the tree is missing, `installTreeCache` checks this condition.
+/// A merged history at that limit must include leaf 0.
 pub const importLeafHistory = Store.importLeafHistory;
 
 /// Install the missing cache before opening an imported key. Existing caches

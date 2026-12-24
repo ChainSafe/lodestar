@@ -9,7 +9,7 @@ pub const target_sum = 160;
 pub const Chains = [chain_count]Hash;
 pub const Digits = [chain_count]u2;
 
-const context = "leanXMSS:h32w4T160";
+const context = "leanXMSS:160-v1\x00\x00\x00";
 pub const frame: [2 + context.len]u8 = [2]u8{ 0, context.len } ++ context.*;
 
 comptime {

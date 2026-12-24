@@ -7,9 +7,9 @@ const Hash = params.Hash;
 const Message = params.Message;
 
 pub const PublicKey = extern struct {
-    root: Hash,
     /// The public parameter `P` prefixes every chain, leaf and parent hash.
     parameter: Hash,
+    root: Hash,
 
     pub fn fromBytes(bytes: *const [40]u8) *const PublicKey {
         return std.mem.bytesAsValue(PublicKey, bytes);
@@ -21,7 +21,7 @@ pub const PublicKey = extern struct {
 };
 
 pub const Signature = extern struct {
-    /// Little-endian on the wire. Hash inputs encode the same index big-endian.
+    /// Big-endian, as in the hash inputs.
     leaf_index: [4]u8,
     randomizer: Hash,
     /// Each base-4 digit of the digest selects a step in the corresponding
@@ -31,7 +31,7 @@ pub const Signature = extern struct {
     path: [params.tree_height]Hash,
 
     pub fn leafIndex(sig: *const Signature) u32 {
-        return std.mem.readInt(u32, &sig.leaf_index, .little);
+        return std.mem.readInt(u32, &sig.leaf_index, .big);
     }
 
     pub fn fromBytes(bytes: *const [2264]u8) *const Signature {
@@ -87,11 +87,9 @@ pub const RandomizerInput = extern struct {
     leaf_index: [4]u8,
 };
 
-/// The digest uses `parameter || root`, reversing the public key's wire order.
 pub const DigestInput = extern struct {
     randomizer: Hash,
-    parameter: Hash,
-    root: Hash,
+    public_key: PublicKey,
     framing: [params.frame.len]u8 = params.frame,
     message: Message,
     leaf_index: [4]u8,
@@ -99,8 +97,7 @@ pub const DigestInput = extern struct {
     pub fn init(key: *const PublicKey, index: u32, message: *const Message, randomizer: Hash) DigestInput {
         return .{
             .randomizer = randomizer,
-            .parameter = key.parameter,
-            .root = key.root,
+            .public_key = key.*,
             .message = message.*,
             .leaf_index = be32(index),
         };

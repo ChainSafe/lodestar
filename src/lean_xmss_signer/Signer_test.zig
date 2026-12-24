@@ -9,20 +9,27 @@ const Signer = xmss_signer.Signer;
 const seed: xmss.Seed = @splat(9);
 const message: xmss.Message = @splat(42);
 
-fn create(parent: std.Io.Dir, leaves: xmss.LeafRange) !*Signer {
-    var tree = try xmss.SigningTree.generatePruned(allocator, io, &seed, leaves, .none);
+fn create(parent: std.Io.Dir, log_leaves: u6) !*Signer {
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, log_leaves, .none);
     errdefer tree.deinit(allocator);
     return Signer.create(allocator, io, parent, &seed, &tree);
 }
 
-test "create and open allow the caller to erase the seed before signing across subtrees" {
-    const leaves: xmss.LeafRange = .{ .first = 1023, .last = 1024 };
+fn openWithHistory(parent: std.Io.Dir, used: []const xmss.LeafRange) !*Signer {
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .none);
+    defer tree.deinit(allocator);
+    try xmss_signer.importLeafHistory(allocator, io, parent, &tree.public_key, used);
+    try xmss_signer.installTreeCache(allocator, io, parent, &tree);
+    return Signer.open(allocator, io, parent, &seed, &tree.public_key);
+}
+
+test "create and open allow the caller to erase the seed before signing" {
     for ([_]bool{ false, true }) |reopen| {
         errdefer std.debug.print("reopen = {}\n", .{reopen});
         var tmp = testing.tmpDir(.{});
         defer tmp.cleanup();
         var input = seed;
-        var tree = try xmss.SigningTree.generatePruned(allocator, io, &input, leaves, .none);
+        var tree = try xmss.SigningTree.generate(allocator, io, &input, 1, .none);
         const key = tree.public_key;
         var signer = Signer.create(allocator, io, tmp.dir, &input, &tree) catch |err| {
             tree.deinit(allocator);
@@ -36,7 +43,7 @@ test "create and open allow the caller to erase the seed before signing across s
 
         try testing.expectEqual(seed, input);
         std.crypto.secureZero(u8, &input);
-        for ([_]u32{ leaves.first, leaves.last }) |index| {
+        for ([_]u32{ 0, 1 }) |index| {
             errdefer std.debug.print("expected leaf {d}\n", .{index});
             const sig = try signer.sign(io, &message);
             try testing.expectEqual(index, sig.leafIndex());
@@ -50,9 +57,8 @@ test "signing needs no allocator after creation or reopening with sparse history
     defer tmp.cleanup();
     var failing = testing.FailingAllocator.init(allocator, .{});
     const gpa = failing.allocator();
-    const leaves: xmss.LeafRange = .{ .first = 1023, .last = 1032 };
     const key = blk: {
-        var tree = try xmss.SigningTree.generatePruned(gpa, io, &seed, leaves, .none);
+        var tree = try xmss.SigningTree.generate(gpa, io, &seed, 11, .none);
         const active = Signer.create(gpa, io, tmp.dir, &seed, &tree) catch |err| {
             tree.deinit(gpa);
             return err;
@@ -60,7 +66,7 @@ test "signing needs no allocator after creation or reopening with sparse history
         defer active.deinit(gpa, io);
         failing.fail_index = failing.alloc_index;
         failing.resize_fail_index = failing.resize_index;
-        try testing.expectEqual(1023, (try active.sign(io, &message)).leafIndex());
+        try testing.expectEqual(0, (try active.sign(io, &message)).leafIndex());
         try testing.expect(!failing.has_induced_failure);
         break :blk active.publicKey();
     };
@@ -68,6 +74,7 @@ test "signing needs no allocator after creation or reopening with sparse history
     try xmss_signer.importLeafHistory(allocator, io, tmp.dir, &key, &.{
         .{ .first = 1025, .last = 1026 },
         .{ .first = 1029, .last = 1030 },
+        .{ .first = 1033, .last = 2047 },
     });
     failing = testing.FailingAllocator.init(allocator, .{});
     const active = try Signer.open(gpa, io, tmp.dir, &seed, &key);
@@ -93,11 +100,11 @@ test "opening prepares the next unused subtree without consuming the leaf" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const key = blk: {
-        const signer = try create(tmp.dir, .{ .first = 1023, .last = 1028 });
+        const signer = try create(tmp.dir, 11);
         defer signer.deinit(allocator, io);
         break :blk signer.publicKey();
     };
-    const history = [_]xmss.LeafRange{.{ .first = 1023, .last = 1025 }};
+    const history = [_]xmss.LeafRange{.{ .first = 0, .last = 1025 }};
     try xmss_signer.importLeafHistory(allocator, io, tmp.dir, &key, &history);
     const idle = try Signer.open(allocator, io, tmp.dir, &seed, &key);
     idle.deinit(allocator, io);
@@ -119,7 +126,7 @@ test "reopening skips the unused leaves in the last reservation" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const key = blk: {
-        const signer = try create(tmp.dir, .{ .first = 0, .last = 1024 });
+        const signer = try create(tmp.dir, 11);
         defer signer.deinit(allocator, io);
         const key = signer.publicKey();
         for (0..2) |index| {
@@ -137,16 +144,15 @@ test "reopening skips the unused leaves in the last reservation" {
     try testing.expect(xmss.verify(&key, &message, &sig));
 }
 
-test "the last leaf is usable once and exhaustion survives reopening" {
+test "a one-leaf key stays exhausted after reopening" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const last = std.math.maxInt(u32);
     const key = blk: {
-        const signer = try create(tmp.dir, .{ .first = last, .last = last });
+        const signer = try create(tmp.dir, 0);
         defer signer.deinit(allocator, io);
         try testing.expectEqual(1, try signer.remainingLeaves(io));
         const sig = try signer.sign(io, &message);
-        try testing.expectEqual(last, sig.leafIndex());
+        try testing.expectEqual(0, sig.leafIndex());
         try testing.expect(xmss.verify(&signer.publicKey(), &message, &sig));
         try testing.expectEqual(0, try signer.remainingLeaves(io));
         try testing.expectError(error.KeyExhausted, signer.sign(io, &message));
@@ -158,16 +164,18 @@ test "the last leaf is usable once and exhaustion survives reopening" {
 test "failed subtree preparation consumes the selected leaf" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const leaves: xmss.LeafRange = .{ .first = 1023, .last = 1024 };
-    const first = try xmss.SigningTree.subtreeRoot(&seed, leaves, 0);
-    var second = try xmss.SigningTree.subtreeRoot(&seed, leaves, 1);
+    const first = try xmss.SigningTree.subtreeRoot(&seed, 11, 0);
+    var second = try xmss.SigningTree.subtreeRoot(&seed, 11, 1);
     second[0] ^= 1;
-    const signer = blk: {
-        var tree = try xmss.SigningTree.fromSubtrees(allocator, &seed, leaves, &.{ first, second });
-        errdefer tree.deinit(allocator);
-        break :blk try Signer.create(allocator, io, tmp.dir, &seed, &tree);
-    };
-    const key = signer.publicKey();
+    var tree = try xmss.SigningTree.fromSubtrees(allocator, &seed, 11, &.{ first, second });
+    defer tree.deinit(allocator);
+    const key = tree.public_key;
+    try xmss_signer.importLeafHistory(allocator, io, tmp.dir, &key, &.{
+        .{ .first = 0, .last = 1022 },
+        .{ .first = 1025, .last = 2047 },
+    });
+    try xmss_signer.installTreeCache(allocator, io, tmp.dir, &tree);
+    const signer = try Signer.open(allocator, io, tmp.dir, &seed, &key);
     {
         defer signer.deinit(allocator, io);
         try testing.expectEqual(1023, (try signer.sign(io, &message)).leafIndex());
@@ -180,17 +188,24 @@ test "failed subtree preparation consumes the selected leaf" {
 test "a damaged later group fails at rollover and a retry uses a fresh leaf" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const boundary = 1 << 25;
-    const key = blk: {
-        const signer = try create(tmp.dir, .{ .first = boundary - 1, .last = boundary + 1 });
-        defer signer.deinit(allocator, io);
-        break :blk signer.publicKey();
-    };
-    const dir = try tmp.dir.openDir(io, &std.fmt.bytesToHex(key.asBytes().*, .lower), .{});
+    const boundary = 1 << 18;
+    // Only the two subtrees on either side of the cache boundary are used.
+    var roots: [512]xmss.Hash = @splat(@splat(0));
+    roots[255] = try xmss.SigningTree.subtreeRoot(&seed, 19, 255);
+    roots[256] = try xmss.SigningTree.subtreeRoot(&seed, 19, 256);
+    var tree = try xmss.SigningTree.fromSubtrees(allocator, &seed, 19, &roots);
+    defer tree.deinit(allocator);
+    const key = tree.public_key;
+    try xmss_signer.importLeafHistory(allocator, io, tmp.dir, &key, &.{
+        .{ .first = 0, .last = boundary - 2 },
+        .{ .first = boundary + 2, .last = tree.leaves.last },
+    });
+    try xmss_signer.installTreeCache(allocator, io, tmp.dir, &tree);
+    const dir = try tmp.dir.openDir(io, &std.fmt.bytesToHex(key.root ++ key.parameter, .lower), .{});
     defer dir.close(io);
     const file = try dir.openFile(io, "tree", .{ .mode = .read_write });
     defer file.close(io);
-    const offset = 16 + @sizeOf(xmss.Hash);
+    const offset = 16 + 256 * @sizeOf(xmss.Hash);
     var original: [1]u8 = undefined;
     try testing.expectEqual(1, try file.readPositionalAll(io, &original, offset));
     try file.writePositionalAll(io, &.{original[0] ^ 1}, offset);
@@ -207,11 +222,11 @@ test "a damaged later group fails at rollover and a retry uses a fresh leaf" {
     try testing.expect(xmss.verify(&key, &message, &last));
 }
 
-test "a key starting partway through a subtree reserves only its remaining leaves" {
+test "reopening after a partial reservation skips to the next subtree" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const key = blk: {
-        const signer = try create(tmp.dir, .{ .first = 1021, .last = 1025 });
+        const signer = try openWithHistory(tmp.dir, &.{.{ .first = 0, .last = 1020 }});
         defer signer.deinit(allocator, io);
         try testing.expectEqual(1021, (try signer.sign(io, &message)).leafIndex());
         break :blk signer.publicKey();
@@ -236,7 +251,10 @@ test "concurrent signatures cross a subtree boundary without repeating a leaf" {
     defer tmp.cleanup();
     const first = 1022;
     var jobs: [36]Job = undefined;
-    const signer = try create(tmp.dir, .{ .first = first, .last = first + jobs.len - 1 });
+    const signer = try openWithHistory(tmp.dir, &.{
+        .{ .first = 0, .last = first - 1 },
+        .{ .first = first + jobs.len, .last = 2047 },
+    });
     defer signer.deinit(allocator, io);
     var group: std.Io.Group = .init;
     errdefer group.cancel(io);
@@ -261,8 +279,7 @@ test "concurrent signatures cross a subtree boundary without repeating a leaf" {
 test "a wrong seed and a damaged cache leave the key available for recovery" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const leaves: xmss.LeafRange = .{ .first = 1020, .last = 1025 };
-    var tree = try xmss.SigningTree.generatePruned(allocator, io, &seed, leaves, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .none);
     const bad_seed: xmss.Seed = @splat(10);
     const signer = blk: {
         errdefer tree.deinit(allocator);
@@ -275,7 +292,7 @@ test "a wrong seed and a damaged cache leave the key available for recovery" {
         _ = try signer.sign(io, &message);
     }
     try testing.expectError(error.InvalidCache, Signer.open(allocator, io, tmp.dir, &bad_seed, &key));
-    const dir = try tmp.dir.openDir(io, &std.fmt.bytesToHex(key.asBytes().*, .lower), .{});
+    const dir = try tmp.dir.openDir(io, &std.fmt.bytesToHex(key.root ++ key.parameter, .lower), .{});
     defer dir.close(io);
     var bytes: [128]u8 = undefined;
     const cache = try dir.readFile(io, "tree", &bytes);
@@ -298,13 +315,13 @@ test "a wrong seed and a damaged cache leave the key available for recovery" {
 test "opening an untagged root-only cache preserves the file and leaf history" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const leaves: xmss.LeafRange = .{ .first = 1023, .last = 1025 };
-    var tree = try xmss.SigningTree.generatePruned(allocator, io, &seed, leaves, .none);
+    const leaves = try xmss.LeafRange.forKey(11);
+    var tree = try xmss.SigningTree.generate(allocator, io, &seed, 11, .none);
     defer tree.deinit(allocator);
     const key = &tree.public_key;
-    const used = [_]xmss.LeafRange{.{ .first = 1023, .last = 1024 }};
+    const used = [_]xmss.LeafRange{.{ .first = 0, .last = 1024 }};
     try xmss_signer.importLeafHistory(allocator, io, tmp.dir, key, &used);
-    const dir = try tmp.dir.openDir(io, &std.fmt.bytesToHex(key.asBytes().*, .lower), .{});
+    const dir = try tmp.dir.openDir(io, &std.fmt.bytesToHex(key.root ++ key.parameter, .lower), .{});
     defer dir.close(io);
     var legacy: [48]u8 = undefined;
     std.mem.writeInt(u32, legacy[0..4], leaves.first, .little);
@@ -323,7 +340,7 @@ test "opening an untagged root-only cache preserves the file and leaf history" {
 test "open releases the lock and intermediate allocations on allocation failure" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const signer = try create(tmp.dir, .{ .first = 1, .last = 2 });
+    const signer = try create(tmp.dir, 1);
     const key = signer.publicKey();
     signer.deinit(allocator, io);
     try testing.checkAllAllocationFailures(allocator, struct {
@@ -345,7 +362,7 @@ test "a failed reservation never returns a signature and disables the signer unt
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const key = blk: {
-        const signer = try create(tmp.dir, .{ .first = 1020, .last = 1025 });
+        const signer = try create(tmp.dir, 11);
         defer signer.deinit(allocator, io);
         var hooks = io.vtable.*;
         hooks.fileSync = Failure.syncDirectory;
@@ -367,7 +384,7 @@ test "create transfers ownership of the tree only on success" {
         fn run(gpa: std.mem.Allocator) !void {
             var tmp = testing.tmpDir(.{});
             defer tmp.cleanup();
-            var tree = try xmss.SigningTree.generatePruned(gpa, io, &seed, .{ .first = 0, .last = 0 }, .none);
+            var tree = try xmss.SigningTree.generate(gpa, io, &seed, 0, .none);
             const signer = Signer.create(gpa, io, tmp.dir, &seed, &tree) catch |err| {
                 tree.deinit(gpa);
                 return err;

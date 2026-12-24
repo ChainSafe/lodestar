@@ -20,7 +20,7 @@ nodes: tree.SubtreeNodes,
 
 pub const cache_heights = tree.cache_heights;
 
-/// `cache.leaves` is the key's original range. Its `readNodes(height, first, out)`
+/// `cache.leaves` covers the first 2^b leaves. Its `readNodes(height, first, out)`
 /// fills a slice of hashes starting at an absolute node index. Each group
 /// is authenticated from the trusted public key down to the subtree root.
 pub fn fromCache(
@@ -30,8 +30,9 @@ pub fn fromCache(
     cache: anytype,
 ) !Subtree {
     const leaves = cache.leaves;
+    if (!leaves.isKeyRange()) return error.InvalidCache;
     if (!leaves.contains(index)) return error.LeafOutOfRange;
-    const parameter = hash.deriveParameter(seed, leaves.first, leaves.last);
+    const parameter = hash.deriveParameter(seed, leaves.last);
     if (!std.mem.eql(u8, &parameter, &key.parameter)) return error.InvalidCache;
     var result: Subtree = undefined;
     result.public_key = key.*;
@@ -55,11 +56,11 @@ pub fn sign(
     {
         var material: layout.SigningMaterial = undefined;
         defer std.crypto.secureZero(u8, &material.prf);
-        hash.deriveSigningMaterial(seed, self.key_leaves.first, self.key_leaves.last, &material);
+        hash.deriveSigningMaterial(seed, self.key_leaves.last, &material);
         if (!std.mem.eql(u8, &material.parameter, parameter)) return error.WrongSeed;
         try wots.sign(&self.public_key, seed, &material.prf, index, message, &sig.randomizer, &sig.chains);
     }
-    std.mem.writeInt(u32, &sig.leaf_index, index, .little);
+    sig.leaf_index = layout.be32(index);
     self.nodes.authenticationPath(index, &sig.path);
 
     if (!verify(&self.public_key, message, &sig)) return error.SignatureFault;

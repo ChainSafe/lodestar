@@ -23,7 +23,7 @@ test "exclusive ownership survives replacement of the state file" {
 test "missing history cannot be recreated by opening or creating the same key" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    var tree = try xmss.SigningTree.generatePruned(allocator, io, &@splat(1), .{ .first = 0, .last = 0 }, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(1), 0, .none);
     defer tree.deinit(allocator);
     {
         var store = try Store.create(allocator, io, tmp.dir, &tree);
@@ -104,13 +104,14 @@ test "only the first leaf of a fresh subtree requires a commit" {
 }
 
 test "failed reservations require reopening at the last published state" {
-    const leaves: xmss.LeafRange = .{ .first = 1023, .last = 2048 };
+    const leaves = try xmss.LeafRange.forKey(12);
     for (std.enums.values(Fault)) |fault| {
         errdefer std.debug.print("failure at {s}\n", .{@tagName(fault)});
         var tmp = testing.tmpDir(.{});
         defer tmp.cleanup();
         {
-            var store = try openEmpty(tmp.dir);
+            try Store.importLeafHistory(allocator, io, tmp.dir, &key, &.{.{ .first = 0, .last = 1022 }});
+            var store = try Store.open(allocator, io, tmp.dir, &key);
             defer store.close(allocator, io);
             try testing.expectEqual(1023, try store.takeLeaf(io, leaves));
             var hooks: std.Io.VTable = undefined;
@@ -130,7 +131,7 @@ test "failed creation can be retried before state is published" {
     defer tmp.cleanup();
     var hooks: std.Io.VTable = undefined;
     const failing_io = Fault.rename.inject(&hooks);
-    var tree = try xmss.SigningTree.generatePruned(allocator, io, &@splat(1), .{ .first = 0, .last = 0 }, .none);
+    var tree = try xmss.SigningTree.generate(allocator, io, &@splat(1), 0, .none);
     defer tree.deinit(allocator);
     try testing.expectError(error.NoSpaceLeft, Store.create(allocator, failing_io, tmp.dir, &tree));
     try testing.expectError(error.FileNotFound, Store.open(allocator, io, tmp.dir, &tree.public_key));

@@ -6,7 +6,6 @@ const Signature = xmss.Signature;
 
 const Fixture = struct {
     key: PublicKey,
-    index: u32,
     message: xmss.Message,
     signature: Signature,
 
@@ -19,19 +18,17 @@ const Fixture = struct {
     }
 };
 
-// ethereum/lean-xmss 5856693ec1, evm/test/LeanXmss.t.sol and formal/Tests/Spec.lean
-// give the index separately from the signature body.
+// ethereum/lean-xmss-specs 1ae569807d. Each row is a public key, message
+// and complete signature from formal/Tests/Spec.lean. The last two valid
+// rows are key1_3 and second_randomizer from evm/test/LeanXmss.t.sol.
 fn fixtures(comptime count: usize, data: []const u8) ![count]Fixture {
     var result: [count]Fixture = undefined;
     var lines = std.mem.tokenizeScalar(u8, data, '\n');
     for (&result) |*fixture| {
         var fields = std.mem.tokenizeScalar(u8, lines.next().?, ' ');
         try decode(std.mem.asBytes(&fixture.key), fields.next().?);
-        fixture.index = try std.fmt.parseInt(u32, fields.next().?, 10);
         try decode(&fixture.message, fields.next().?);
-        const signature = std.mem.asBytes(&fixture.signature);
-        std.mem.writeInt(u32, signature[0..4], fixture.index, .little);
-        try decode(signature[4..], fields.next().?);
+        try decode(std.mem.asBytes(&fixture.signature), fields.next().?);
         try testing.expectEqual(null, fields.next());
     }
     try testing.expectEqual(null, lines.next());
@@ -45,54 +42,65 @@ fn decode(out: []u8, hex: []const u8) !void {
 
 const accepted = @embedFile("testdata/known_answer.hex");
 
-// ethereum/consensus-specs 8c640e639b, tests/core/pyspec/eth_consensus_specs/utils/xmss_kat.json
-test "pq-orbit indexed signature verifies as received" {
-    var lines = std.mem.tokenizeScalar(u8, @embedFile("testdata/pq_orbit.hex"), '\n');
-    var key_bytes: [40]u8 = undefined;
-    var message: xmss.Message = undefined;
-    var sig_bytes: [2264]u8 = undefined;
-    try decode(&key_bytes, lines.next().?);
-    try decode(&message, lines.next().?);
-    try decode(&sig_bytes, lines.next().?);
-    try testing.expectEqual(null, lines.next());
-
-    const key = PublicKey.fromBytes(&key_bytes);
-    const sig = Signature.fromBytes(&sig_bytes);
-    try testing.expectEqual(2781052441, sig.leafIndex());
-    try testing.expect(xmss.verify(key, &message, sig));
-    const items = [_]xmss.Verification{.{ .public_key = key, .message = &message, .signature = sig }};
-    var valid: [1]bool = undefined;
-    try xmss.verifyMany(&items, &valid);
-    try testing.expect(valid[0]);
+test "signatures match the Lean vectors below and at the cache height" {
+    const cases = try fixtures(6, accepted);
+    var seed: xmss.Seed = undefined;
+    for (&seed, 0..) |*byte, i| byte.* = @intCast(0x80 + i);
+    // The upstream vectors reuse this seed across key sizes for testing only.
+    for (cases[0..2], [_]u6{ 2, 10 }, [_]u32{ 3, 235 }) |*case, log_leaves, index| {
+        errdefer std.debug.print("leaf {d} of 2^{d}\n", .{ index, log_leaves });
+        var tree = try xmss.SigningTree.generate(testing.allocator, testing.io, &seed, log_leaves, .none);
+        defer tree.deinit(testing.allocator);
+        try testing.expectEqual(case.key, tree.public_key);
+        const sig = try tree.sign(&seed, index, &case.message);
+        try testing.expectEqualSlices(u8, case.signature.asBytes(), sig.asBytes());
+        try testing.expectError(error.LeafOutOfRange, tree.sign(&seed, @as(u32, 1) << @intCast(log_leaves), &case.message));
+    }
 }
 
-test "signing matches the first admissible randomizer and verification accepts the next" {
-    const cases = try fixtures(5, accepted);
-    const max = std.math.maxInt(u32);
-    for ([_]u8{ 9, 7 }, 0..) |seed_byte, i| {
-        const seed: xmss.Seed = @splat(seed_byte);
-        const leaves: xmss.LeafRange = if (i == 0)
-            .{ .first = 0, .last = 1023 }
-        else
-            .{ .first = max - 1023, .last = max };
-        var tree = try xmss.SigningTree.generatePruned(testing.allocator, testing.io, &seed, leaves, .none);
-        defer tree.deinit(testing.allocator);
-        const subtree = try tree.prepareSubtree(&seed, leaves.first);
-        for (cases[2 * i ..][0..2]) |*case| {
-            errdefer std.debug.print("leaf {d}\n", .{case.index});
-            try testing.expectEqual(case.key, tree.public_key);
-            const sig = try subtree.sign(&seed, case.index, &case.message);
-            try testing.expectEqualSlices(u8, case.signature.asBytes(), sig.asBytes());
+test "verification reads the big-endian index independently of the key size" {
+    const cases = try fixtures(6, accepted);
+    for (cases[2..4], [_]u32{ 0x04030201, std.math.maxInt(u32) }) |*case, index| {
+        errdefer std.debug.print("leaf {x}\n", .{index});
+        const key = PublicKey.fromBytes(case.key.asBytes());
+        var sig = Signature.fromBytes(case.signature.asBytes()).*;
+        try testing.expectEqual(index, sig.leafIndex());
+        try testing.expect(xmss.verify(key, &case.message, &sig));
+        if (index != @byteSwap(index)) {
+            std.mem.reverse(u8, &sig.leaf_index);
+            try testing.expect(!xmss.verify(key, &case.message, &sig));
         }
     }
-    const first = &cases[3];
-    const second = &cases[4];
+}
+
+test "verification accepts a second admissible randomizer" {
+    const cases = try fixtures(6, accepted);
+    const first = &cases[4];
+    const second = &cases[5];
     try testing.expect(!std.mem.eql(u8, &first.signature.randomizer, &second.signature.randomizer));
     try testing.expect(xmss.verify(&first.key, &first.message, &second.signature));
 }
 
+// ethereum/consensus-specs 10d58b5662, tests/core/pyspec/eth_consensus_specs/utils/xmss_kat.json
+test "pq-orbit signatures fail even after reordering the public key and index" {
+    var lines = std.mem.tokenizeScalar(u8, @embedFile("testdata/pq_orbit.hex"), '\n');
+    var key: PublicKey = undefined;
+    var message: xmss.Message = undefined;
+    var sig: Signature = undefined;
+    try decode(std.mem.asBytes(&key), lines.next().?);
+    try decode(&message, lines.next().?);
+    try decode(std.mem.asBytes(&sig), lines.next().?);
+    try testing.expectEqual(null, lines.next());
+    try testing.expect(!xmss.verify(&key, &message, &sig));
+
+    std.mem.swap(xmss.Hash, &key.root, &key.parameter);
+    std.mem.reverse(u8, &sig.leaf_index);
+    try testing.expectEqual(2781052441, sig.leafIndex());
+    try testing.expect(!xmss.verify(&key, &message, &sig));
+}
+
 test "single-bit changes to the key, message or signature fail" {
-    var fixture = (try fixtures(5, accepted))[3];
+    var fixture = (try fixtures(6, accepted))[2];
     const key = PublicKey.fromBytes(fixture.key.asBytes());
     const sig = Signature.fromBytes(fixture.signature.asBytes());
     try testing.expect(xmss.verify(key, &fixture.message, sig));
@@ -126,7 +134,7 @@ test "matching chain openings and paths with digit sums 159 and 161 fail" {
 }
 
 test "verifyMany preserves positions across rejected digests and partial batches" {
-    const cases = try fixtures(5, accepted);
+    const cases = try fixtures(6, accepted);
     const wrong_sum = try fixtures(2, @embedFile("testdata/wrong_sum.hex"));
     // The digest passes the sum check, but the path reaches a root one bit away.
     const wrong_root = (try fixtures(1, @embedFile("testdata/wrong_root.hex")))[0];

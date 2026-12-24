@@ -19,7 +19,10 @@ leaves: LeafRange,
 levels: tree.UpperLevels,
 storage: []const Hash,
 
-/// Generate all 2^32 leaves from a uniformly random, secret seed.
+/// Generate a key for the first 2^log_leaves leaves. Pass 32 for the
+/// full tree. Use a fresh, uniformly random seed for each key, even when
+/// changing the number of leaves.
+///
 /// Subtrees can run in parallel on `io`. Cancellation waits for submitted work.
 /// A child of `progress` counts each subtree and one final step for the upper
 /// levels. Pass `.none` to disable reporting.
@@ -27,36 +30,15 @@ pub fn generate(
     allocator: Allocator,
     io: std.Io,
     seed: *const Seed,
+    log_leaves: u6,
     progress: std.Progress.Node,
 ) !SigningTree {
-    return generateRange(allocator, io, seed, .all, progress);
-}
-
-/// Generate a test key for an inclusive leaf range. Restricting the range
-/// changes the public key even with the same seed. Use `prepareSubtree`
-/// to cache leaves of an existing key.
-pub fn generatePruned(
-    allocator: Allocator,
-    io: std.Io,
-    seed: *const Seed,
-    leaves: LeafRange,
-    progress: std.Progress.Node,
-) !SigningTree {
-    return generateRange(allocator, io, seed, leaves, progress);
-}
-
-fn generateRange(
-    allocator: Allocator,
-    io: std.Io,
-    seed: *const Seed,
-    leaves: LeafRange,
-    progress: std.Progress.Node,
-) !SigningTree {
-    const count = try leaves.subtreeCount();
+    const leaves = try LeafRange.forKey(log_leaves);
+    const count = leaves.subtreeCount();
     try io.checkCancel();
     const storage = try allocator.alloc(Hash, tree.storedNodeCount(leaves));
     errdefer allocator.free(storage);
-    const parameter = hash.deriveParameter(seed, leaves.first, leaves.last);
+    const parameter = hash.deriveParameter(seed, leaves.last);
     const node = progress.start("Generating leanXMSS key", count + 1);
     defer node.end();
 
@@ -82,11 +64,12 @@ fn generateRange(
 }
 
 /// Compute one subtree root independently for checkpointed key generation.
-/// Offsets start at 0 within the range. For the two leaves 2047 and 2048,
-/// offsets 0 and 1 select subtrees 1 and 2 of the full tree.
-pub fn subtreeRoot(seed: *const Seed, leaves: LeafRange, offset: usize) !Hash {
-    if (offset >= try leaves.subtreeCount()) return error.InvalidSubtree;
-    const parameter = hash.deriveParameter(seed, leaves.first, leaves.last);
+/// Use the same fresh seed and `log_leaves` for every offset of this key.
+/// Offset i starts at leaf i * 1024.
+pub fn subtreeRoot(seed: *const Seed, log_leaves: u6, offset: usize) !Hash {
+    const leaves = try LeafRange.forKey(log_leaves);
+    if (offset >= leaves.subtreeCount()) return error.InvalidSubtree;
+    const parameter = hash.deriveParameter(seed, leaves.last);
     return tree.subtreeRoot(&parameter, seed, leaves, offset);
 }
 
@@ -103,10 +86,11 @@ fn generateSubtree(
 }
 
 /// Supply trusted outputs of `subtreeRoot` in increasing offset order for
-/// this seed and range. The tree owns a copy of the roots.
-pub fn fromSubtrees(allocator: Allocator, seed: *const Seed, leaves: LeafRange, roots: []const Hash) !SigningTree {
-    if (roots.len != try leaves.subtreeCount()) return error.InvalidSubtreeCount;
-    const parameter = hash.deriveParameter(seed, leaves.first, leaves.last);
+/// this seed and `log_leaves`. The tree owns a copy of the roots.
+pub fn fromSubtrees(allocator: Allocator, seed: *const Seed, log_leaves: u6, roots: []const Hash) !SigningTree {
+    const leaves = try LeafRange.forKey(log_leaves);
+    if (roots.len != leaves.subtreeCount()) return error.InvalidSubtreeCount;
+    const parameter = hash.deriveParameter(seed, leaves.last);
     const storage = try allocator.alloc(Hash, tree.storedNodeCount(leaves));
     @memcpy(storage[0..roots.len], roots);
     return init(seed, leaves, parameter, storage);
@@ -115,7 +99,7 @@ pub fn fromSubtrees(allocator: Allocator, seed: *const Seed, leaves: LeafRange, 
 fn init(seed: *const Seed, leaves: LeafRange, parameter: Hash, storage: []Hash) SigningTree {
     const levels = tree.buildUpperLevels(&parameter, seed, leaves, storage);
     return .{
-        .public_key = .{ .root = levels[levels.len - 1].nodes[0], .parameter = parameter },
+        .public_key = .{ .parameter = parameter, .root = levels[levels.len - 1].nodes[0] },
         .leaves = leaves,
         .levels = levels,
         .storage = storage,
@@ -136,7 +120,7 @@ pub fn nodesAtHeight(self: *const SigningTree, comptime height: u5) []const Hash
 /// to this key's range. The result can outlive the signing tree.
 pub fn prepareSubtree(self: *const SigningTree, seed: *const Seed, index: u32) !Subtree {
     if (!self.leaves.contains(index)) return error.LeafOutOfRange;
-    const parameter = hash.deriveParameter(seed, self.leaves.first, self.leaves.last);
+    const parameter = hash.deriveParameter(seed, self.leaves.last);
     if (!std.mem.eql(u8, &parameter, &self.public_key.parameter)) return error.WrongSeed;
 
     var result: Subtree = undefined;

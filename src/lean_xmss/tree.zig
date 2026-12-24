@@ -3,9 +3,9 @@
 //! leaf `i` to the root, the node at height `h` has index `i >> h`. Below
 //! the root, flipping the low bit of that index selects its sibling.
 //!
-//! A pruned key covers a range of leaves at their original indices. When
-//! a sibling lies entirely outside that range, we use a surrogate hash
-//! derived from the seed, public parameter and node address.
+//! A key with 2^b leaves has a complete subtree up to height b. At
+//! heights b through 31 the only sibling is node 1, a surrogate derived
+//! from the seed, public parameter and height.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -54,13 +54,22 @@ pub fn rootFromPath(parameter: *const Hash, leaf_index: u32, leaf: Hash, path: *
     return node;
 }
 
-/// Both endpoints are inclusive. The range is part of key derivation, so
-/// changing either endpoint changes the key even with the same seed.
+/// Inclusive leaf indices. A key covers the first 2^b leaves. Reservations
+/// and subtrees can start at any leaf within the key.
 pub const LeafRange = struct {
     first: u32,
     last: u32,
 
     pub const all: LeafRange = .{ .first = 0, .last = std.math.maxInt(u32) };
+
+    pub fn forKey(log_leaves: u6) error{InvalidKeySize}!LeafRange {
+        if (log_leaves > tree_height) return error.InvalidKeySize;
+        return .{ .first = 0, .last = @intCast((@as(u64, 1) << log_leaves) - 1) };
+    }
+
+    pub fn isKeyRange(leaves: LeafRange) bool {
+        return leaves.first == 0 and std.math.isPowerOfTwo(@as(u64, leaves.last) + 1);
+    }
 
     pub fn contains(leaves: LeafRange, index: u32) bool {
         return index >= leaves.first and index <= leaves.last;
@@ -68,23 +77,18 @@ pub const LeafRange = struct {
 
     /// The aligned subtree containing `index`, clipped to this key's range.
     pub fn subtreeContaining(leaves: LeafRange, index: u32) LeafRange {
-        assert(leaves.contains(index));
+        assert(leaves.isKeyRange() and leaves.contains(index));
         return subtreeRange(leaves, index >> subtree_height);
     }
 
-    /// Counts aligned blocks of 1,024 leaves that intersect this range,
-    /// including partial blocks at either end.
-    pub fn subtreeCount(leaves: LeafRange) error{InvalidRange}!usize {
-        if (leaves.first > leaves.last) return error.InvalidRange;
+    /// Number of aligned blocks of up to 1,024 leaves in a key.
+    pub fn subtreeCount(leaves: LeafRange) usize {
         return leaves.nodeCountAtHeight(subtree_height);
     }
 
-    /// Count upper-tree nodes intersecting the key at heights 10 through 32.
     pub fn nodeCountAtHeight(leaves: LeafRange, height: u6) usize {
-        assert(leaves.first <= leaves.last and height >= subtree_height and height <= tree_height);
-        const first = @as(u64, leaves.first) >> height;
-        const last = @as(u64, leaves.last) >> height;
-        return @intCast(last - first + 1);
+        assert(leaves.isKeyRange() and height >= subtree_height and height <= tree_height);
+        return @intCast((@as(u64, leaves.last) >> height) + 1);
     }
 };
 
@@ -102,36 +106,25 @@ const Level = struct {
     nodes: []const Hash,
 
     fn at(level: Level, parameter: *const Hash, seed: *const Seed, index: u32) Hash {
-        if (index >= level.first and index - level.first < level.nodes.len) {
-            return level.nodes[index - level.first];
-        }
-        return hash.surrogate(parameter, seed, level.height, index);
-    }
-
-    fn boundaryParent(level: Level, parameter: *const Hash, seed: *const Seed, index: u32) Hash {
-        const left = level.at(parameter, seed, 2 * index);
-        const right = level.at(parameter, seed, 2 * index + 1);
-        const input = parentInput(parameter, level.height + 1, index, .{ left, right });
-        return hash.one(layout.ParentInput, &input);
+        if (index - level.first < level.nodes.len) return level.nodes[index - level.first];
+        assert(level.first == 0 and level.nodes.len == 1 and index == 1);
+        return hash.surrogate(parameter, seed, level.height);
     }
 
     /// `out` may start at `level.nodes[0]`.
     fn parents(level: Level, parameter: *const Hash, seed: *const Seed, out: []Hash) Level {
-        assert(level.height < tree_height and level.nodes.len != 0);
+        assert(level.height < tree_height and std.math.isPowerOfTwo(level.nodes.len));
+        assert(level.first & 1 == 0);
         const height = level.height + 1;
         const first = level.first >> 1;
-
-        // An odd first index leaves the first child without its left sibling.
-        const leading = level.first & 1;
-        const trailing = (level.nodes.len - leading) & 1;
-        const children = level.nodes[leading .. level.nodes.len - trailing];
-        const nodes = out[0 .. leading + children.len / 2 + trailing];
-
-        if (leading != 0) nodes[0] = level.boundaryParent(parameter, seed, first);
-        hashPairs(parameter, height, first + leading, children, nodes[leading .. nodes.len - trailing]);
-        if (trailing != 0) {
-            const last = nodes.len - 1;
-            nodes[last] = level.boundaryParent(parameter, seed, first + @as(u32, @intCast(last)));
+        const nodes = out[0..@max(1, level.nodes.len / 2)];
+        if (level.nodes.len == 1) {
+            assert(level.first == 0);
+            const sibling = hash.surrogate(parameter, seed, level.height);
+            const input = parentInput(parameter, height, 0, .{ level.nodes[0], sibling });
+            nodes[0] = hash.one(layout.ParentInput, &input);
+        } else {
+            hashPairs(parameter, height, first, level.nodes, nodes);
         }
         return .{ .height = height, .first = first, .nodes = nodes };
     }
@@ -159,7 +152,7 @@ fn hashPairs(parameter: *const Hash, height: u32, first_parent: u32, children: [
 pub fn buildUpperLevels(parameter: *const Hash, seed: *const Seed, leaves: LeafRange, storage: []Hash) UpperLevels {
     var levels: UpperLevels = undefined;
     var used = leaves.nodeCountAtHeight(subtree_height);
-    levels[0] = .{ .height = subtree_height, .first = leaves.first >> subtree_height, .nodes = storage[0..used] };
+    levels[0] = .{ .height = subtree_height, .first = 0, .nodes = storage[0..used] };
     for (1..levels.len) |i| {
         levels[i] = levels[i - 1].parents(parameter, seed, storage[used..]);
         used += levels[i].nodes.len;
@@ -170,16 +163,15 @@ pub fn buildUpperLevels(parameter: *const Hash, seed: *const Seed, leaves: LeafR
 
 fn subtreeRange(leaves: LeafRange, subtree_index: u32) LeafRange {
     const base = subtree_index << subtree_height;
-    const first = @max(leaves.first, base);
     const last = @min(leaves.last, base | (leaves_per_subtree - 1));
-    assert(first <= last);
-    return .{ .first = first, .last = last };
+    assert(base <= last);
+    return .{ .first = base, .last = last };
 }
 
 /// `offset` must be less than `leaves.subtreeCount()`.
 pub fn subtreeRoot(parameter: *const Hash, seed: *const Seed, leaves: LeafRange, offset: usize) Hash {
     assert(offset < leaves.nodeCountAtHeight(subtree_height));
-    const subtree_index = (leaves.first >> subtree_height) + @as(u32, @intCast(offset));
+    const subtree_index: u32 = @intCast(offset);
     return buildSubtree(parameter, seed, subtreeRange(leaves, subtree_index), null);
 }
 
@@ -252,11 +244,9 @@ pub const SubtreeNodes = struct {
             comptime assert(width <= buffer.len);
 
             // The group shares one ancestor at the next cached height.
-            // Keep absolute indices for the hash addresses of pruned keys.
             var index = leaf_index >> height;
-            const base = index & ~(width - 1);
-            const first = @max(base, leaves.first >> height);
-            const last = @min(base + width - 1, leaves.last >> height);
+            const first = index & ~(width - 1);
+            const last = @min(first + width - 1, leaves.last >> height);
             const nodes = buffer[0 .. last - first + 1];
             try cache.readNodes(height, first, nodes);
             // Save the next expected root before reducing the group in place.
@@ -277,16 +267,9 @@ pub const SubtreeNodes = struct {
     fn saveLevel(self: *SubtreeNodes, parameter: *const Hash, seed: *const Seed, level: Level) void {
         const width = @as(usize, leaves_per_subtree) >> @intCast(level.height);
         const row = self.lower[width - 2 ..][0..width];
-        const start = level.first % width;
-        const end = start + level.nodes.len;
-        @memcpy(row[start..end], level.nodes);
-
-        // Only the two boundary nodes can have a pruned sibling.
-        if (start & 1 != 0) row[start - 1] = level.at(parameter, seed, level.first - 1);
-        if (end & 1 != 0) {
-            const next = level.first + @as(u32, @intCast(level.nodes.len));
-            row[end] = level.at(parameter, seed, next);
-        }
+        assert(level.first % width == 0);
+        @memcpy(row[0..level.nodes.len], level.nodes);
+        if (level.nodes.len == 1) row[1] = hash.surrogate(parameter, seed, level.height);
     }
 
     pub fn authenticationPath(self: *const SubtreeNodes, leaf_index: u32, path: *[tree_height]Hash) void {
@@ -299,30 +282,21 @@ pub const SubtreeNodes = struct {
     }
 };
 
-test "in-place parent batches match individual hashes across pruned boundaries" {
+test "in-place batches use the absolute parent index at the end of the tree" {
     const parameter: Hash = @splat(1);
     const seed: Seed = @splat(2);
-    var children: [20]Hash = undefined;
+    var children: [32]Hash = undefined;
     for (&children, 0..) |*child, i| child.* = @splat(@intCast(i));
-
-    const max = std.math.maxInt(u32);
-    for ([_]u32{ max - 20, max - 19 }) |first| {
-        for (1..children.len + 1) |len| {
-            errdefer std.debug.print("first child {d}, count {d}\n", .{ first, len });
-            const original: Level = .{ .height = 0, .first = first, .nodes = children[0..len] };
-            var buffer = children;
-            const level: Level = .{ .height = 0, .first = first, .nodes = buffer[0..len] };
-            const parents = level.parents(&parameter, &seed, &buffer);
-            const last = first + @as(u32, @intCast(len - 1));
-            try std.testing.expectEqual(first >> 1, parents.first);
-            try std.testing.expectEqual((last >> 1) - parents.first + 1, parents.nodes.len);
-            for (parents.nodes, parents.first..) |parent, i| {
-                const index: u32 = @intCast(i);
-                const left = original.at(&parameter, &seed, 2 * index);
-                const right = original.at(&parameter, &seed, 2 * index + 1);
-                const input = parentInput(&parameter, 1, index, .{ left, right });
-                try std.testing.expectEqual(hash.one(layout.ParentInput, &input), parent);
-            }
-        }
+    var buffer = children;
+    const first = std.math.maxInt(u32) - (children.len - 1);
+    const level: Level = .{ .height = 0, .first = first, .nodes = &buffer };
+    const parents = level.parents(&parameter, &seed, &buffer);
+    try std.testing.expectEqual(first >> 1, parents.first);
+    try std.testing.expectEqual(children.len / 2, parents.nodes.len);
+    for (parents.nodes, 0..) |parent, i| {
+        errdefer std.debug.print("parent {d}\n", .{i});
+        const index = parents.first + @as(u32, @intCast(i));
+        const input = parentInput(&parameter, 1, index, children[2 * i ..][0..2].*);
+        try std.testing.expectEqual(hash.one(layout.ParentInput, &input), parent);
     }
 }

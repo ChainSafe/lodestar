@@ -19,6 +19,7 @@ leaves: xmss.LeafRange,
 
 /// Supply an empty file. The reader checks the exact file length.
 pub fn write(io: Io, file: Io.File, tree: *const xmss.SigningTree) !void {
+    if (!tree.leaves.isKeyRange()) return error.InvalidCache;
     var header: [header_size]u8 = undefined;
     std.mem.writeInt(u32, header[0..4], tree.leaves.first, .little);
     std.mem.writeInt(u32, header[4..8], tree.leaves.last, .little);
@@ -39,7 +40,7 @@ pub fn readHeader(io: Io, file: Io.File) !TreeCache {
         .first = std.mem.readInt(u32, header[0..4], .little),
         .last = std.mem.readInt(u32, header[4..8], .little),
     };
-    if (leaves.first > leaves.last or !std.mem.eql(u8, header[8..], magic)) return error.InvalidCache;
+    if (!leaves.isKeyRange() or !std.mem.eql(u8, header[8..], magic)) return error.InvalidCache;
     var expected: u64 = header_size;
     inline for (heights) |height| expected += leaves.nodeCountAtHeight(height) * hash_size;
     if (try file.length(io) != expected) return error.InvalidCache;
@@ -53,10 +54,9 @@ pub fn readNodes(self: *const TreeCache, comptime height: u5, first: u32, out: [
         if (h == height) break;
         offset += self.leaves.nodeCountAtHeight(h) * hash_size;
     } else unreachable;
-    const start = first - (self.leaves.first >> height);
-    std.debug.assert(start + out.len <= self.leaves.nodeCountAtHeight(height));
+    std.debug.assert(first + out.len <= self.leaves.nodeCountAtHeight(height));
     const bytes = std.mem.sliceAsBytes(out);
-    if (try self.file.readPositionalAll(self.io, bytes, offset + start * hash_size) != bytes.len)
+    if (try self.file.readPositionalAll(self.io, bytes, offset + first * hash_size) != bytes.len)
         return error.InvalidCache;
 }
 

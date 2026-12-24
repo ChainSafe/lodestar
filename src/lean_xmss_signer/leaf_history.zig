@@ -16,13 +16,19 @@ const checksum_size = 32;
 const range_size = 8;
 const min_size = header_size + checksum_size;
 
+/// Directory names and version 2 records identify a key by root || P.
+/// Changing this order would start a second reservation history for the key.
+pub fn keyId(key: *const xmss.PublicKey) [40]u8 {
+    return key.root ++ key.parameter;
+}
+
 pub fn read(allocator: std.mem.Allocator, io: Io, file: Io.File, key: *const xmss.PublicKey) !LeafUsage {
     const len = try file.length(io);
     if (len < min_size or len > min_size + range_size * LeafUsage.max_stored_ranges) return error.InvalidSignerState;
 
     var header: [header_size]u8 = undefined;
     if (try file.readPositionalAll(io, &header, 0) != header.len) return error.InvalidSignerState;
-    if (!std.mem.eql(u8, header[8..48], key.asBytes())) return error.InvalidSignerState;
+    if (!std.mem.eql(u8, header[8..48], &keyId(key))) return error.InvalidSignerState;
     const count = std.mem.readInt(u64, header[48..56], .little);
     if (!std.mem.eql(u8, header[0..8], magic) or count > LeafUsage.max_stored_ranges or
         len != min_size + count * range_size) return error.InvalidSignerState;
@@ -58,7 +64,7 @@ pub fn write(io: Io, file: Io.File, key: *const xmss.PublicKey, ranges: []const 
     std.debug.assert(ranges.len <= LeafUsage.max_stored_ranges);
     var buffer: [4096]u8 = undefined;
     buffer[0..8].* = magic.*;
-    buffer[8..48].* = key.asBytes().*;
+    buffer[8..48].* = keyId(key);
     std.mem.writeInt(u64, buffer[48..56], ranges.len, .little);
     var hash = Sha256.init(.{});
     var used: usize = header_size;

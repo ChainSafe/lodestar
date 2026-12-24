@@ -21,7 +21,7 @@ remaining: ?xmss.LeafRange = null,
 failed: bool = false,
 
 fn acquire(io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !Store {
-    const name = std.fmt.bytesToHex(key.asBytes().*, .lower);
+    const name = std.fmt.bytesToHex(leaf_history.keyId(key), .lower);
     const dir = try parent.openDir(io, &name, .{ .follow_symlinks = false });
     errdefer dir.close(io);
     // Lock the directory because each commit replaces `state`. A lock on
@@ -34,7 +34,7 @@ fn acquire(io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !Store {
 }
 
 fn createDirectory(io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !Store {
-    const name = std.fmt.bytesToHex(key.asBytes().*, .lower);
+    const name = std.fmt.bytesToHex(leaf_history.keyId(key), .lower);
     try parent.createDir(io, &name, .fromMode(0o700));
     errdefer parent.deleteDir(io, &name) catch {};
 
@@ -46,7 +46,7 @@ fn createDirectory(io: Io, parent: Io.Dir, key: *const xmss.PublicKey) !Store {
 }
 
 fn abortCreate(self: *Store, allocator: Allocator, io: Io, parent: Io.Dir) void {
-    const name = std.fmt.bytesToHex(self.key.asBytes().*, .lower);
+    const name = std.fmt.bytesToHex(leaf_history.keyId(&self.key), .lower);
     self.close(allocator, io);
     parent.deleteDir(io, &name) catch {};
 }
@@ -80,7 +80,6 @@ fn readHistory(self: *Store, allocator: Allocator, io: Io) !void {
 
 fn writeTree(self: *const Store, io: Io, tree: *const xmss.SigningTree) !void {
     std.debug.assert(std.mem.eql(u8, self.key.asBytes(), tree.public_key.asBytes()));
-    try self.usage.checkPrefix(tree.leaves.first);
     var tmp = try self.dir.createFileAtomic(io, "tree", .{ .replace = false });
     defer tmp.deinit(io);
     try TreeCache.write(io, tmp.file, tree);
@@ -117,7 +116,7 @@ pub fn remainingLeaves(self: *const Store, leaves: xmss.LeafRange) error{SignerS
 pub fn nextLeaf(self: *const Store, leaves: xmss.LeafRange) !u32 {
     if (self.failed) return error.SignerStateUnknown;
     if (self.remaining) |remaining| return remaining.first;
-    return (try self.usage.nextGap(leaves)).first;
+    return self.usage.nextLeaf(leaves);
 }
 
 /// Pass the key's full leaf range on every call.
@@ -168,19 +167,6 @@ pub fn importLeafHistory(
     defer store.close(allocator, io);
     try store.readHistory(allocator, io);
     try store.usage.merge(allocator, ranges);
-    if (store.usage.ranges.items.len > LeafUsage.max_import_ranges) {
-        // Only the tree records the key's first leaf. If the cache is
-        // missing, `installTreeCache` checks the range limit.
-        const file = store.openTree(io) catch |err| switch (err) {
-            error.FileNotFound => null,
-            else => return err,
-        };
-        if (file) |tree| {
-            defer tree.close(io);
-            const cache = try TreeCache.readHeader(io, tree);
-            try store.usage.checkPrefix(cache.leaves.first);
-        }
-    }
     try store.commit(io);
 }
 

@@ -156,9 +156,10 @@ pub fn sign(
 }
 
 test "grinding wraps and takes the first admissible randomizer within the limit" {
-    var input = std.mem.zeroes(layout.DigestInput);
+    const key: layout.PublicKey = .{ .parameter = @splat(0), .root = @splat(0) };
+    var input = layout.DigestInput.init(&key, 0, &@splat(0), @splat(0));
     std.mem.writeInt(u160, &input.randomizer, std.math.maxInt(u160) - 10, .big);
-    try std.testing.expectError(error.NoCodeword, grind(&input, 21707));
-    const trial = try grind(&input, 21708);
-    try std.testing.expectEqual(0x54c0, std.mem.readInt(u160, &trial.randomizer, .big));
+    try std.testing.expectError(error.NoCodeword, grind(&input, 17299));
+    const trial = try grind(&input, 17300);
+    try std.testing.expectEqual(0x4388, std.mem.readInt(u160, &trial.randomizer, .big));
 }

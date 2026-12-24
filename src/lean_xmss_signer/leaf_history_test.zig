@@ -18,7 +18,7 @@ test "the record binds the leaf ranges to their public key" {
     var record: [96]u8 = undefined;
     try testing.expectEqual(record.len, try file.readPositionalAll(io, &record, 0));
     try testing.expectEqualSlices(u8, "LXMSS\x00\x00\x02", record[0..8]);
-    try testing.expectEqualSlices(u8, key.asBytes(), record[8..48]);
+    try testing.expectEqualSlices(u8, &(key.root ++ key.parameter), record[8..48]);
     try testing.expectEqual(1, std.mem.readInt(u64, record[48..56], .little));
     try testing.expectEqual(0, std.mem.readInt(u32, record[56..60], .little));
     try testing.expectEqual(1023, std.mem.readInt(u32, record[60..64], .little));
@@ -46,7 +46,7 @@ test "a checksummed version 1 counter is not a leaf history" {
     defer file.close(io);
     var record: [88]u8 = undefined;
     record[0..8].* = "LXMSS\x00\x00\x01".*;
-    record[8..48].* = key.asBytes().*;
+    record[8..48].* = key.root ++ key.parameter;
     for ([_]u64{ 0, 1024, 1 << 32 }) |next| {
         errdefer std.debug.print("version 1 counter {d}\n", .{next});
         std.mem.writeInt(u64, record[48..56], next, .little);
@@ -84,7 +84,7 @@ test "even with a matching checksum the stored ranges must be canonical" {
     defer file.close(io);
     var bytes: [104]u8 = undefined;
     bytes[0..8].* = "LXMSS\x00\x00\x02".*;
-    bytes[8..48].* = key.asBytes().*;
+    bytes[8..48].* = key.root ++ key.parameter;
     std.mem.writeInt(u32, bytes[56..60], 7, .little);
     std.mem.writeInt(u32, bytes[60..64], 11, .little);
     for ([_]struct { u64, u32, u32 }{
