@@ -10,13 +10,7 @@ import {
   MIN_ATTESTATION_INCLUSION_DELAY,
   SLOTS_PER_EPOCH,
 } from "@lodestar/params";
-import {
-  IBeaconStateView,
-  computeEpochAtSlot,
-  computeStartSlotAtEpoch,
-  getBeaconCommittee,
-  isStatePostAltair,
-} from "@lodestar/state-transition";
+import {IBeaconStateView, computeEpochAtSlot, getBeaconCommittee, isStatePostAltair} from "@lodestar/state-transition";
 import {Attestation, AttesterSlashing, RootHex, SingleAttestation, Slot, ValidatorIndex, phase0} from "@lodestar/types";
 import {byteArrayEquals} from "@lodestar/utils";
 import {getValidateAttestationDataFn} from "./aggregatedAttestationPool.js";
@@ -149,7 +143,7 @@ export class IzarAttestationPool {
       // and every block would pack them again
       if (
         stateSlot - data.slot > TIMELY_SOURCE_INCLUSION_DELAY &&
-        !byteArrayEquals(data.target.root, state.getBlockRootAtSlot(computeStartSlotAtEpoch(epoch)))
+        !byteArrayEquals(data.target.root, state.getBlockRootAtEpoch(epoch))
       ) {
         continue;
       }

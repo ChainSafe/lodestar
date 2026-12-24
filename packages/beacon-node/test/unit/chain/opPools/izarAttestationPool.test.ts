@@ -81,7 +81,7 @@ describe("chain / opPools / IzarAttestationPool", () => {
     const lateState = {
       ...state,
       slot: 2 * SLOTS_PER_EPOCH - 1,
-      getBlockRootAtSlot: () => targetRoot,
+      getBlockRootAtEpoch: () => targetRoot,
     } as unknown as IBeaconStateView;
     const getVote = (slot: number, root: Uint8Array): phase0.AttestationData => ({
       ...getData(justified),
