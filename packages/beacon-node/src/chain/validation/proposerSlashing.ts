@@ -26,7 +26,7 @@ async function validateProposerSlashing(
   proposerSlashing: phase0.ProposerSlashing,
   prioritizeBls = false
 ): Promise<Domain> {
-  // [Modified in PQ:EIP8530] the headers of an Izar proposer slashing carry leanXMSS signatures
+  // The headers of an Izar proposer slashing carry leanXMSS signatures
   const isXmssSigned = proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
 
   // [IGNORE] Izar verifies leanXMSS signatures only, a slashing with BLS signatures can no longer be included. Peers

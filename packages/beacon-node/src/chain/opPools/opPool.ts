@@ -516,8 +516,8 @@ export class OpPool {
 }
 
 /**
- * [Modified in PQ:EIP8530] Izar blocks only accept proposer slashings with leanXMSS signatures. Comparing the signature
- * domain is not enough, it does not change at the upgrade for headers from before it.
+ * Izar blocks only accept proposer slashings with leanXMSS signatures. Comparing the signature domain is not enough, it
+ * does not change at the upgrade for headers from before it.
  */
 function isProposerSlashingSignatureIncludable(stateFork: ForkSeq, proposerSlashing: phase0.ProposerSlashing): boolean {
   return stateFork < ForkSeq.izar || proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
