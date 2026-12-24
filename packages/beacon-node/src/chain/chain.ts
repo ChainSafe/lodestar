@@ -2275,7 +2275,9 @@ export class BeaconChain implements IBeaconChain {
 
     // Update custody requirement based on finalized state
     let effectiveBalances: number[];
-    const effectiveBalanceIncrements = this.checkpointBalancesCache.get(finalizedCheckpoint);
+    // From Izar the cached balances are zero for all validators outside the core
+    const isIzar = isForkPostIzar(this.config.getForkName(computeStartSlotAtEpoch(finalizedCheckpoint.epoch)));
+    const effectiveBalanceIncrements = isIzar ? undefined : this.checkpointBalancesCache.get(finalizedCheckpoint);
     if (effectiveBalanceIncrements) {
       effectiveBalances = validatorIndices.map(
         (index) => (effectiveBalanceIncrements[index] ?? 0) * EFFECTIVE_BALANCE_INCREMENT
