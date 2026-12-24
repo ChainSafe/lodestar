@@ -5,7 +5,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ForkName} from "@lodestar/params";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {ssz} from "@lodestar/types";
+import {fulu, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {getBeaconBlockApi} from "../../../../../../src/api/impl/beacon/blocks/index.js";
 import {defaultApiOptions} from "../../../../../../src/api/options.js";
@@ -21,6 +21,7 @@ import {
   generateBlockWithColumnSidecars,
 } from "../../../../../utils/blocksAndData.js";
 import {generateProtoBlock} from "../../../../../utils/typeGenerator.js";
+import {createMetricsTest} from "../../../../metrics/utils.js";
 
 vi.mock("../../../../../../src/chain/blocks/verifyBlock.js");
 vi.mock("../../../../../../src/chain/validation/block.js", async (importOriginal) => {
@@ -357,7 +358,10 @@ describe("api - beacon - publishBlockV2", () => {
     expect(modules.chain.seenBlockInputCache.getByBlock).not.toHaveBeenCalled();
   });
 
-  it("tracks data column publication results", async () => {
+  function setupColumnPublish(): {
+    signedBlockContents: fulu.SignedBlockContents;
+    columnCount: number;
+  } {
     const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
       forkName: ForkName.fulu,
       returnBlobs: true,
@@ -385,16 +389,41 @@ describe("api - beacon - publishBlockV2", () => {
     modules.chain.seenBlockInputCache.getByBlock.mockReturnValue(blockInput);
     modules.chain.processBlock = vi.fn().mockResolvedValue(undefined);
     modules.network.publishBeaconBlock = vi.fn();
+
+    return {signedBlockContents: {signedBlock: block, blobs, kzgProofs}, columnCount: columnSidecars.length};
+  }
+
+  it("tracks data column publication results", async () => {
+    const {signedBlockContents, columnCount} = setupColumnPublish();
     modules.network.publishDataColumnSidecar = vi.fn().mockResolvedValue({sentPeers: 1, alreadyPublished: false});
 
     const api = getBeaconBlockApi(defaultApiOptions, modules);
     await expect(
-      api.publishBlockV2({
-        signedBlockContents: {signedBlock: block, blobs, kzgProofs},
-        broadcastValidation: routes.beacon.BroadcastValidation.gossip,
-      })
+      api.publishBlockV2({signedBlockContents, broadcastValidation: routes.beacon.BroadcastValidation.gossip})
     ).resolves.toBeUndefined();
 
-    expect(modules.network.publishDataColumnSidecar).toHaveBeenCalledTimes(columnSidecars.length);
+    expect(modules.network.publishDataColumnSidecar).toHaveBeenCalledTimes(columnCount);
+  });
+
+  it("leaves data columns that were already published out of the zero peers warning and metric", async () => {
+    const {signedBlockContents, columnCount} = setupColumnPublish();
+    // the first column is already propagating, the second reached no peer, the rest reached one peer each
+    modules.network.publishDataColumnSidecar = vi
+      .fn()
+      .mockResolvedValueOnce({sentPeers: 0, alreadyPublished: true})
+      .mockResolvedValueOnce({sentPeers: 0, alreadyPublished: false})
+      .mockResolvedValue({sentPeers: 1, alreadyPublished: false});
+    const metrics = createMetricsTest();
+
+    const api = getBeaconBlockApi(defaultApiOptions, {...modules, metrics});
+    await api.publishBlockV2({signedBlockContents, broadcastValidation: routes.beacon.BroadcastValidation.gossip});
+
+    expect(modules.chain.logger.warn).toHaveBeenCalledWith(
+      "Published data columns to 0 peers, increased risk of reorg",
+      expect.objectContaining({columns: 1})
+    );
+    const sentPeers = await metrics.register.getSingleMetricAsString("lodestar_data_column_sent_peers_per_subnet");
+    expect(sentPeers).toContain(`lodestar_data_column_sent_peers_per_subnet_count ${columnCount - 1}`);
+    expect(sentPeers).toContain(`lodestar_data_column_sent_peers_per_subnet_sum ${columnCount - 2}`);
   });
 });

@@ -18,6 +18,7 @@
 //! `left`+`right`+`cache` collapse into one u64 (`payload`). Branch
 //! navigation reads exactly two columns per visit (state + payload).
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
@@ -746,17 +747,12 @@ pub const Pool = struct {
     }
 
     pub fn unref(self: *Pool, node_id: Id) void {
-        var stack: [max_depth]Id = undefined;
+        var stack: BoundedArray(Id, max_depth) = .{};
         var current: ?Id = node_id;
-        var sp: Depth = 0;
 
         while (true) {
             const id = current orelse {
-                if (sp == 0) {
-                    break;
-                }
-                sp -= 1;
-                current = stack[sp];
+                current = stack.pop() orelse break;
                 continue;
             };
 
@@ -795,8 +791,7 @@ pub const Pool = struct {
             switch (k) {
                 .branch => {
                     const c = self.nodes.items(.payload)[@backingInt(id)];
-                    stack[sp] = unpackRight(c);
-                    sp += 1;
+                    stack.appendAssumeCapacity(unpackRight(c));
                     current = unpackLeft(c);
                 },
                 .chunked_leaf => {
@@ -908,71 +903,75 @@ pub const Id = enum(u32) {
         @panic("getRoot exceeded the pool traversal bound");
     }
 
-    /// Chunked leaves hashed per task by `getRootParallel`. A mainnet balances list (~9k leaves)
-    /// splits into ~140 tasks: enough to keep cores of unequal speed busy, few enough that
-    /// per-task scheduling cost stays negligible.
-    pub const chunked_leaf_roots_per_task: usize = 64;
+    /// Lazy leaves (chunked leaves and struct containers) hashed per task by `getRootParallel`. A
+    /// mainnet balances list (~9k leaves) splits into ~140 tasks: enough to keep cores of unequal
+    /// speed busy, few enough that per-task scheduling cost stays negligible.
+    pub const lazy_leaf_roots_per_task: usize = 64;
 
-    // Computes the roots of the lazy chunked_leaf nodes in `ids` in parallel on `io`. Each id may
-    // appear at most once, since two tasks writing one root would race.
-    fn computeChunkedLeafRoots(
+    // Computes the roots of the lazy chunked_leaf and container_struct nodes in `ids` in parallel
+    // on `io`. Each id may appear at most once, since two tasks writing one root would race.
+    fn computeLazyLeafRoots(
         pool: *Pool,
         io: std.Io,
         ids: []const Id,
     ) std.Io.Cancelable!void {
-        if (ids.len <= chunked_leaf_roots_per_task) {
-            computeChunkedLeafRootsTask(pool, ids);
+        if (ids.len <= lazy_leaf_roots_per_task) {
+            computeLazyLeafRootsTask(pool, ids);
             return;
         }
 
         var group: std.Io.Group = .init;
         var start: usize = 0;
-        while (start < ids.len) : (start += chunked_leaf_roots_per_task) {
-            const end = @min(start + chunked_leaf_roots_per_task, ids.len);
-            group.async(io, computeChunkedLeafRootsTask, .{ pool, ids[start..end] });
+        while (start < ids.len) : (start += lazy_leaf_roots_per_task) {
+            const end = @min(start + lazy_leaf_roots_per_task, ids.len);
+            group.async(io, computeLazyLeafRootsTask, .{ pool, ids[start..end] });
         }
         try group.await(io);
     }
 
     // Runs on several threads at once, so it hashes into a stack scratch, not the shared
     // `pool.chunked_leaf_scratch`, and writes only its own ids' roots.
-    fn computeChunkedLeafRootsTask(pool: *Pool, ids: []const Id) void {
-        std.debug.assert(ids.len <= chunked_leaf_roots_per_task);
+    fn computeLazyLeafRootsTask(pool: *Pool, ids: []const Id) void {
+        std.debug.assert(ids.len <= lazy_leaf_roots_per_task);
         const states = pool.nodes.items(.state);
         const roots = pool.nodes.items(.root);
         const payloads = pool.nodes.items(.payload);
         var scratch: [ChunkedLeaf.K / 2][32]u8 align(64) = undefined;
         for (ids) |node_id| {
             const idx = @backingInt(node_id);
-            std.debug.assert(states[idx].kind() == .chunked_leaf);
             std.debug.assert(std.mem.eql(u8, &roots[idx], &lazy_sentinel));
 
             var hash: [32]u8 = undefined;
-            chunkedLeafPtr(payloads, idx).computeRoot(&scratch, &hash);
+            switch (states[idx].kind()) {
+                .chunked_leaf => chunkedLeafPtr(payloads, idx).computeRoot(&scratch, &hash),
+                .container_struct => {
+                    const ref_ptr = containerStructRef(payloads, idx);
+                    ref_ptr.get_root(ref_ptr.ptr, &hash);
+                },
+                else => unreachable,
+            }
             roots[idx] = hash;
         }
     }
 
-    /// Lazy chunked leaves gathered by `getRootParallel` before it hashes them. A mainnet block
-    /// leaves about 1.7k lazy leaves (participation, balances), so one batch covers a block.
-    pub const lazy_chunked_leaves_per_batch: usize = 4096;
+    /// Lazy leaves gathered by `getRootParallel` before it hashes them. A mainnet block leaves
+    /// about 1.7k lazy leaves (participation, balances), so one batch covers a block.
+    pub const lazy_leaves_per_batch: usize = 4096;
 
-    /// `getRoot`, with the lazy chunked leaves under `node_id` hashed in parallel on `io` first.
-    /// Nothing may mutate `pool` until this returns.
+    /// `getRoot`, with the lazy chunked leaves and struct containers under `node_id` hashed in
+    /// parallel on `io` first. Nothing may mutate `pool` until this returns.
     pub fn getRootParallel(node_id: Id, pool: *Pool, io: std.Io) std.Io.Cancelable!*const [32]u8 {
-        try computeLazyChunkedLeafRoots(node_id, pool, io);
+        try computeLazyLeafRootsUnder(node_id, pool, io);
         return node_id.getRoot(pool);
     }
 
-    // Hashes the lazy chunked leaves reachable through lazy branches of `node_id`. No branch root
-    // is cached, so a shared lazy subtree is revisited once per path. The walk stops at `getRoot`'s
-    // traversal bounds instead of panicking; `getRoot` then hashes serially what the walk did not
-    // reach, or panics on an invalid tree.
-    fn computeLazyChunkedLeafRoots(node_id: Id, pool: *Pool, io: std.Io) std.Io.Cancelable!void {
-        var batch: [lazy_chunked_leaves_per_batch]Id = undefined;
-        var batch_len: usize = 0;
-        var pending_rights: [max_depth]Id = undefined;
-        var depth: usize = 0;
+    // Hashes the lazy chunked leaves and struct containers reachable through lazy branches of
+    // `node_id`. No branch root is cached, so a shared lazy subtree is revisited once per path. The
+    // walk stops at `getRoot`'s traversal bounds instead of panicking; `getRoot` then hashes
+    // serially what the walk did not reach, or panics on an invalid tree.
+    fn computeLazyLeafRootsUnder(node_id: Id, pool: *Pool, io: std.Io) std.Io.Cancelable!void {
+        var batch: BoundedArray(Id, lazy_leaves_per_batch) = .{};
+        var pending_rights: BoundedArray(Id, max_depth) = .{};
         var current = node_id;
 
         var remaining_visits = 2 * @as(u64, pool.nodes.len) + 1;
@@ -982,33 +981,29 @@ pub const Id = enum(u32) {
             const idx = @backingInt(current);
             switch (states[idx].kind()) {
                 .branch => if (std.mem.eql(u8, &roots[idx], &lazy_sentinel)) {
-                    if (depth == max_depth) break;
+                    if (pending_rights.full()) break;
                     const children = pool.nodes.items(.payload)[idx];
-                    pending_rights[depth] = unpackRight(children);
-                    depth += 1;
+                    pending_rights.appendAssumeCapacity(unpackRight(children));
                     current = unpackLeft(children);
                     continue;
                 },
-                .chunked_leaf => if (std.mem.eql(u8, &roots[idx], &lazy_sentinel)) {
-                    batch[batch_len] = current;
-                    batch_len += 1;
-                    if (batch_len == batch.len) {
-                        try computeDistinctChunkedLeafRoots(pool, io, &batch);
-                        batch_len = 0;
+                .chunked_leaf, .container_struct => if (std.mem.eql(u8, &roots[idx], &lazy_sentinel)) {
+                    batch.appendAssumeCapacity(current);
+                    if (batch.full()) {
+                        try computeDistinctLazyLeafRoots(pool, io, batch.slice());
+                        batch.clear();
                     }
                 },
-                .zero, .leaf, .container_struct, .free => {},
+                .zero, .leaf, .free => {},
             }
-            if (depth == 0) break;
-            depth -= 1;
-            current = pending_rights[depth];
+            current = pending_rights.pop() orelse break;
         }
-        try computeDistinctChunkedLeafRoots(pool, io, batch[0..batch_len]);
+        try computeDistinctLazyLeafRoots(pool, io, batch.slice());
     }
 
-    // `computeChunkedLeafRoots` for ids that may repeat: a lazy leaf shared by two parents is
+    // `computeLazyLeafRoots` for ids that may repeat: a lazy leaf shared by two parents is
     // gathered twice, and two tasks must not write one root.
-    fn computeDistinctChunkedLeafRoots(pool: *Pool, io: std.Io, ids: []Id) std.Io.Cancelable!void {
+    fn computeDistinctLazyLeafRoots(pool: *Pool, io: std.Io, ids: []Id) std.Io.Cancelable!void {
         if (ids.len == 0) return;
         std.mem.sortUnstable(Id, ids, {}, struct {
             fn lessThan(_: void, a: Id, b: Id) bool {
@@ -1021,7 +1016,7 @@ pub const Id = enum(u32) {
             ids[distinct] = id;
             distinct += 1;
         }
-        try computeChunkedLeafRoots(pool, io, ids[0..distinct]);
+        try computeLazyLeafRoots(pool, io, ids[0..distinct]);
     }
 
     pub fn getLeft(node_id: Id, pool: *Pool) Error!Id {

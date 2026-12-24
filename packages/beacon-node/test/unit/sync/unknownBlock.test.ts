@@ -1503,7 +1503,7 @@ describe("UnknownBlockSync", () => {
 
     describe("Gloas block with an attester slashing", () => {
       const gloasConfig = createBeaconConfig(
-        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0},
+        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, ATTESTER_SLASHINGS_DISABLED_EPOCH: 0},
         Buffer.alloc(32, 0x01)
       );
 

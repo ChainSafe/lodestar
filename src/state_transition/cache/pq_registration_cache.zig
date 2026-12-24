@@ -1,7 +1,7 @@
 //! Lookups over `validator_pq_registrations` that outlive a block.
 //!
 //! `PqRegistrationPositions` belongs to one state and is shared copy-on-write through `CachedBeaconState`:
-//! it holds the position of each validator's registration, so exits and overwrites find it without a scan.
+//! it holds the position of each validator's registration, so requests find it without a scan.
 //!
 //! `PqPubkeyRegistrants` is shared by all states through `PubkeyCache`: it holds every validator that
 //! registered each PQ public key in a state processed since the last clear. Each state adds all of its
@@ -39,7 +39,7 @@ pub const PqPubkeyRegistrants = struct {
     /// Index into `registrants` of the latest registrant of each PQ public key
     heads: std.HashMapUnmanaged(PqPubkey, u32, PqPubkeyContext, std.hash_map.default_max_load_percentage) = .empty,
     /// Linked lists of the registrants of each PQ public key
-    registrants: std.ArrayListUnmanaged(Registrant) = .empty,
+    registrants: std.ArrayList(Registrant) = .empty,
     context: PqPubkeyContext,
     /// Bumped by `clear`; a state whose registrations were added in an older generation adds them again
     generation: u64 = 0,
@@ -99,7 +99,7 @@ pub const PqPubkeyRegistrants = struct {
         self: *PqPubkeyRegistrants,
         allocator: Allocator,
         pq_pubkey: PqPubkey,
-        out: *std.ArrayListUnmanaged(u64),
+        out: *std.ArrayList(u64),
     ) !void {
         var cursor = self.heads.getContext(pq_pubkey, self.context) orelse return;
         while (cursor != none) {
@@ -143,8 +143,8 @@ pub const PqRegistrationPositions = struct {
         return if (position == 0) null else position - 1;
     }
 
-    pub fn set(self: *PqRegistrationPositions, validator_index: u64, position: ?usize) !void {
-        const value: u32 = if (position) |p| std.math.cast(u32, p + 1) orelse return error.PqRegistrationPositionOverflow else 0;
+    pub fn set(self: *PqRegistrationPositions, validator_index: u64, position: usize) !void {
+        const value = std.math.cast(u32, position + 1) orelse return error.PqRegistrationPositionOverflow;
         if (validator_index >= self.positions.len) return error.PqRegistrationPositionOverflow;
         self.positions[@intCast(validator_index)] = value;
     }

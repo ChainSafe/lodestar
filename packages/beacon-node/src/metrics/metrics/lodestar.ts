@@ -637,7 +637,7 @@ export function createLodestarMetrics(
 
     syncStatus: register.gauge({
       name: "lodestar_sync_status",
-      help: "Range sync status: [Stalled, SyncingFinalized, SyncingHead, Synced]",
+      help: "Range sync status: [Stalled, SyncingFinalized, SyncingHead, Synced, WaitingForPeers]",
     }),
     syncPeersBySyncType: register.gauge<{syncType: PeerSyncType}>({
       name: "lodestar_sync_range_sync_peers",

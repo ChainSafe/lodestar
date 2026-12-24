@@ -1,5 +1,4 @@
 export * from "./errors.js";
-export * from "./ethers.js";
 export * from "./feeRecipient.js";
 export * from "./file.js";
 export * from "./format.js";

@@ -1,6 +1,6 @@
 import {CompositeViewDU} from "@chainsafe/ssz";
 import {MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD} from "@lodestar/params";
-import {BLSPubkey, ValidatorIndex, heze, ssz} from "@lodestar/types";
+import {ValidatorIndex, heze, ssz} from "@lodestar/types";
 import {byteArrayEquals, toHex} from "@lodestar/utils";
 import {PqRegistrationPositions, pqPubkeyRegistrants} from "../cache/pqRegistrationCache.js";
 import {CachedBeaconStateHeze} from "../types.js";
@@ -131,42 +131,4 @@ export function upsertValidatorPqRegistration(
   registrations.push(ssz.heze.ValidatorPQRegistration.toViewDU(registration));
   positions.set(validatorIndex, newPosition);
   positions.registrationsLen = newPosition + 1;
-}
-
-export function removeValidatorPqRegistration(state: CachedBeaconStateHeze, validatorIndex: ValidatorIndex): void {
-  const position = getPqRegistrationPositions(state).get(validatorIndex);
-  if (position === null) {
-    return;
-  }
-
-  const positions = getMutablePqRegistrationPositions(state);
-  const registrations = state.validatorPqRegistrations;
-  if (registrations.getReadonly(position).validatorIndex !== validatorIndex) {
-    throw Error(`PQ registration positions out of sync validatorIndex=${validatorIndex} position=${position}`);
-  }
-  const lastPosition = registrations.length - 1;
-  if (position !== lastPosition) {
-    const last = registrations.getReadonly(lastPosition);
-    registrations.set(position, last);
-    positions.set(last.validatorIndex, position);
-  }
-  positions.set(validatorIndex, null);
-  positions.registrationsLen = lastPosition;
-  state.validatorPqRegistrations = registrations.sliceTo(lastPosition - 1);
-}
-
-export function removeBuilderPqRegistration(state: CachedBeaconStateHeze, builderPubkey: BLSPubkey): void {
-  const registrations = state.builderPqRegistrations;
-  registrations.commit();
-  const values = registrations.getAllReadonlyValues();
-  const position = values.findIndex((registration) => byteArrayEquals(registration.builderPubkey, builderPubkey));
-  if (position === -1) {
-    return;
-  }
-
-  const lastPosition = values.length - 1;
-  if (position !== lastPosition) {
-    registrations.set(position, registrations.getReadonly(lastPosition));
-  }
-  state.builderPqRegistrations = registrations.sliceTo(lastPosition - 1);
 }
