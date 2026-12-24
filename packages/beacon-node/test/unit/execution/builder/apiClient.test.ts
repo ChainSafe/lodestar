@@ -6,7 +6,6 @@ import type {IBlsVerifier} from "../../../../src/chain/bls/index.js";
 import {BuilderApiClient} from "../../../../src/execution/builder/apiClient.js";
 import {IClock} from "../../../../src/util/clock.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
-import {createMetricsTest} from "../../metrics/utils.js";
 
 const {getExecutionPayloadBid, submitBuilderPreferences, submitSignedBeaconBlock, status, verifySignatureSets} =
   vi.hoisted(() => ({
@@ -100,15 +99,16 @@ describe("execution/builder/apiClient", () => {
     const slot = 1;
     const entry = getBuilderEntry("https://builder.example.com", slot);
     getExecutionPayloadBid.mockResolvedValue({value: () => ssz.gloas.SignedExecutionPayloadBid.defaultValue()});
-    // The auth signature check of a new client takes until 1950 ms into the slot
-    const slowClock = {
-      msFromSlot: vi
-        .fn(() => 250)
-        .mockReturnValueOnce(250)
-        .mockReturnValueOnce(1950),
-    };
+    let msFromSlot = 250;
+    const clock = {msFromSlot: () => msFromSlot} as unknown as IClock;
+    const slowBls = {
+      verifySignatureSets: async () => {
+        msFromSlot = 1950;
+        return true;
+      },
+    } as unknown as IBlsVerifier;
 
-    const client = new BuilderApiClient({}, config, slowClock as unknown as IClock, bls);
+    const client = new BuilderApiClient({}, config, clock, slowBls);
     await client.getExecutionPayloadBids(
       [entry],
       slot,
@@ -121,41 +121,13 @@ describe("execution/builder/apiClient", () => {
     expect(getExecutionPayloadBid).toHaveBeenCalledWith(expect.objectContaining({timeoutMs: 50}), {timeoutMs: 300});
   });
 
-  it("does not request a bid if the cutoff passed while creating the client", async () => {
+  it("gives builders the full deadline past the cutoff", async () => {
     const slot = 1;
     const entry = getBuilderEntry("https://builder.example.com", slot);
-    const slowClock = {
-      msFromSlot: vi
-        .fn(() => 250)
-        .mockReturnValueOnce(250)
-        .mockReturnValueOnce(2100),
-    };
-    const metrics = createMetricsTest();
-    const bidRequests = vi.spyOn(metrics.builderApi.bidRequests, "inc");
+    getExecutionPayloadBid.mockResolvedValue({value: () => ssz.gloas.SignedExecutionPayloadBid.defaultValue()});
 
-    const client = new BuilderApiClient({}, config, slowClock as unknown as IClock, bls, metrics);
-    const bids = await client.getExecutionPayloadBids(
-      [entry],
-      slot,
-      new Uint8Array(32),
-      new Uint8Array(32),
-      new Uint8Array(48),
-      2000
-    );
-
-    expect(bids).toEqual([]);
-    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
-    expect(bidRequests).not.toHaveBeenCalled();
-  });
-
-  it("does not request bids past the cutoff", async () => {
-    const slot = 1;
-    const entry = getBuilderEntry("https://builder.example.com", slot);
-    const metrics = createMetricsTest();
-    const bidRequests = vi.spyOn(metrics.builderApi.bidRequests, "inc");
-
-    const client = new BuilderApiClient({}, config, clock, bls, metrics);
-    const bids = await client.getExecutionPayloadBids(
+    const client = new BuilderApiClient({bidDeadline: 500}, config, clock, bls);
+    await client.getExecutionPayloadBids(
       [entry],
       slot,
       new Uint8Array(32),
@@ -164,9 +136,7 @@ describe("execution/builder/apiClient", () => {
       250
     );
 
-    expect(bids).toEqual([]);
-    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
-    expect(bidRequests).not.toHaveBeenCalled();
+    expect(getExecutionPayloadBid).toHaveBeenCalledWith(expect.objectContaining({timeoutMs: 500}), {timeoutMs: 750});
   });
 
   it("ignores builder urls that cannot be safely returned in the response header", async () => {

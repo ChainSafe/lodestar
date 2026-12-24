@@ -130,16 +130,8 @@ const BLOCK_PRODUCTION_RACE_CUTOFF_BPS = 1667;
  * TODO GLOAS: revisit, the block propagates faster as it only commits to a bid and the attestation deadline changed
  */
 export const BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS = 1667;
-/**
- * Time before the block production cutoff reserved to validate builder bids and build the bid block,
- * pending builder API requests are abandoned past it when a p2p bid is available
- */
-const BUILDER_BID_PROCESSING_MARGIN_MS = 50;
-/**
- * Receive and event loop lag allowance after the advertised bid cutoff before abandoning pending
- * builder API requests
- */
-const BUILDER_BID_RECEIVE_MARGIN_MS = 50;
+/** Time reserved ahead of the cutoff, one half to receive the bids of builders and the other to build the bid block */
+const BUILDER_BID_MARGIN_MS = 100;
 
 type BidCandidate = {
   signedBid: gloas.SignedExecutionPayloadBid;
@@ -1016,13 +1008,10 @@ export function getValidatorApi(
         !chain.builderCircuitBreaker.isBuilderBanned(builderIndex, slot);
 
       // Cutoff time into the slot, ensures a slow local payload build does not delay the proposal when a
-      // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
+      // builder bid block is available (and vice versa). Bids have to arrive ahead of it to be selected
       const cutoffMs = config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
-      const msToCutoff = (): number => Math.max(0, cutoffMs - chain.clock.msFromSlot(slot));
-      const bidWaitCutoffMs = Math.max(0, cutoffMs - BUILDER_BID_PROCESSING_MARGIN_MS);
-      const msToBidWaitCutoff = (): number => Math.max(0, bidWaitCutoffMs - chain.clock.msFromSlot(slot));
-      const bidCutoffMs = Math.max(0, bidWaitCutoffMs - BUILDER_BID_RECEIVE_MARGIN_MS);
-      const msToBidCutoff = (): number => Math.max(0, bidCutoffMs - chain.clock.msFromSlot(slot));
+      const bidCutoffMs = cutoffMs - BUILDER_BID_MARGIN_MS;
+      const msUntil = (msIntoSlot: number): number => Math.max(0, msIntoSlot - chain.clock.msFromSlot(slot));
 
       // Fire builder API bid requests while the local payload is built, one request per entry.
       // Any entry failure yields no bid and never fails block production.
@@ -1057,7 +1046,7 @@ export function getValidatorApi(
       // does not wait past the bid cutoff, a pooled bid is still the fastest fallback if the local block fails
       const bidDeadlinePromise = circuitBreakerActive
         ? Promise.resolve()
-        : sleep(Math.min(chain.builderApiClient.bidDeadline, msToBidCutoff()));
+        : sleep(Math.min(chain.builderApiClient.bidDeadline, msUntil(bidCutoffMs)));
 
       let parentExecutionRequestsPromise: Promise<ExecutionRequests<ForkPostGloas>> | null = null;
       const getParentExecutionRequests = (): Promise<ExecutionRequests<ForkPostGloas>> => {
@@ -1070,10 +1059,10 @@ export function getValidatorApi(
       // earliest received builder API bid, so the signed block can be routed back to its
       // builder directly.
       const bestBidPromise: Promise<BidCandidate | null> = (async () => {
-        // Past the bid wait cutoff a pooled p2p bid is used right away rather than waiting for pending
+        // Right before the race cutoff a pooled p2p bid is used rather than waiting for pending
         // builder API requests, the local block is selected at the cutoff anyway if it is ready
         let [builderApiBids] = await Promise.all([
-          Promise.race([builderApiBidsPromise, sleep(msToBidWaitCutoff()).then(() => null)]),
+          Promise.race([builderApiBidsPromise, sleep(msUntil(cutoffMs - BUILDER_BID_MARGIN_MS / 2)).then(() => null)]),
           bidDeadlinePromise,
         ]);
 
@@ -1243,7 +1232,7 @@ export function getValidatorApi(
       });
 
       const [engineResult, bidBlockResult] = await resolveOrRacePromises([enginePromise, bidBlockPromise], {
-        resolveTimeoutMs: msToCutoff(),
+        resolveTimeoutMs: msUntil(cutoffMs),
         raceTimeoutMs: config.getSlotDurationMs(fork),
         signal: controller.signal,
       });

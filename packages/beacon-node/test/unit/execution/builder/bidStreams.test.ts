@@ -32,7 +32,6 @@ const fuluForkEpochs = {
 describe("execution/builder/bidStreams", () => {
   const slot = 10;
   const bidDeadline = 400;
-  const defaultCutoffMs = 2000;
   const httpBidValue = 1;
   const parentHash = Buffer.alloc(32, 0xaa);
   const parentRoot = Buffer.alloc(32, 0xbb);
@@ -116,7 +115,6 @@ describe("execution/builder/bidStreams", () => {
     const activeInc = vi.spyOn(metrics.builderApi.bidStreamsActive, "inc");
     const activeDec = vi.spyOn(metrics.builderApi.bidStreamsActive, "dec");
     const fallbacks = vi.spyOn(metrics.builderApi.bidStreamFallbacks, "inc");
-    const bidRequests = vi.spyOn(metrics.builderApi.bidRequests, "inc");
     const client = new BuilderApiClient(
       {bidDeadline, bidStreaming: true, userAgent: "Lodestar/test"},
       config,
@@ -141,7 +139,7 @@ describe("execution/builder/bidStreams", () => {
       minBid: 0n,
       builderBoostFactor: 100n,
     };
-    const getBidValues = async (overrides?: Partial<typeof context>, cutoffMs = defaultCutoffMs): Promise<number[]> => {
+    const getBidValues = async (overrides?: Partial<typeof context>): Promise<number[]> => {
       const ctx = {...context, ...overrides};
       const bids = await client.getExecutionPayloadBids(
         [entry],
@@ -149,7 +147,7 @@ describe("execution/builder/bidStreams", () => {
         ctx.parentHash,
         ctx.parentRoot,
         ctx.proposerPubkey,
-        cutoffMs
+        2000
       );
       return bids.map(({signedBid}) => signedBid.message.value);
     };
@@ -162,17 +160,7 @@ describe("execution/builder/bidStreams", () => {
     };
     const waitForMessages = (count: number): Promise<void> => waitFor(() => messages.mock.calls.length === count);
     const waitForStreamsEnded = (count: number): Promise<void> => waitFor(() => activeDec.mock.calls.length === count);
-    return {
-      client,
-      getBidValues,
-      openStreams,
-      waitForMessages,
-      waitForStreamsEnded,
-      handshakes,
-      messages,
-      fallbacks,
-      bidRequests,
-    };
+    return {client, getBidValues, openStreams, waitForMessages, waitForStreamsEnded, handshakes, messages, fallbacks};
   }
 
   it("requests the stream as specified and returns the latest bid once the auction ends", async () => {
@@ -494,56 +482,5 @@ describe("execution/builder/bidStreams", () => {
 
     expect(onRequest).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("returns an already-streamed bid past the bid cutoff", async () => {
-    const url = await startBuilder((ws) => ws.send(getBidMessage(getBid(100)), () => ws.close()));
-    const {getBidValues, openStreams, waitForStreamsEnded} = await getClient(url);
-
-    await openStreams();
-    await waitForStreamsEnded(1);
-    await vi.advanceTimersByTimeAsync(defaultCutoffMs + 100);
-
-    expect(await getBidValues()).toEqual([100]);
-    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
-  });
-
-  it("skips HTTP fallback past the bid cutoff without recording fallback or request metrics", async () => {
-    const url = await startBuilder(vi.fn(), () => 404);
-    const {getBidValues, openStreams, fallbacks, bidRequests} = await getClient(url);
-
-    await openStreams();
-    await vi.advanceTimersByTimeAsync(defaultCutoffMs);
-
-    expect(await getBidValues()).toEqual([]);
-    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
-    expect(fallbacks).not.toHaveBeenCalled();
-    expect(bidRequests).not.toHaveBeenCalled();
-  });
-
-  it("caps the HTTP fallback timeout at the time left until the bid cutoff", async () => {
-    const url = await startBuilder(vi.fn(), () => 404);
-    const {getBidValues, openStreams, fallbacks, bidRequests} = await getClient(url);
-
-    await openStreams();
-    await vi.advanceTimersByTimeAsync(defaultCutoffMs - 150);
-
-    expect(await getBidValues()).toEqual([httpBidValue]);
-    expect(fallbacks).toHaveBeenCalledExactlyOnceWith({reason: "not_connected"});
-    expect(bidRequests).toHaveBeenCalledOnce();
-    expect(getExecutionPayloadBid).toHaveBeenCalledWith(expect.objectContaining({timeoutMs: 150}), {timeoutMs: 400});
-  });
-
-  it("ends an open stream at the bid cutoff and returns the latest bid", async () => {
-    const url = await startBuilder((ws) => ws.send(getBidMessage(getBid(100))));
-    const {getBidValues, openStreams, waitForMessages} = await getClient(url);
-
-    await openStreams();
-    await waitForMessages(1);
-    const bids = getBidValues(undefined, 150);
-    await vi.advanceTimersByTimeAsync(150);
-
-    expect(await bids).toEqual([100]);
-    expect(getExecutionPayloadBid).not.toHaveBeenCalled();
   });
 });

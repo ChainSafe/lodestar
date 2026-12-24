@@ -14,7 +14,7 @@ import {isValidAsciiHttpUrl, toHex, toPrintableUrl} from "@lodestar/utils";
 import type {IBlsVerifier} from "../../chain/bls/index.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {IClock} from "../../util/clock.js";
-import {BidStreamContext, BidStreamFallbackReason, BuilderBidStreams} from "./bidStreams.js";
+import {BidStreamContext, BuilderBidStreams} from "./bidStreams.js";
 
 /**
  * Additional duration to account for potential event loop lag which causes
@@ -103,9 +103,8 @@ export class BuilderApiClient {
   /**
    * Fan out bid requests to the builders named by the entries, one request per unique
    * `(url, auth.message.data)` pair. Errors and empty responses (204) are logged and filtered
-   * out so a single unresponsive builder never fails block production. Builders are given
-   * `bidDeadline`, capped at the time left until `cutoffMs` into the slot, and no HTTP request is
-   * sent past the cutoff. Already-streamed bids are still returned past the cutoff.
+   * out so a single unresponsive builder never fails block production. Builders are given `bidDeadline`
+   * over HTTP, capped at the time left until `cutoffMs` into the slot.
    */
   async getExecutionPayloadBids(
     entries: routes.validator.BuilderEntry[],
@@ -115,12 +114,6 @@ export class BuilderApiClient {
     proposerPubkey: BLSPubkey,
     cutoffMs: number
   ): Promise<BuilderApiBid[]> {
-    const msLeft = (): number => Math.min(this.bidDeadline, Math.floor(cutoffMs - this.clock.msFromSlot(slot)));
-    if (this.bidStreams === null && msLeft() <= 0) {
-      this.logger?.debug("Skipping builder bid requests past the bid cutoff", {slot, cutoffMs});
-      return [];
-    }
-
     const seenRequests = new Set<string>();
     const requests: {url: BuilderUrl; entry: routes.validator.BuilderEntry}[] = [];
 
@@ -157,10 +150,9 @@ export class BuilderApiClient {
     const bids: BuilderApiBid[] = [];
     await Promise.all(
       requests.map(async ({url, entry}) => {
-        let fallbackReason: BidStreamFallbackReason | null = null;
         if (this.bidStreams !== null) {
           const context = {slot, parentHash, parentRoot, proposerPubkey};
-          const result = await this.bidStreams.takeBid(context, url, entry.auth.message.data, cutoffMs);
+          const result = await this.bidStreams.takeBid(context, url, entry.auth.message.data);
           if (typeof result !== "string") {
             this.metrics?.builderApi.bidsReceived.inc();
             this.metrics?.builderApi.bidSource.inc({source: "stream"});
@@ -176,38 +168,17 @@ export class BuilderApiClient {
             this.logger?.debug("No bid received on builder bid stream", {slot, builder: toPrintableUrl(url)});
             return;
           }
-          if (msLeft() <= 0) {
-            this.logger?.debug("Skipping builder bid request past the bid cutoff", {
-              slot,
-              builder: toPrintableUrl(url),
-              reason: result,
-            });
-            return;
-          }
-          fallbackReason = result;
+          this.metrics?.builderApi.bidStreamFallbacks.inc({reason: result});
+          this.logger?.debug("Requesting builder bid over HTTP", {slot, builder: toPrintableUrl(url), reason: result});
         }
 
+        this.metrics?.builderApi.bidRequests.inc();
         try {
           const client = await this.getOrCreateClient(url, proposerPubkey, entry.auth);
-          // Creating a client may wait for the auth signature check, the builder gets the time left after it
-          const timeoutMs = msLeft();
-          if (timeoutMs <= 0) {
-            this.logger?.debug("Skipping builder bid request past the bid cutoff", {
-              slot,
-              builder: toPrintableUrl(url),
-              ...(fallbackReason !== null ? {reason: fallbackReason} : {}),
-            });
-            return;
-          }
-          if (fallbackReason !== null) {
-            this.metrics?.builderApi.bidStreamFallbacks.inc({reason: fallbackReason});
-            this.logger?.debug("Requesting builder bid over HTTP", {
-              slot,
-              builder: toPrintableUrl(url),
-              reason: fallbackReason,
-            });
-          }
-          this.metrics?.builderApi.bidRequests.inc();
+          // Creating a client may wait for the auth signature check, the builder gets the time left after it.
+          // Past the cutoff nothing waits for the bid, it is only used if no other block could be produced
+          const msToCutoff = Math.floor(cutoffMs - this.clock.msFromSlot(slot));
+          const timeoutMs = msToCutoff > 0 ? Math.min(this.bidDeadline, msToCutoff) : this.bidDeadline;
           const res = await client.getExecutionPayloadBid(
             {
               slot,

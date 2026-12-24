@@ -412,7 +412,7 @@ describe("api/validator - produceBlockV4", () => {
     expect(block).toEqual(bidBlock);
   });
 
-  it("waits for a capped builder API bid within the receive allowance after the advertised deadline", async () => {
+  it("selects a builder API bid that arrives right after the advertised deadline of a late proposal", async () => {
     vi.useFakeTimers();
     try {
       const builderUrl = "https://builder.example.com";
@@ -450,7 +450,7 @@ describe("api/validator - produceBlockV4", () => {
         builderConfig: {minBid: 0n, builderBoostFactor: 100n, builders: [entry]},
       });
 
-      // Response arrives 10 ms past the advertised deadline (within the 50 ms receive allowance)
+      // The builder used all of its time, the response arrives 10 ms after the deadline
       await vi.advanceTimersByTimeAsync(110);
       apiBidsDeferred.resolve([{url: builderUrl, entry, signedBid: apiBid, receivedMs: raceCutoffMs - 90}]);
 
@@ -464,7 +464,7 @@ describe("api/validator - produceBlockV4", () => {
     }
   });
 
-  it("falls back to a pooled p2p bid at the bid wait cutoff before the block production race cutoff", async () => {
+  it("uses a pooled p2p bid ahead of the race cutoff if a builder does not respond to a late proposal", async () => {
     vi.useFakeTimers();
     try {
       const entry = {
@@ -482,7 +482,7 @@ describe("api/validator - produceBlockV4", () => {
       modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
       vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
       modules.chain.builderApiClient.getExecutionPayloadBids.mockReturnValue(defer<never[]>().promise);
-      // Start 200 ms before the race cutoff; pending API requests are abandoned 50 ms before the cutoff
+      // Start 200 ms before the race cutoff, the builder is given up 50 ms before it
       const raceCutoffMs = config.getSlotComponentDurationMs(ForkName.gloas, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
       vi.mocked(modules.chain.clock.msFromSlot).mockReturnValue(raceCutoffMs - 200);
 
