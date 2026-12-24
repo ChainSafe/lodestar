@@ -4,7 +4,7 @@ import path from "node:path";
 import {generateKeyPair} from "@libp2p/crypto/keys";
 import {expect} from "vitest";
 import snappyWasm from "@chainsafe/snappy-wasm";
-import {createBeaconConfig} from "@lodestar/config";
+import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ExecutionStatus, LVHInvalidJudged} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
@@ -15,22 +15,22 @@ import {
   ForkPostGloas,
   ForkPreFulu,
   ForkPreGloas,
+  SLOTS_PER_EPOCH,
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
 } from "@lodestar/params";
 import {
   BeaconStateAllForks,
-  BeaconStateView,
   DataAvailabilityStatus,
   ExecutionPayloadStatus,
   IBeaconStateView,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
-  createCachedBeaconState,
+  computeTimeAtSlot,
   isExecutionStateType,
 } from "@lodestar/state-transition";
-import {RootHex, SignedBeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
+import {BeaconBlock, RootHex, SignedBeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
 import {fromHex, loadYaml, toHex, toRootHex} from "@lodestar/utils";
 import {
   BlockInputColumns,
@@ -44,12 +44,23 @@ import {AttestationImportOpt} from "../../../src/chain/blocks/types.js";
 import {GossipAction, GossipActionError} from "../../../src/chain/errors/gossipValidation.js";
 import {BeaconChain, ChainEvent} from "../../../src/chain/index.js";
 import {defaultChainOptions} from "../../../src/chain/options.js";
+import {RegenCaller} from "../../../src/chain/regen/interface.js";
 import {validateGossipAggregateAndProof} from "../../../src/chain/validation/aggregateAndProof.js";
 import {GossipAttestation, validateGossipAttestationsSameAttData} from "../../../src/chain/validation/attestation.js";
 import {validateGossipAttesterSlashing} from "../../../src/chain/validation/attesterSlashing.js";
 import {validateGossipBlock} from "../../../src/chain/validation/block.js";
 import {validateGossipBlsToExecutionChange} from "../../../src/chain/validation/blsToExecutionChange.js";
-import {validateGossipExecutionPayloadEnvelope} from "../../../src/chain/validation/executionPayloadEnvelope.js";
+import {
+  validateGossipFuluDataColumnSidecar,
+  validateGossipGloasDataColumnSidecar,
+} from "../../../src/chain/validation/dataColumnSidecar.js";
+import {validateGossipExecutionPayloadBid} from "../../../src/chain/validation/executionPayloadBid.js";
+import {
+  validateGossipExecutionPayloadEnvelope,
+  validateGossipExecutionPayloadEnvelopeSerialized,
+} from "../../../src/chain/validation/executionPayloadEnvelope.js";
+import {validateGossipPayloadAttestationMessage} from "../../../src/chain/validation/payloadAttestationMessage.js";
+import {validateGossipProposerPreferences} from "../../../src/chain/validation/proposerPreferences.js";
 import {validateGossipProposerSlashing} from "../../../src/chain/validation/proposerSlashing.js";
 import {validateGossipSyncCommittee} from "../../../src/chain/validation/syncCommittee.js";
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../src/chain/validation/syncCommitteeContributionAndProof.js";
@@ -62,6 +73,7 @@ import type {IClock} from "../../../src/util/clock.js";
 import {getBeaconAttestationGossipIndex, getSlotFromBeaconAttestationSerialized} from "../../../src/util/sszBytes.js";
 import {getMockedBeaconDb} from "../../mocks/mockedBeaconDb.js";
 import {loadSpecTestConfig} from "./loadSpecTestConfig.js";
+import {createAnchorStateView} from "./stateTransition.js";
 
 /**
  * A test clock that models gossip clock disparity from a millisecond timestamp.
@@ -150,16 +162,24 @@ class GossipTestClock extends EventEmitter implements IClock {
 }
 
 type MetaPayloadStatus = "VALID" | "NOT_VALIDATED" | "INVALIDATED";
+type GossipResult = "valid" | "ignore" | "reject";
 
 interface MetaYaml {
   topic: GossipType;
-  blocks?: {block: string; failed?: boolean; payload_status?: MetaPayloadStatus; payload?: string}[];
+  blocks?: {
+    block: string;
+    failed?: boolean;
+    pending?: boolean;
+    late?: boolean;
+    payload_status?: MetaPayloadStatus;
+    payload?: string;
+  }[];
   finalized_checkpoint?: {epoch: bigint; root?: string; block?: string};
   messages: {
     current_time_ms?: bigint;
     subnet_id?: bigint;
     message: string;
-    expected: "valid" | "ignore" | "reject";
+    expected: GossipResult;
     reason?: string;
   }[];
 }
@@ -175,6 +195,10 @@ const gossipTopicByHandler = {
   gossip_sync_committee_contribution_and_proof: GossipType.sync_committee_contribution_and_proof,
   gossip_bls_to_execution_change: GossipType.bls_to_execution_change,
   gossip_execution_payload_envelope: GossipType.execution_payload,
+  gossip_data_column_sidecar: GossipType.data_column_sidecar,
+  gossip_execution_payload_bid: GossipType.execution_payload_bid,
+  gossip_payload_attestation_message: GossipType.payload_attestation_message,
+  gossip_proposer_preferences: GossipType.proposer_preferences,
 } as const satisfies Record<string, GossipType>;
 
 export function isGossipValidationHandler(topicHandler: string): topicHandler is keyof typeof gossipTopicByHandler {
@@ -186,6 +210,13 @@ function getGossipTopic(topicHandler: string): GossipType {
     throw Error(`Unsupported gossip test handler ${topicHandler}`);
   }
   return gossipTopicByHandler[topicHandler];
+}
+
+/** Bid vectors also send the proposer preferences and the payload envelope that a bid needs */
+function getMessageTopic(vectorTopic: GossipType, messageName: string): GossipType {
+  if (messageName.startsWith("proposer_preferences_")) return GossipType.proposer_preferences;
+  if (messageName.startsWith("execution_payload_envelope_")) return GossipType.execution_payload;
+  return vectorTopic;
 }
 
 function loadMeta(testCaseDir: string): MetaYaml {
@@ -200,13 +231,46 @@ function loadSszSnappy(testCaseDir: string, name: string): Uint8Array {
 
 function loadState(testCaseDir: string, fork: ForkName): BeaconStateAllForks {
   const bytes = loadSszSnappy(testCaseDir, "state");
-  return sszTypesFor(fork).BeaconState.deserializeToViewDU(bytes);
+  return sszTypesFor(fork).BeaconState.deserializeToViewDU(bytes) as BeaconStateAllForks;
+}
+
+function loadSignedBlock(testCaseDir: string, fork: ForkName, name: string): SignedBeaconBlock {
+  return sszTypesFor(fork).SignedBeaconBlock.deserialize(loadSszSnappy(testCaseDir, name)) as SignedBeaconBlock;
+}
+
+/**
+ * The anchor state with `anchorBlock` as its latest block. Some vectors start the store at a block that their anchor
+ * state does not know, which Lodestar cannot do.
+ */
+function createAnchorStateForBlock(
+  fork: ForkName,
+  anchorState: BeaconStateAllForks,
+  anchorBlock: BeaconBlock,
+  config: BeaconConfig
+): IBeaconStateView {
+  const {slot, proposerIndex, parentRoot, stateRoot, body} = anchorBlock;
+  if (anchorState.latestBlockHeader.slot === slot) {
+    return createAnchorStateView(anchorState, config);
+  }
+
+  const bodyRoot = sszTypesFor(fork).BeaconBlockBody.hashTreeRoot(body);
+  anchorState.latestBlockHeader = ssz.phase0.BeaconBlockHeader.toViewDU({
+    slot,
+    proposerIndex,
+    parentRoot,
+    stateRoot,
+    bodyRoot,
+  });
+  const anchorStateView = createAnchorStateView(anchorState, config);
+  // The chain looks up the state by the state root of the block
+  anchorStateView.hashTreeRoot = () => stateRoot;
+  return anchorStateView;
 }
 
 type FinalizedCheckpoint = {epoch: number; rootHex: RootHex};
 
 function loadBlockRootHex(testCaseDir: string, fork: ForkName, name: string): RootHex {
-  const signedBlock = sszTypesFor(fork).SignedBeaconBlock.deserialize(loadSszSnappy(testCaseDir, name));
+  const signedBlock = loadSignedBlock(testCaseDir, fork, name);
   return toHex(sszTypesFor(fork).BeaconBlock.hashTreeRoot(signedBlock.message));
 }
 
@@ -266,6 +330,14 @@ function setFinalizedCheckpoint(chain: BeaconChain, checkpoint: FinalizedCheckpo
   forkChoice.protoArray.finalizedEpoch = checkpoint.epoch;
   forkChoice.protoArray.finalizedRoot = checkpoint.rootHex;
   forkChoice.updateHead?.();
+}
+
+/** The checkpoint of the states decides whether a builder is active */
+function setStateFinalizedCheckpoint(chain: BeaconChain, checkpoint: FinalizedCheckpoint): void {
+  const finalizedCheckpoint = {epoch: checkpoint.epoch, root: fromHex(checkpoint.rootHex)};
+  const getBlockSlotState = chain.regen.getBlockSlotState.bind(chain.regen);
+  chain.regen.getBlockSlotState = async (...args) =>
+    Object.defineProperty(await getBlockSlotState(...args), "finalizedCheckpoint", {value: finalizedCheckpoint});
 }
 
 function getDataAvailabilityStatusForFork(fork: ForkName): DataAvailabilityStatus {
@@ -377,11 +449,26 @@ function isDescendantAtFinalizedCheckpoint(
   }
 }
 
-function mapErrorToResult(e: unknown): "valid" | "ignore" | "reject" {
-  if (e instanceof GossipActionError) {
-    return e.action === GossipAction.IGNORE ? "ignore" : "reject";
+/** Mirror `PrepareNextSlotScheduler`, which processes the head state to an epoch before the epoch starts */
+async function precomputeEpochTransition(chain: BeaconChain): Promise<void> {
+  const head = chain.forkChoice.getHead();
+  const {currentEpoch} = chain.clock;
+  const epochStartSlot = computeStartSlotAtEpoch(currentEpoch);
+  if (currentEpoch > computeEpochAtSlot(head.slot) && epochStartSlot - head.slot <= SLOTS_PER_EPOCH) {
+    await chain.regen.getBlockSlotState(head, epochStartSlot, {dontTransferCache: true}, RegenCaller.precomputeEpoch);
   }
-  throw e;
+}
+
+async function getGossipResult(validate: () => Promise<void>): Promise<GossipResult> {
+  try {
+    await validate();
+    return "valid";
+  } catch (e) {
+    if (e instanceof GossipActionError) {
+      return e.action === GossipAction.IGNORE ? "ignore" : "reject";
+    }
+    throw e;
+  }
 }
 
 export async function runGossipValidationTest(
@@ -397,7 +484,12 @@ export async function runGossipValidationTest(
 
   const anchorState = loadState(testCaseDir, fork);
   const testCaseConfig = {...getConfig(fork), ...loadSpecTestConfig(testCaseDir)};
-  const beaconConfig = createBeaconConfig(testCaseConfig, anchorState.genesisValidatorsRoot);
+  // Lodestar derives the fork of a state or block from its slot. Some vectors have Gloas states and blocks from before
+  // their Gloas fork epoch, so Gloas is active from genesis until the messages are validated.
+  const beaconConfig = createBeaconConfig(
+    isForkPostGloas(fork) ? {...testCaseConfig, GLOAS_FORK_EPOCH: 0} : testCaseConfig,
+    anchorState.genesisValidatorsRoot
+  );
 
   const genesisTimeSec = Number(anchorState.genesisTime);
   const clock = new GossipTestClock(
@@ -417,13 +509,14 @@ export async function runGossipValidationTest(
     signal: controller.signal,
     logger: testLogger("executionEngine"),
   });
-  pubkeyCache.syncPubkeys(anchorState.validators.getAllReadonlyValues());
-  const cachedState = createCachedBeaconState(
-    anchorState,
-    {config: beaconConfig, pubkeyCache},
-    {skipSyncPubkeys: true}
-  );
-  const anchorStateView = new BeaconStateView(cachedState);
+  const anchorStateView = meta.blocks
+    ? createAnchorStateForBlock(
+        fork,
+        anchorState,
+        loadSignedBlock(testCaseDir, fork, meta.blocks[0].block).message,
+        beaconConfig
+      )
+    : createAnchorStateView(anchorState, beaconConfig);
 
   const chain = new BeaconChain(
     {
@@ -464,12 +557,31 @@ export async function runGossipValidationTest(
     const blockRootsByName = new Map<string, RootHex>();
     const blockStatesByRoot = new Map<RootHex, IBeaconStateView>();
     const rejectedFailedBlockRoots = new Set<RootHex>();
+    const envelopeResults = new Map<string, GossipResult>();
+
+    const importPayload = async (
+      signedBlock: SignedBeaconBlock<ForkPostGloas>,
+      blockRootHex: RootHex,
+      payloadName: string,
+      payloadStatus: MetaPayloadStatus | undefined
+    ): Promise<void> => {
+      // Lodestar ignores the envelope of an imported payload as already known, the spec only one that was seen on
+      // gossip. An envelope that is also a message is therefore validated before its payload is imported.
+      if (meta.messages.some(({message}) => message === payloadName)) {
+        const envelope = sszTypesFor(fork as ForkPostGloas).SignedExecutionPayloadEnvelope.deserialize(
+          loadSszSnappy(testCaseDir, payloadName)
+        );
+        envelopeResults.set(
+          payloadName,
+          await getGossipResult(() => validateGossipExecutionPayloadEnvelope(chain, envelope))
+        );
+      }
+      importBlockPayload(chain, testCaseDir, fork, signedBlock, blockRootHex, payloadName, payloadStatus);
+    };
 
     if (meta.blocks) {
       for (const [index, blockEntry] of meta.blocks.entries()) {
-        const signedBlock = sszTypesFor(fork).SignedBeaconBlock.deserialize(
-          loadSszSnappy(testCaseDir, blockEntry.block)
-        );
+        const signedBlock = loadSignedBlock(testCaseDir, fork, blockEntry.block);
         const slot = signedBlock.message.slot;
         const blockRootHex = toHex(beaconConfig.getForkTypes(slot).BeaconBlock.hashTreeRoot(signedBlock.message));
         blockRootsByName.set(blockEntry.block, blockRootHex);
@@ -485,10 +597,7 @@ export async function runGossipValidationTest(
           }
           blockStatesByRoot.set(blockRootHex, anchorStateView);
           if (blockEntry.payload) {
-            importBlockPayload(
-              chain,
-              testCaseDir,
-              fork,
+            await importPayload(
               signedBlock as SignedBeaconBlock<ForkPostGloas>,
               blockRootHex,
               blockEntry.payload,
@@ -497,6 +606,9 @@ export async function runGossipValidationTest(
           }
           continue;
         }
+
+        // A block that is queued for processing is not known to fork choice
+        if (blockEntry.pending) continue;
 
         const parentRootHex = toRootHex(signedBlock.message.parentRoot);
         const parentState = blockStatesByRoot.get(parentRootHex);
@@ -556,11 +668,13 @@ export async function runGossipValidationTest(
         clock.setSlot(slot);
         chain.forkChoice.updateTime(slot);
 
+        // A late block arrives at the end of its slot
+        const seenTimestampSec = blockEntry.late ? computeTimeAtSlot(beaconConfig, slot + 1, genesisTimeSec) : 0;
         const blockProps = {
           forkName: fork,
           blockRootHex,
           source: BlockInputSource.gossip,
-          seenTimestampSec: 0,
+          seenTimestampSec,
           daOutOfRange: true,
         };
         let blockImport: IBlockInput;
@@ -594,17 +708,14 @@ export async function runGossipValidationTest(
         }
 
         await chain.processBlock(blockImport, {
-          seenTimestampSec: 0,
+          seenTimestampSec,
           importAttestations: AttestationImportOpt.Force,
           validSignatures: false,
         });
 
         blockStatesByRoot.set(blockRootHex, postState);
         if (blockEntry.payload) {
-          importBlockPayload(
-            chain,
-            testCaseDir,
-            fork,
+          await importPayload(
             signedBlock as SignedBeaconBlock<ForkPostGloas>,
             blockRootHex,
             blockEntry.payload,
@@ -614,9 +725,27 @@ export async function runGossipValidationTest(
       }
     }
 
+    (chain as {config: BeaconConfig}).config = createBeaconConfig(testCaseConfig, anchorState.genesisValidatorsRoot);
+
+    // The spec only marks the proposer of a gossip block as seen, Lodestar that of every imported block
+    chain.seenBlockProposers["proposerIndexesBySlot"].clear();
+
+    // Most of the vectors sign unknown blocks. Lodestar ignores those ahead of the spec, see
+    // https://github.com/ethereum/consensus-specs/pull/4015
+    if (topic === GossipType.sync_committee || topic === GossipType.sync_committee_contribution_and_proof) {
+      chain.forkChoice.hasBlockHex = () => true;
+    }
+
     const finalizedCheckpoint = resolveFinalizedCheckpoint(meta, testCaseDir, fork, blockRootsByName);
     if (finalizedCheckpoint) {
-      setFinalizedCheckpoint(chain, finalizedCheckpoint);
+      // The bid and preferences rules only consult the finalized checkpoint of the state. The bid vectors finalize the
+      // epoch before the current one, which a chain cannot. Fork choice would no longer know the dependent block of the
+      // preferences, which is older than the finalized block.
+      if (topic === GossipType.execution_payload_bid) {
+        setStateFinalizedCheckpoint(chain, finalizedCheckpoint);
+      } else {
+        setFinalizedCheckpoint(chain, finalizedCheckpoint);
+      }
     }
 
     const failedBlockRoots = new Set<RootHex>(
@@ -632,24 +761,23 @@ export async function runGossipValidationTest(
     for (const message of meta.messages) {
       if (message.current_time_ms !== undefined) {
         clock.setCurrentTimeMs(Number(message.current_time_ms));
+        await precomputeEpochTransition(chain);
       }
 
-      let result: "valid" | "ignore" | "reject";
-      try {
-        await validateMessageForTopic(
-          chain,
-          fork,
-          topic,
-          testCaseDir,
-          message,
-          failedBlockRoots,
-          rejectedFailedBlockRoots,
-          finalizedCheckpoint
-        );
-        result = "valid";
-      } catch (e) {
-        result = mapErrorToResult(e);
-      }
+      const result =
+        envelopeResults.get(message.message) ??
+        (await getGossipResult(() =>
+          validateMessageForTopic(
+            chain,
+            fork,
+            getMessageTopic(topic, message.message),
+            testCaseDir,
+            message,
+            failedBlockRoots,
+            rejectedFailedBlockRoots,
+            finalizedCheckpoint
+          )
+        ));
 
       expect(result).toEqualWithMessage(
         message.expected,
@@ -723,7 +851,7 @@ async function validateMessageForTopic(
     case GossipType.beacon_attestation: {
       const attestation = rejectOnInvalidSerializedBytes(() =>
         isForkPostElectra(fork)
-          ? ssz.electra.SingleAttestation.deserialize(bytes)
+          ? sszTypesFor(fork).SingleAttestation.deserialize(bytes)
           : sszTypesFor(fork).Attestation.deserialize(bytes)
       );
       const beaconBlockRootHex = toRootHex(attestation.data.beaconBlockRoot);
@@ -823,6 +951,88 @@ async function validateMessageForTopic(
       break;
     }
 
+    case GossipType.data_column_sidecar: {
+      if (!isForkPostGloas(fork)) {
+        const columnSidecar = rejectOnInvalidSerializedBytes(() => ssz.fulu.DataColumnSidecar.deserialize(bytes));
+        const blockHeader = columnSidecar.signedBlockHeader.message;
+        const {slot, proposerIndex} = blockHeader;
+        const blockRootHex = toRootHex(ssz.phase0.BeaconBlockHeader.hashTreeRoot(blockHeader));
+        const parentRootHex = toRootHex(blockHeader.parentRoot);
+
+        // Mirror gossip handler: ignore a sidecar that is already known
+        if (chain.seenDataColumnSidecars.isKnown(slot, proposerIndex, columnSidecar.index, blockRootHex)) {
+          throw new GossipActionError(GossipAction.IGNORE, {code: "SPEC_SIDECAR_KNOWN"});
+        }
+
+        if (failedBlockRoots.has(parentRootHex)) {
+          throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_PARENT_BLOCK_FAILED"});
+        }
+
+        await validateGossipFuluDataColumnSidecar(chain, columnSidecar, Number(message.subnet_id ?? 0), null);
+        chain.seenDataColumnSidecars.add(slot, proposerIndex, columnSidecar.index, blockRootHex);
+        break;
+      }
+
+      const columnSidecar = rejectOnInvalidSerializedBytes(() =>
+        sszTypesFor(fork as ForkPostGloas).DataColumnSidecar.deserialize(bytes)
+      );
+      const blockRootHex = toRootHex(columnSidecar.beaconBlockRoot);
+
+      // Mirror network processor: drop a sidecar of a future slot
+      if (columnSidecar.slot > chain.clock.currentSlotWithGossipDisparity) {
+        throw new GossipActionError(GossipAction.IGNORE, {code: "SPEC_FUTURE_SLOT"});
+      }
+
+      if (failedBlockRoots.has(blockRootHex)) {
+        throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
+      }
+
+      // Mirror gossip handler: ignore a sidecar of an unknown block and one that is already known
+      const payloadInput = chain.seenPayloadEnvelopeInputCache.get(blockRootHex);
+      if (!payloadInput || payloadInput.hasColumn(columnSidecar.index)) {
+        throw new GossipActionError(GossipAction.IGNORE, {code: "SPEC_BLOCK_UNKNOWN_OR_SIDECAR_KNOWN"});
+      }
+
+      await validateGossipGloasDataColumnSidecar(
+        chain,
+        payloadInput,
+        columnSidecar,
+        Number(message.subnet_id ?? 0),
+        null
+      );
+      payloadInput.addColumn({columnSidecar, source: PayloadEnvelopeInputSource.gossip, seenTimestampSec: 0});
+      break;
+    }
+
+    case GossipType.payload_attestation_message: {
+      const payloadAttestationMessage = rejectOnInvalidSerializedBytes(() =>
+        sszTypesFor(fork as ForkPostGloas).PayloadAttestationMessage.deserialize(bytes)
+      );
+
+      if (failedBlockRoots.has(toRootHex(payloadAttestationMessage.data.beaconBlockRoot))) {
+        throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
+      }
+
+      await validateGossipPayloadAttestationMessage(chain, payloadAttestationMessage);
+      break;
+    }
+
+    case GossipType.proposer_preferences: {
+      const preferences = rejectOnInvalidSerializedBytes(() =>
+        sszTypesFor(fork as ForkPostGloas).SignedProposerPreferences.deserialize(bytes)
+      );
+      await validateGossipProposerPreferences(chain, preferences);
+      break;
+    }
+
+    case GossipType.execution_payload_bid: {
+      const bid = rejectOnInvalidSerializedBytes(() =>
+        sszTypesFor(fork as ForkPostGloas).SignedExecutionPayloadBid.deserialize(bytes)
+      );
+      await validateGossipExecutionPayloadBid(chain, bid);
+      break;
+    }
+
     case GossipType.execution_payload: {
       const envelopeType = isForkPostGloas(fork)
         ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
@@ -834,6 +1044,8 @@ async function validateMessageForTopic(
         throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
       }
 
+      // Mirror gossip handler: check the transaction count before the envelope is deserialized
+      validateGossipExecutionPayloadEnvelopeSerialized(chain, bytes);
       await validateGossipExecutionPayloadEnvelope(chain, signedEnvelope);
       // Mirror gossip handler: attach the envelope so duplicate detection works
       chain.seenPayloadEnvelopeInputCache.get(blockRootHex)?.addPayloadEnvelope({
