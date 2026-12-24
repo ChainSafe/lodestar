@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {beforeEach, describe, it} from "vitest";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName} from "@lodestar/params";
+import {ForkName, isForkPostIzar} from "@lodestar/params";
 import {describeDirectorySpecTest} from "@lodestar/spec-test-util";
 import {nativeStateTransition} from "./stateTransition.js";
 import {RunnerType, TestRunner} from "./types.js";
@@ -85,9 +85,9 @@ export const defaultSkipOpts: SkipOpts = {
     /^(heze|izar)\/ssz_static\/PartialDataColumn(GroupID|PartsMetadata|Sidecar)\/.*$/,
     /^(gloas|heze|izar)\/ssz_static\/CellsBitList\/.*$/,
     /^heze\/fork_choice_compliance\/.*/,
-    // Izar has no JS state transition and these runners do not handle its handlers or XMSS keys.
-    // The native spec runner runs the Izar vectors.
-    /^izar\/(?!ssz_static\/).*/,
+    // Izar has no JS state transition and the other runners do not handle its handlers or XMSS keys.
+    // The native spec runner runs their Izar vectors, except networking.
+    /^izar\/(?!(ssz_static|fork_choice|fast_confirmation)\/).*/,
   ],
   skippedTests: [
     // deneb..electra fork_choice/on_block negative vectors whose only invalid property is the blob data.
@@ -207,7 +207,7 @@ export function specTestIterator(
                 testId,
                 testSuiteDirpath,
                 async (testCase, directoryName, testCaseName) => {
-                  if (nativeStateTransition) {
+                  if (nativeStateTransition || isForkPostIzar(fork)) {
                     await resetNativeStateTransition();
                   }
                   pubkeyCache.reset();
