@@ -57,13 +57,12 @@ export class ProposerPreferencesPool {
   }
 
   /**
-   * Entries are only load-bearing while `proposal_slot >= current_slot`. Once the slot has
-   * passed the `[IGNORE] proposal_slot > current_slot` gossip rule takes over, so drop them
-   * on each slot tick.
+   * Keeps the preferences of the previous slot, bids for it are still valid on gossip until
+   * `MAXIMUM_GOSSIP_CLOCK_DISPARITY` after its end.
    */
   prune(currentSlot: Slot): void {
     for (const slot of this.bySlot.keys()) {
-      if (slot < currentSlot) this.bySlot.delete(slot);
+      if (slot < currentSlot - 1) this.bySlot.delete(slot);
     }
   }
 

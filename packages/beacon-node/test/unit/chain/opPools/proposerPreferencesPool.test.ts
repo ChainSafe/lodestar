@@ -85,12 +85,14 @@ describe("chain / opPools / ProposerPreferencesPool", () => {
     expect(pool.getAll()).toHaveLength(3);
   });
 
-  it("prune drops slots < currentSlot but retains currentSlot and later", () => {
-    pool.add(makePrefs(10, 1, rootA));
-    pool.add(makePrefs(11, 2, rootA));
-    pool.add(makePrefs(12, 3, rootA));
+  it("prune retains the previous slot and later, bids for the previous slot can still arrive", () => {
+    pool.add(makePrefs(9, 1, rootA));
+    pool.add(makePrefs(10, 2, rootA));
+    pool.add(makePrefs(11, 3, rootA));
+    pool.add(makePrefs(12, 4, rootA));
     pool.prune(11);
-    expect(pool.get(10, rootAHex)).toBeNull();
+    expect(pool.get(9, rootAHex)).toBeNull();
+    expect(pool.get(10, rootAHex)).not.toBeNull();
     expect(pool.get(11, rootAHex)).not.toBeNull();
     expect(pool.get(12, rootAHex)).not.toBeNull();
   });
