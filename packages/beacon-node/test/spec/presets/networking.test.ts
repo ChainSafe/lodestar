@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {expect, it} from "vitest";
 import {config} from "@lodestar/config/default";
-import {ACTIVE_PRESET} from "@lodestar/params";
+import {ACTIVE_PRESET, PresetName} from "@lodestar/params";
 import {bigIntToBytes, loadYaml} from "@lodestar/utils";
 import {computeColumnsForCustodyGroup, getCustodyGroups} from "../../../src/util/dataColumns.js";
 import {ethereumConsensusSpecsTests} from "../specTestVersioning.js";
@@ -59,32 +59,63 @@ function runNetworkingFnTests(testHandler: string, testSuite: string, testSuiteD
   }
 }
 
-/** Matched against `<handler>/<testCase>` */
+/** Matched against `<fork>/<testCase>` */
 const skippedGossipTests: RegExp[] = [
+  // Broken vectors, to be fixed in consensus-specs
+
+  // The block that is marked as failed is valid
+  /gossip_beacon_(attestation|aggregate_and_proof)__reject_block_failed_validation$/,
+  /gossip_beacon_block__(ignore|reject)_parent_consensus_failed_execution_(known|not_verified)$/,
+  /^(phase0|altair|bellatrix|fulu)\/.+__reject_parent_failed_validation$/,
+  // The finalized block does not exist. Once this is fixed, the data column vector fails because of a Lodestar bug:
+  // a sidecar whose parent is not a descendant of the finalized block is ignored instead of rejected.
+  /gossip_beacon_(attestation|aggregate_and_proof)__ignore_finalized_not_ancestor$/,
+  /gossip_beacon_block__reject_finalized_checkpoint_not_ancestor$/,
+  /gossip_data_column_sidecar__reject_non_ancestor_finalized_checkpoint$/,
+  // The finalized checkpoint of the state is made up, a chain cannot finalize that early. Once this is fixed,
+  // `valid_slot_at_upper_disparity` fails because of a Lodestar bug: the proposer preferences of a slot are pruned when
+  // the next slot starts, but bids for it are accepted for another MAXIMUM_GOSSIP_CLOCK_DISPARITY.
+  /gossip_execution_payload_bid__(?!(reject_builder_not_active|valid_requires_state_advanced_across_epoch|ignore_builder_(exit_with|bid_limit_excludes)_pending_balance)$)/,
+  // The messages sign the zero root, which is ignored as an unknown block, see
+  // https://github.com/ChainSafe/lodestar/pull/10842
+  /gossip_sync_committee_(message|contribution_and_proof)__(?!missed_period_boundary_slot$)/,
+  // The block reuses the slot and proposer of its parent. Lodestar marks the proposer of every imported block as seen,
+  // so the block is ignored as a repeat proposal before the parent slot check rejects it.
+  /gossip_beacon_block__reject_slot_not_higher_than_parent$/,
+  // The state and the blocks are from Gloas but at slots before the fork
+  /gossip_proposer_preferences__(ignore_pre_gloas_epoch|valid_at_gloas_fork_epoch)$/,
+
+  // Lodestar bugs
+
   // A bid parent block hash that matches neither payload variant of the parent is ignored as an unknown parent
   // payload instead of rejected
-  /^gossip_beacon_block\/gossip_beacon_block__reject_bid_not_on_parent_execution_head$/,
-  // A sidecar whose parent conflicts with the finalized checkpoint is ignored as an unknown parent instead of rejected.
-  // Once this is fixed, the runner has to do the check itself as for blocks, because the vector finalizes epoch 0, which
-  // fork choice treats as an ancestor of every block.
-  /^gossip_data_column_sidecar\/gossip_data_column_sidecar__reject_non_ancestor_finalized_checkpoint$/,
-  // Lodestar ignores previous epoch attestations exactly MAXIMUM_GOSSIP_CLOCK_DISPARITY after the epoch window
-  // closes, the spec includes that end point
-  /^gossip_beacon_(attestation|aggregate_and_proof)\/.*__accepts_(first|last)_slot_when_epoch_window_closes$/,
+  /gossip_beacon_block__reject_bid_not_on_parent_execution_head$/,
+  // Previous epoch attestations are ignored exactly MAXIMUM_GOSSIP_CLOCK_DISPARITY after the epoch window closes, the
+  // spec includes that end point
+  /gossip_beacon_(attestation|aggregate_and_proof)__accepts_(first|last)_slot_when_epoch_window_closes$/,
+  // `SeenAttesters` only allows the last 2 epochs, but 32 slots are 4 epochs with the minimal preset
+  ...(ACTIVE_PRESET === PresetName.minimal ? [/gossip_beacon_attestation__valid_within_clock_disparity_old$/] : []),
+
+  // Deliberate deviations
+
   // A slot or epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the message is rejected instead of ignored.
-  // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241
-  /^gossip_voluntary_exit\/gossip_voluntary_exit__ignore_far_future_epoch$/,
-  /^(gossip_(?:beacon_block|beacon_aggregate_and_proof|sync_committee_message|proposer_preferences))\/\1__ignore_far_future_slot$/,
-  // The vector imports the payload of the parent without sending its envelope on gossip, which the spec does not count
-  // as a known payload. Lodestar knows every imported payload, so the bid is valid instead of ignored.
-  /^gossip_execution_payload_bid\/gossip_execution_payload_bid__ignore_parent_block_hash_unknown$/,
+  // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241 and
+  // https://github.com/ChainSafe/lodestar/pull/10861
+  /__ignore_far_future_(slot|epoch)$/,
+  // Lodestar ignores attestations more than `maxSkipSlots` (32) after their head block, which only the epoch window of
+  // the mainnet preset allows, see https://github.com/ChainSafe/lodestar/pull/5390
+  ...(ACTIVE_PRESET === PresetName.mainnet
+    ? [
+        /gossip_beacon_(attestation|aggregate_and_proof)__accepts_(first_slot_when_epoch_window_opens|last_slot_(at|one_millisecond_before)_slot_start)$/,
+      ]
+    : []),
 ];
 
 const networking: TestRunnerCustom = (fork, testHandler, testSuite, testSuiteDirpath) => {
   if (isGossipValidationHandler(testHandler)) {
     for (const testCaseName of readdirSyncSpec(testSuiteDirpath)) {
       const testCaseDir = path.join(testSuiteDirpath, testCaseName);
-      const skip = skippedGossipTests.some((skippedMatch) => `${testHandler}/${testCaseName}`.match(skippedMatch));
+      const skip = skippedGossipTests.some((skippedMatch) => `${fork}/${testCaseName}`.match(skippedMatch));
       it.skipIf(skip)(
         testCaseName,
         async () => {

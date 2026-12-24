@@ -95,7 +95,8 @@ export const defaultSkipOpts: SkipOpts = {
   ],
   skippedRunners: [],
   skippedHandlers: [
-    // Not implemented in the spec runner
+    // Lodestar does not follow the head before Fulu, the validation of blob sidecars was removed in
+    // https://github.com/ChainSafe/lodestar/pull/9957
     "gossip_blob_sidecar",
     // Lodestar does not support partial data columns, unskip it when cell level DAS is ready
     "gossip_partial_data_column_sidecar",

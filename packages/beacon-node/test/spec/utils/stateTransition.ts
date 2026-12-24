@@ -1,4 +1,4 @@
-import {BeaconConfig, ChainForkConfig, createBeaconConfig} from "@lodestar/config";
+import {ChainForkConfig, createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName} from "@lodestar/params";
@@ -7,7 +7,6 @@ import {
   BeaconStateView,
   IBeaconStateView,
   createBeaconStateView,
-  createCachedBeaconState,
 } from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {createCachedBeaconStateTest} from "../../utils/cachedBeaconState.js";
@@ -36,12 +35,6 @@ export function createBeaconStateViewForTest(
   }
 
   return new BeaconStateView(createCachedBeaconStateTest(state, chainConfig));
-}
-
-/** The anchor state of a chain under test */
-export function createAnchorStateView(anchorState: BeaconStateAllForks, config: BeaconConfig): IBeaconStateView {
-  pubkeyCache.syncPubkeys(anchorState.validators.getAllReadonlyValues());
-  return new BeaconStateView(createCachedBeaconState(anchorState, {config, pubkeyCache}, {skipSyncPubkeys: true}));
 }
 
 /**
