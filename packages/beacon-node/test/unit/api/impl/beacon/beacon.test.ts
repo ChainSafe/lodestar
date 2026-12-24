@@ -89,6 +89,36 @@ describe("beacon api implementation", () => {
       });
     });
 
+    it("returns the version of the known preferences around the Izar upgrade", async () => {
+      const izarConfig = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 2});
+      const izarModules = getApiTestModules({config: izarConfig});
+      const izarApi = getBeaconApi(defaultApiOptions, {...izarModules, config: izarConfig});
+      const currentEpoch = vi.spyOn(izarModules.chain.clock, "currentEpoch", "get");
+      const pool = new ProposerPreferencesPool();
+      (izarModules.chain as Mutable<typeof izarModules.chain, "proposerPreferencesPool">).proposerPreferencesPool =
+        pool;
+      const hezePreferences = ssz.heze.SignedProposerPreferences.defaultValue();
+      hezePreferences.message.proposalSlot = 2 * SLOTS_PER_EPOCH - 1;
+      const izarPreferences = ssz.izar.SignedProposerPreferences.defaultValue();
+      izarPreferences.message.proposalSlot = 3 * SLOTS_PER_EPOCH;
+
+      // The preferences of the upgrade epoch are not broadcast
+      currentEpoch.mockReturnValue(1);
+      pool.add(hezePreferences);
+      expect(await izarApi.getProposerPreferences({})).toEqual({
+        data: [hezePreferences],
+        meta: {version: ForkName.heze},
+      });
+
+      currentEpoch.mockReturnValue(2);
+      pool.prune(2 * SLOTS_PER_EPOCH);
+      pool.add(izarPreferences);
+      expect(await izarApi.getProposerPreferences({})).toEqual({
+        data: [izarPreferences],
+        meta: {version: ForkName.izar},
+      });
+    });
+
     it("rejects a request if Gloas is not active within the next epoch", async () => {
       vi.spyOn(modules.chain.clock, "currentEpoch", "get").mockReturnValue(0);
 
