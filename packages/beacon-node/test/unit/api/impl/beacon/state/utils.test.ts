@@ -1,8 +1,9 @@
 import {Mock, describe, expect, it, vi} from "vitest";
-import {toHexString} from "@chainsafe/ssz";
+import {fromHexString, toHexString} from "@chainsafe/ssz";
 import {ExecutionStatus, IForkChoice} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
-import {BeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
+import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, XMSS_PUBKEY_SIZE} from "@lodestar/params";
+import {BeaconStateView, IBeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {
   getBuilderIndexByPubkey,
@@ -86,6 +87,33 @@ describe("beacon state api utils", () => {
       } else {
         expect.fail("validator index should be found - Uint8Array input");
       }
+    });
+
+    it("should find an XMSS pubkey of the state with and without the deposit prefix", () => {
+      const toDepositForm = (byte: string): string =>
+        `0x${"00".repeat(48 - XMSS_PUBKEY_SIZE)}${byte.repeat(XMSS_PUBKEY_SIZE)}`;
+      const blsPubkey = `0x${"99".repeat(48)}`;
+      // Validator 1 has key 0x42.. in this state, its BLS key and its key on another branch are in the shared cache
+      const cached = [toDepositForm("42"), toDepositForm("77"), blsPubkey];
+      const cache = {
+        getIndex: (pubkey: Uint8Array) => (cached.includes(toHexString(pubkey)) ? 1 : null),
+      } as unknown as PubkeyCache;
+      const izarState = {
+        validatorCount: 2,
+        getValidator: () => ({pubkey: fromHexString(toDepositForm("42"))}),
+      } as unknown as IBeaconStateView;
+
+      const found = {valid: true, validatorIndex: 1};
+      expect(getStateValidatorIndex(`0x${"42".repeat(XMSS_PUBKEY_SIZE)}`, izarState, cache)).toEqual(found);
+      expect(getStateValidatorIndex(toDepositForm("42"), izarState, cache)).toEqual(found);
+
+      for (const id of [`0x${"77".repeat(XMSS_PUBKEY_SIZE)}`, toDepositForm("77"), blsPubkey]) {
+        expect(getStateValidatorIndex(id, izarState, cache), id).toMatchObject({valid: false, code: 404});
+      }
+    });
+
+    it("should reject pubkeys of a wrong length", () => {
+      expect(getStateValidatorIndex("0x1234", state, pubkeyCache)).toMatchObject({valid: false, code: 400});
     });
   });
 
