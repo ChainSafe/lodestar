@@ -68,21 +68,27 @@ export class AttestationService {
   }
 
   private runAttestationTasks = async (slot: Slot, signal: AbortSignal): Promise<void> => {
-    // Fetch info first so a potential delay is absorbed by the sleep() below
-    const duties = this.dutiesService.getDutiesAtSlot(slot);
-    if (duties.length === 0) {
-      return;
-    }
     const fork = this.config.getForkName(slot);
 
     // A validator should create and broadcast the attestation to the associated attestation subnet when either
     // (a) the validator has received a valid block from the expected block proposer for the assigned slot or
     // (b) ATTESTATION_DUE_BPS of the slot has transpired -- whichever comes first.
     const attestationDueMs = this.config.getAttestationDueMs(fork);
-    await Promise.race([
-      sleep(attestationDueMs - this.clock.msFromSlot(slot), signal),
-      this.emitter.waitForBlockSlot(slot),
-    ]);
+    const blockReceived = new AbortController();
+    try {
+      await Promise.race([
+        sleep(attestationDueMs - this.clock.msFromSlot(slot), signal),
+        this.emitter.waitForBlockSlot(slot, blockReceived.signal),
+      ]);
+    } finally {
+      blockReceived.abort();
+    }
+
+    // Read the duties only now, they can be fetched after the slot started, e.g. after a restart
+    const duties = this.dutiesService.getDutiesAtSlot(slot);
+    if (duties.length === 0) {
+      return;
+    }
     this.metrics?.attesterStepCallProduceAttestation.observe(this.clock.secFromSlot(slot) - attestationDueMs / 1000);
 
     // Beacon node's endpoint produceAttestationData return data is not dependent on committeeIndex.
