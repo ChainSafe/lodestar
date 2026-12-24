@@ -30,6 +30,63 @@
 //!
 //! Qualify names at domain boundaries. Protocol and JavaScript terminology keeps its
 //! domain meaning, including consensus slots and epochs and Promise settlement.
+//!
+//! ## Stream protocol lifecycle
+//!
+//! Each protocol allocates bounded state in `init()`. The negotiator owns each
+//! new stream until a protocol handler takes over.
+//!
+//! ```text
+//! .stream_opened           -> Router.transportEvents()   --+
+//! identify.Handler.start() -> Router.beginOutbound()     --+--> Negotiator
+//! ReqResp.request()        -> Router.beginReqRespTimed() --+        |
+//!                                                                   | Router.pump()
+//!                                                                   v
+//!                                 handler.negotiationResult() <- Outcome
+//! ```
+//!
+//! On handoff, bind the new route with `Engine.bindStream()`, handle any coalesced
+//! FIN and consume or copy the leftover bytes. Their borrow ends on cancellation,
+//! `Router.releaseOutcomes()` or the next `Router.pump()`, whichever comes first.
+//!
+//! `StreamHandle.slot` indexes one connection's QUIC stream table. A handoff
+//! changes the route stored there while the stream keeps the same slot.
+//! Only the current owner interprets `Route.row`.
+//!
+//! ```text
+//! .stream_ready -> Engine.route(stream)
+//!                      |
+//!                      v
+//!     connection.table.entries[stream.slot].route
+//!                      |
+//!                      +-- owner -> which handler gets streamReady()
+//!                      +-- row   -> where it finds the stream's state
+//!
+//! Example: Identify with two inbound and two outbound entries
+//! Route.row       0           1           2            3
+//! Handler     inbound[0]  inbound[1]  outbound[0]  outbound[1]
+//! ```
+//!
+//! Look up the route at dispatch time. The engine checks the connection handle
+//! and stream ID. In `streamReady()`, check the full stream handle before marking
+//! work ready because the handler can reuse an index.
+//!
+//! The same scheduling rules apply during negotiation and after handoff.
+//!
+//! ```text
+//!      +--- runnable work, I/O readiness or deadline ---+
+//!      v                                                |
+//! owner.pump() -> advance() -> deliver results -> owner.schedule()
+//! ```
+//!
+//! - Each `pump()` advances ready or due work within a budget. On yield, keep
+//!   work ready for the next turn. On blocked I/O, wait for readiness. Retain
+//!   results that do not fit in the output buffer without spinning.
+//! - `schedule()` reports runnable work and the earliest deadline without advancing
+//!   state. Recompute it when state or output capacity changes.
+//! - Handle connection closure in `transportEvents()` or `connectionClosed()`.
+//!   Use `shutdown()` or `cancelAll()` to cancel outstanding streams before
+//!   `deinit()` frees their storage.
 
 pub const logging = @import("logging.zig");
 pub const stream_trace = @import("stream_trace.zig");
