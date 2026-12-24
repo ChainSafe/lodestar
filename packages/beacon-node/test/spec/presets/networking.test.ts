@@ -67,9 +67,6 @@ const skippedGossipTests: RegExp[] = [
   // A bid parent block hash that matches neither payload variant of the parent is ignored as an unknown parent
   // payload instead of rejected
   /^gossip_beacon_block\/gossip_beacon_block__reject_bid_not_on_parent_execution_head$/,
-  // Lodestar ignores previous epoch attestations exactly MAXIMUM_GOSSIP_CLOCK_DISPARITY after the epoch window
-  // closes, the spec includes that end point
-  /^gossip_beacon_(attestation|aggregate_and_proof)\/.*__accepts_(first|last)_slot_when_epoch_window_closes$/,
   // A slot or epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the message is rejected instead of ignored.
   // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241
   /^gossip_voluntary_exit\/gossip_voluntary_exit__ignore_far_future_epoch$/,
