@@ -36,3 +36,15 @@ All you have to do is:
 There are some more builder flags available in lodestar cli (for both beacon and validator) which you may inspect and use.
 
 Even though its possible to directly hook lodestar with an external Builder/Relay, its recommended to interface it with the MEV world via [local MEV-BOOST multiplexer](https://github.com/flashbots/mev-boost) which can integrate multiple builder/relays for you and provide some payload verification on top, as currently Lodestar assumes this to be a trusted endpoint.
+
+## Builder bid streaming (experimental)
+
+From Gloas, the beacon node can receive bids from external builders over a WebSocket instead of a single HTTP request at block production. Enable it on the beacon node with:
+
+```shell
+--builder.bidStreaming
+```
+
+About one second before a proposal slot, the beacon node opens a stream to each builder that the validator client [configured for that proposer](../validator-management/proposer-config.md#builder-settings-from-gloas), so the connection is ready before block production starts. Builders can update their bid until the auction ends, `--builder.bidDeadline` milliseconds after the start of the slot, and the latest valid bid is used. A builder whose stream is not connected when block production starts, for example because it does not support streaming, or whose stream already ended without a bid, is asked over HTTP as before.
+
+The streaming endpoint is not part of the builder specs yet, it follows the message format used by Commit-Boost and Lighthouse. The flag is off by default.
