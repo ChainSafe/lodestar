@@ -183,6 +183,54 @@ describe("beacon state api utils", () => {
     });
   });
 
+  describe("getStateResponseWithRegen finalized checkpoint slot", () => {
+    const finalizedCheckpoint = {epoch: 8, rootHex: "0xaa"};
+    const startSlot = finalizedCheckpoint.epoch * SLOTS_PER_EPOCH;
+    const sync = {state: SyncState.Synced} as unknown as IBeaconSync;
+    const regenResponse = {state: {slot: startSlot}, executionOptimistic: false, finalized: false};
+
+    function getChain(state: unknown, finalizedBlockSlot: number): {chain: IBeaconChain; getStateBySlot: Mock} {
+      const getStateBySlot = vi.fn().mockResolvedValue(regenResponse);
+      const chain = {
+        clock: {currentSlot: startSlot + 4 * SLOTS_PER_EPOCH},
+        forkChoice: {
+          getHead: () => ({slot: startSlot + 4 * SLOTS_PER_EPOCH}),
+          getFinalizedCheckpoint: () => finalizedCheckpoint,
+          getFinalizedBlock: () => ({slot: finalizedBlockSlot}),
+        },
+        getStateOrBytesByCheckpoint: async (checkpoint: unknown) =>
+          checkpoint === finalizedCheckpoint && state ? {state, executionOptimistic: false, finalized: true} : null,
+        getStateBySlot,
+      } as unknown as IBeaconChain;
+      return {chain, getStateBySlot};
+    }
+
+    it.each([
+      ["has a block", startSlot],
+      ["is empty", startSlot - 1],
+    ])("serves the same state as finalized from disk if the slot %s", async (_, finalizedBlockSlot) => {
+      const stateBytes = ssz.phase0.BeaconState.serialize({...ssz.phase0.BeaconState.defaultValue(), slot: startSlot});
+      const {chain, getStateBySlot} = getChain(stateBytes, finalizedBlockSlot);
+
+      for (const stateId of [startSlot, "finalized"]) {
+        const res = await getStateResponseWithRegen(chain, sync, stateId);
+        expect(res.state).toBe(stateBytes);
+        expect(res.finalized).toBe(true);
+      }
+      expect(getStateBySlot).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["is not available", null],
+      ["is an anchor state from an earlier slot", {slot: startSlot - 1}],
+    ])("uses regen if the checkpoint state %s", async (_, state) => {
+      const {chain, getStateBySlot} = getChain(state, startSlot - 1);
+
+      expect(await getStateResponseWithRegen(chain, sync, startSlot)).toBe(regenResponse);
+      expect(getStateBySlot).toHaveBeenCalledWith(startSlot, {allowRegen: true});
+    });
+  });
+
   describe("getStateResponseWithRegen head", () => {
     const head = {slot: 15902, blockRoot: "0xcc", stateRoot: "0xaa", executionStatus: ExecutionStatus.Valid};
     const headPostState = {epoch: 496, slot: 15902};
