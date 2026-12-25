@@ -1,4 +1,5 @@
 import {ApiClient, routes} from "@lodestar/api";
+import {XMSS_DEPOSIT_PREFIX_LENGTH} from "@lodestar/params";
 import {ValidatorIndex} from "@lodestar/types";
 import {Logger, MapDef, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -14,6 +15,9 @@ const PUBKEYS_PER_REQUEST = 10_000;
 
 // To assist with readability
 type PubkeyHex = string;
+
+/** The 48-byte form of an XMSS key starts with zero bytes, a BLS key never does */
+const XMSS_PUBKEY_HEX_PREFIX = "0x" + "00".repeat(XMSS_DEPOSIT_PREFIX_LENGTH);
 
 // To assist with logging statuses, we only log the statuses that are not active_exiting or withdrawal_possible
 type SimpleValidatorStatus = "pending" | "active" | "exited" | "withdrawn";
@@ -43,6 +47,11 @@ export class IndicesService {
   readonly index2pubkey = new Map<ValidatorIndex, PubkeyHex>();
   /** Indexed by pubkey in hex 0x prefixed */
   readonly pubkey2index = new Map<PubkeyHex, ValidatorIndex>();
+  /**
+   * XMSS keys whose index is in a finalized state. Until the Izar fork is finalized, the index of an XMSS key can
+   * differ between branches, so the other XMSS keys are requested again on every poll.
+   */
+  private readonly finalizedPubkeys = new Set<PubkeyHex>();
   // Request indices once
   private pollValidatorIndicesPromise: Promise<ValidatorIndex[]> | null = null;
 
@@ -54,10 +63,6 @@ export class IndicesService {
     if (metrics) {
       metrics.indices.addCollect(() => metrics.indices.set(this.index2pubkey.size));
     }
-  }
-
-  get indexCount(): number {
-    return this.index2pubkey.size;
   }
 
   /** Returns the validator index for a given validator pubkey */
@@ -96,13 +101,16 @@ export class IndicesService {
         this.index2pubkey.delete(index);
       }
     }
+    this.finalizedPubkeys.delete(pubkey);
     return this.pubkey2index.delete(pubkey);
   }
 
   /** Iterate through all the voting pubkeys in the `ValidatorStore` and attempt to learn any unknown
-      validator indices. Returns the new discovered indexes */
+      validator indices, and to correct those of XMSS keys that are not finalized. Returns the new discovered indexes */
   private async pollValidatorIndicesInternal(pubkeysHex: PubkeyHex[]): Promise<ValidatorIndex[]> {
-    const pubkeysHexToDiscover = pubkeysHex.filter((pubkey) => !this.pubkey2index.has(pubkey));
+    const pubkeysHexToDiscover = pubkeysHex.filter((pubkey) =>
+      isXmssPubkey(pubkey) ? !this.finalizedPubkeys.has(pubkey) : !this.pubkey2index.has(pubkey)
+    );
 
     if (pubkeysHexToDiscover.length === 0) {
       return [];
@@ -116,6 +124,9 @@ export class IndicesService {
     for (const pubkeysHexBatch of pubkeysHexBatches) {
       const validatorIndicesArr = await this.fetchValidatorIndices(pubkeysHexBatch);
       newIndices.push(...validatorIndicesArr);
+      await this.markFinalizedIndices(
+        pubkeysHexBatch.filter((pubkey) => isXmssPubkey(pubkey) && this.pubkey2index.has(pubkey))
+      );
     }
 
     this.metrics?.discoveredIndices.inc(newIndices.length);
@@ -128,6 +139,8 @@ export class IndicesService {
 
     const newIndices = [];
 
+    const pubkeysHexSeen = new Set<PubkeyHex>();
+
     const allValidatorStatuses = new MapDef<SimpleValidatorStatus, number>(() => 0);
 
     for (const validator of validators) {
@@ -136,7 +149,9 @@ export class IndicesService {
       allValidatorStatuses.set(status, allValidatorStatuses.getOrDefault(status) + 1);
 
       const pubkeyHex = toPubkeyHex(validator.validator.pubkey);
-      if (!this.pubkey2index.has(pubkeyHex)) {
+      pubkeysHexSeen.add(pubkeyHex);
+      if (this.pubkey2index.get(pubkeyHex) !== validator.index) {
+        this.removeForKey(pubkeyHex);
         this.logger.info("Validator seen on beacon chain", {
           validatorIndex: validator.index,
           pubKey: pubkeyHex,
@@ -144,6 +159,13 @@ export class IndicesService {
         this.pubkey2index.set(pubkeyHex, validator.index);
         this.index2pubkey.set(validator.index, pubkeyHex);
         newIndices.push(validator.index);
+      }
+    }
+
+    for (const pubkeyHex of pubkeysHex) {
+      if (!pubkeysHexSeen.has(pubkeyHex) && this.pubkey2index.has(pubkeyHex)) {
+        this.logger.warn("Validator no longer on beacon chain after a reorg", {pubKey: pubkeyHex});
+        this.removeForKey(pubkeyHex);
       }
     }
 
@@ -162,4 +184,23 @@ export class IndicesService {
 
     return newIndices;
   }
+
+  private async markFinalizedIndices(pubkeysHex: PubkeyHex[]): Promise<void> {
+    if (pubkeysHex.length === 0) return;
+    try {
+      const res = await this.api.beacon.postStateValidators({stateId: "finalized", validatorIds: pubkeysHex});
+      for (const {index, validator} of res.value()) {
+        const pubkeyHex = toPubkeyHex(validator.pubkey);
+        if (this.pubkey2index.get(pubkeyHex) === index) {
+          this.finalizedPubkeys.add(pubkeyHex);
+        }
+      }
+    } catch (e) {
+      this.logger.debug("Error requesting finalized validator indices", {count: pubkeysHex.length}, e as Error);
+    }
+  }
+}
+
+function isXmssPubkey(pubkey: PubkeyHex): boolean {
+  return pubkey.startsWith(XMSS_PUBKEY_HEX_PREFIX);
 }
