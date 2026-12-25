@@ -6,6 +6,11 @@ import {chainConfig} from "../../src/default.js";
 import {ChainConfig, createChainConfig, createForkConfig} from "../../src/index.js";
 
 describe("createChainConfig", () => {
+  it("derives the deprecated SECONDS_PER_SLOT and SLOT_DURATION_MS from each other", () => {
+    expect(createChainConfig({SLOT_DURATION_MS: 5000}).SECONDS_PER_SLOT).toBe(5);
+    expect(createChainConfig({SECONDS_PER_SLOT: 5}).SLOT_DURATION_MS).toBe(5000);
+  });
+
   it("rejects gas limit schedule entries before Gloas", () => {
     expect(() =>
       createChainConfig({

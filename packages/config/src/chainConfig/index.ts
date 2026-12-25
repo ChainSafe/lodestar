@@ -24,10 +24,12 @@ export function createChainConfig(input: Partial<ChainConfig>): ChainConfig {
     ...input,
   };
 
-  // Set SLOT_DURATION_MS if SECONDS_PER_SLOT is provided but SLOT_DURATION_MS is not.
+  // Set SLOT_DURATION_MS if SECONDS_PER_SLOT is provided but SLOT_DURATION_MS is not, and the other way around.
   // This is to provide backward compatibility until Gloas is live
   if (input.SLOT_DURATION_MS === undefined) {
     config.SLOT_DURATION_MS = config.SECONDS_PER_SLOT * 1000;
+  } else if (input.SECONDS_PER_SLOT === undefined) {
+    config.SECONDS_PER_SLOT = config.SLOT_DURATION_MS / 1000;
   }
 
   if (config.SLOT_DURATION_MS <= 0 || config.SLOT_DURATION_MS % 1000 !== 0) {
