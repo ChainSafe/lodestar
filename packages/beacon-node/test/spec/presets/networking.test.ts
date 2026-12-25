@@ -64,9 +64,6 @@ const skippedGossipTests: RegExp[] = [
   // Lodestar marks the proposer of every imported block as seen, so a block reusing the slot and proposer of
   // its anchor parent is ignored as a repeat proposal before the parent slot check rejects it
   /^gossip_beacon_block\/gossip_beacon_block__reject_slot_not_higher_than_parent$/,
-  // A bid parent block hash that matches neither payload variant of the parent is ignored as an unknown parent
-  // payload instead of rejected
-  /^gossip_beacon_block\/gossip_beacon_block__reject_bid_not_on_parent_execution_head$/,
   // A slot or epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the message is rejected instead of ignored.
   // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241
   /^gossip_voluntary_exit\/gossip_voluntary_exit__ignore_far_future_epoch$/,
