@@ -1,6 +1,6 @@
 import {mainnetChainConfig, minimalChainConfig} from "@lodestar/config/configs";
 import {ACTIVE_PRESET, MAX_PENDING_DEPOSITS_PER_EPOCH, PresetName, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {
   type BalanceSource,
   type BlockSummary,
@@ -12,6 +12,7 @@ import {
   type StateProvider,
 } from "../src/fork-choice.js";
 import bindings from "../src/index.js";
+import {gloasConfig} from "./gloasFixture.js";
 
 const chainConfig = ACTIVE_PRESET === PresetName.minimal ? minimalChainConfig : mainnetChainConfig;
 const VALIDATOR_COUNT = 8;
@@ -280,6 +281,49 @@ describe("ForkChoice", () => {
     expect(() =>
       forkChoice.onAttesterSlashing(numberSlot, Uint32Array.from([3]), numberSlot, Uint32Array.from([3]))
     ).toThrow("BigIntExpected");
+  });
+
+  it("reads execution statuses without the parent state needed for proposer boost", () => {
+    const slotCommitteeMembers = vi.fn(() => {
+      throw Error("Missing parent state");
+    });
+    const config = new bindings.BeaconConfig(gloasConfig, new Uint8Array(32));
+    const {PreMerge, Syncing, Invalid} = ExecutionStatus;
+    const anchor = summary(1, root(0), 0, {executionStatus: Syncing, payloadBlockHash: root(0xa1)});
+    const forkChoice = new ForkChoice(config, 0, anchor, {
+      justifiedBalances: () => new Uint16Array(VALIDATOR_COUNT).fill(32),
+      slotCommitteeMembers,
+    });
+    const parent = root(2);
+    const hash = root(0xa2);
+    forkChoice.onTick(forkChoice.timeAtSlotMs(1));
+    forkChoice.onBlock(summary(2, ANCHOR, 1, {executionStatus: Syncing, payloadBlockHash: hash}));
+    forkChoice.onExecutionPayload(parent, Syncing);
+    const data = {index: 0n, slot: 1n, source: anchorSlashingCheckpoint, target: anchorSlashingCheckpoint};
+    forkChoice.onAttesterSlashing(
+      {...data, beaconBlockRoot: parent},
+      Uint32Array.of(0),
+      {...data, beaconBlockRoot: root(4)},
+      Uint32Array.of(0)
+    );
+    forkChoice.onTick(forkChoice.timeAtSlotMs(2));
+    forkChoice.onBlock(
+      summary(3, parent, 2, {bidParentBlockHash: hash, executionStatus: Syncing, payloadBlockHash: root(0xa3)})
+    );
+
+    const anchorStatuses = [PreMerge, Syncing, PreMerge];
+    expect(forkChoice.executionStatuses()).toEqual(
+      Uint8Array.from([...anchorStatuses, PreMerge, Syncing, PreMerge, Syncing, Syncing, Syncing])
+    );
+    expect(slotCommitteeMembers).not.toHaveBeenCalled();
+    expect(() => forkChoice.getHead()).toThrow("Missing parent state");
+    expect(slotCommitteeMembers).toHaveBeenCalledWith(parent, 1);
+
+    expect(forkChoice.onPayloadInvalid(parent, hash, undefined, "from_block")).toBe("applied");
+    expect(forkChoice.executionStatuses()).toEqual(
+      Uint8Array.from([...anchorStatuses, PreMerge, Invalid, PreMerge, Invalid, Invalid, Invalid])
+    );
+    expect(slotCommitteeMembers).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a provider re-entering the store", () => {
