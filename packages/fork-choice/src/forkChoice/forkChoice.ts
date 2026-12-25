@@ -2083,14 +2083,14 @@ export class ForkChoice implements IForkChoice {
 
     // Attestation must be from the current or previous epoch. Not part of the cached validation because
     // attestations from blocks with the same data are exempt.
-    const epochNow = computeEpochAtSlot(this.fcStore.currentSlot);
-    if (!forceImport && targetEpoch + 1 < epochNow) {
+    const currentEpoch = computeEpochAtSlot(this.fcStore.currentSlot);
+    if (!forceImport && targetEpoch + 1 < currentEpoch) {
       throw new ForkChoiceError({
         code: ForkChoiceErrorCode.INVALID_ATTESTATION,
         err: {
           code: InvalidAttestationCode.PAST_EPOCH,
           attestationEpoch: targetEpoch,
-          currentEpoch: epochNow,
+          currentEpoch,
         },
       });
     }
