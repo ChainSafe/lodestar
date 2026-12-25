@@ -1,5 +1,6 @@
 const js = @import("zapi:zapi").js;
 const xmss = @import("lean_xmss");
+const pubkeys = @import("./pubkeys.zig");
 
 pub const SEED_SIZE = @sizeOf(xmss.Seed);
 pub const PUBKEY_SIZE = @sizeOf(xmss.PublicKey);
@@ -8,7 +9,8 @@ pub const SIGNATURE_SIZE = @sizeOf(xmss.Signature);
 pub const MAX_SETS = 128;
 
 const SetInput = struct {
-    publicKey: js.Uint8Array,
+    publicKey: js.Value,
+    index: js.Value,
     message: js.Uint8Array,
     signature: js.Uint8Array,
 };
@@ -18,10 +20,7 @@ const OwnedSet = struct {
     message: xmss.Message,
     signature: [SIGNATURE_SIZE]u8,
 
-    fn read(self: *OwnedSet, input: SetInput) !xmss.Verification {
-        try copyBytes(&self.public_key, input.publicKey, error.InvalidPublicKeyLength);
-        try copyBytes(&self.message, input.message, error.InvalidMessageLength);
-        try copyBytes(&self.signature, input.signature, error.InvalidSignatureLength);
+    fn verification(self: *const OwnedSet) xmss.Verification {
         return .{
             .public_key = xmss.PublicKey.fromBytes(&self.public_key),
             .message = &self.message,
@@ -38,7 +37,10 @@ fn copyBytes(out: []u8, input: js.Uint8Array, comptime length_error: anyerror) !
 
 pub fn verify(public_key: js.Uint8Array, message: js.Uint8Array, signature: js.Uint8Array) !js.Boolean {
     var owned: OwnedSet = undefined;
-    const item = try owned.read(.{ .publicKey = public_key, .message = message, .signature = signature });
+    try copyBytes(&owned.public_key, public_key, error.InvalidPublicKeyLength);
+    try copyBytes(&owned.message, message, error.InvalidMessageLength);
+    try copyBytes(&owned.signature, signature, error.InvalidSignatureLength);
+    const item = owned.verification();
     return js.Boolean.from(xmss.verify(item.public_key, item.message, item.signature));
 }
 
@@ -51,13 +53,37 @@ pub fn verifyMany(sets: js.Array) !js.Array {
     const allocator = js.allocator();
     const owned = try allocator.alloc(OwnedSet, count);
     defer allocator.free(owned);
-    var items: [MAX_SETS]xmss.Verification = undefined;
+    var indices: [MAX_SETS]u64 = undefined;
+    var positions: [MAX_SETS]usize = undefined;
+    var indexed: usize = 0;
     for (owned, 0..) |*set, i| {
         const value = try sets.get(@intCast(i));
         const input = try (try value.asObject(SetInput)).get();
-        items[i] = try set.read(input);
+        if (input.index.isUndefined() == input.publicKey.isUndefined()) return error.InvalidKeySource;
+        if (input.index.isUndefined()) {
+            try copyBytes(&set.public_key, try input.publicKey.asUint8Array(), error.InvalidPublicKeyLength);
+        } else {
+            indices[indexed] = try (try input.index.asNumber()).toU32Exact();
+            positions[indexed] = i;
+            indexed += 1;
+        }
+        try copyBytes(&set.message, input.message, error.InvalidMessageLength);
+        try copyBytes(&set.signature, input.signature, error.InvalidSignatureLength);
     }
 
+    // Resolve all indexed keys under one shared lock after the last JS getter.
+    if (indexed != 0) {
+        if (!pubkeys.state.initialized) return error.PubkeyIndexNotInitialized;
+        var keys: [MAX_SETS][PUBKEY_SIZE]u8 = undefined;
+        pubkeys.state.xmss_cache.getPubkeys(js.io(), indices[0..indexed], keys[0..indexed]) catch |err| switch (err) {
+            error.InvalidIndex => return error.PubkeyIndexNotFound,
+            else => return err,
+        };
+        for (positions[0..indexed], keys[0..indexed]) |i, key| owned[i].public_key = key;
+    }
+
+    var items: [MAX_SETS]xmss.Verification = undefined;
+    for (owned, 0..) |*set, i| items[i] = set.verification();
     var valid: [MAX_SETS]bool = undefined;
     try xmss.verifyMany(items[0..count], valid[0..count]);
     const results = js.Array.createWithLength(count);

@@ -57,6 +57,27 @@ Keep the source stopped. Apply consensus slashing protection separately.
 `xmssVerify(publicKey, message, signature)` verifies one signature. `xmssVerifyMany(sets)` checks up
 to 128 sets synchronously and returns one boolean per input in order. Use a worker for bulk verification.
 
+### Indexed XMSS verification
+
+`xmssPubkeyCache` is an in-memory registry shared by the main thread and workers. Populate it
+from one trusted, append-only validator list using raw 40-byte keys in validator index order.
+It is independent of the BLS cache and the signer's on-disk tree cache.
+
+```js
+import {xmssPubkeyCache} from "@lodestar/native/pubkeys";
+import {xmssVerifyMany} from "@lodestar/native/xmss";
+
+xmssPubkeyCache.syncPubkeys(validators);
+const results = xmssVerifyMany([
+  {index, message, signature},
+  {publicKey: stateKey, message: otherMessage, signature: otherSignature},
+]);
+```
+
+Bulk sync trusts all previously cached indices and reads only the missing suffix. An unknown index
+throws `PubkeyIndexNotFound`. Check the index against the verifying state before using a cached key.
+If branches can disagree about the key at that index, pass the state's explicit key instead.
+
 ## Development
 
 The Zig sources and build files live at the repository root. From that root:

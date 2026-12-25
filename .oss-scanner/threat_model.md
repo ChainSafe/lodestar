@@ -39,6 +39,12 @@ a trusted public key, seed and private local directory. When importing leaf
 history, the caller must verify the key, chain and completeness of the history.
 Check typed array lengths, ownership and lifetime at the NAPI boundary.
 
+Indexed verification uses the process-wide XMSS validator registry in
+[`@lodestar/native/pubkeys`](../bindings/src/pubkeys.d.ts). Only trusted callers
+may populate it. Bulk sync assumes an identical prefix across states. A cache
+hit cannot prove that a validator exists or has that key in the verifying state.
+Use the state's explicit key when branches can disagree.
+
 The persistent signer must durably reserve a leaf before signing with it.
 A crash can waste leaves. It must never make them available again. The
 directory lock coordinates callers using that directory. Restoring an old

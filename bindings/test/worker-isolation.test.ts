@@ -2,8 +2,9 @@ import crypto from "node:crypto";
 import {Worker} from "node:worker_threads";
 import {describe, expect, it} from "vitest";
 import {PublicKey, SecretKey, Signature, verify} from "../src/blst.js";
-import {pubkeyCache} from "../src/pubkeys.js";
+import {pubkeyCache, xmssPubkeyCache} from "../src/pubkeys.js";
 import type {IsolationScenario} from "./fixtures/workerIsolation.js";
+import {readXmssSets} from "./fixtures/xmss.js";
 
 /**
  * Tests that the per-context instance data (blst InstanceData) and
@@ -77,6 +78,22 @@ describe("worker isolation", () => {
     });
     expect(pubkeyCache.size).toBe(1);
     expect(pubkeyCache.getOrThrow(0).toBytes()).toEqual(expected);
+  });
+
+  it("shares XMSS keys for indexed verification and restricts reset to the control environment", async () => {
+    const [{publicKey}] = readXmssSets("known_answer");
+    xmssPubkeyCache.reset();
+    try {
+      xmssPubkeyCache.append(0, publicKey);
+      expect(await runWorker("xmssPubkeys")).toEqual({
+        pubkey: new Uint8Array(publicKey),
+        reset: "PubkeyCacheControlEnvironmentOnly",
+        valid: [true],
+      });
+      expect(xmssPubkeyCache.getIndex(publicKey)).toBe(0);
+    } finally {
+      xmssPubkeyCache.reset();
+    }
   });
 });
 

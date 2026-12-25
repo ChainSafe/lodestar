@@ -7,6 +7,15 @@ export declare const XMSS_VERIFY_MANY_MAX_SETS: 128;
 
 export type XmssSignatureSet = {
   publicKey: Uint8Array;
+  index?: never;
+  message: Uint8Array;
+  signature: Uint8Array;
+};
+
+/** Use only when the signing key in xmssPubkeyCache agrees with the verifying state. */
+export type XmssIndexedSignatureSet = {
+  index: number;
+  publicKey?: never;
   message: Uint8Array;
   signature: Uint8Array;
 };
@@ -19,9 +28,10 @@ export declare function xmssVerify(publicKey: Uint8Array, message: Uint8Array, s
 
 /**
  * Verify synchronously in input order, returning [] for no sets and false for each invalid signature.
- * Throws for malformed inputs or more than XMSS_VERIFY_MANY_MAX_SETS sets.
+ * Mix explicit public keys and validator indices. Pass an explicit key for branch-dependent lookups.
+ * Throws for unknown indices, malformed inputs or more than XMSS_VERIFY_MANY_MAX_SETS sets.
  */
-export declare function xmssVerifyMany(sets: readonly XmssSignatureSet[]): boolean[];
+export declare function xmssVerifyMany(sets: readonly (XmssSignatureSet | XmssIndexedSignatureSet)[]): boolean[];
 
 export type XmssKey = {
   /** Existing private local directory. All users of this key must share the same history. */
