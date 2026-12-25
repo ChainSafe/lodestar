@@ -156,11 +156,13 @@ export class AttnetsService implements IAttnetsService {
    * Call ONLY ONCE: Two epoch before the fork, re-subscribe all existing random subscriptions to the new fork
    **/
   subscribeSubnetsNextBoundary(boundary: ForkBoundary): void {
-    this.logger.info("Subscribing to long lived attnets for next fork boundary", {
+    const shortLivedSubnets = this.shortLivedSubscriptions.getActive(this.clock.currentSlot);
+    this.logger.info("Subscribing to attnets for next fork boundary", {
       ...boundary,
-      subnets: Array.from(this.longLivedSubscriptions).join(","),
+      longLivedSubnets: Array.from(this.longLivedSubscriptions).join(","),
+      shortLivedSubnets: shortLivedSubnets.join(","),
     });
-    for (const subnet of this.longLivedSubscriptions) {
+    for (const subnet of new Set([...this.longLivedSubscriptions, ...shortLivedSubnets])) {
       this.gossip.subscribeTopic({type: gossipType, subnet, boundary});
     }
   }
