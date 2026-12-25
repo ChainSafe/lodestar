@@ -14,6 +14,7 @@ describe("config / beaconParams", () => {
   const GENESIS_FORK_VERSION_CLI = "0x00009903";
   const networkName = "hoodi";
   const paramsFilepath = getTestdirPath("./test-config.yaml");
+  const customParamsFilepath = getTestdirPath("./test-custom-config.yaml");
 
   const testCases: {
     id: string;
@@ -61,6 +62,7 @@ describe("config / beaconParams", () => {
 
   afterAll(() => {
     if (fs.existsSync(paramsFilepath)) fs.unlinkSync(paramsFilepath);
+    if (fs.existsSync(customParamsFilepath)) fs.unlinkSync(customParamsFilepath);
   });
 
   it.each(testCases)("$id", ({kwargs, GENESIS_FORK_VERSION}) => {
@@ -74,9 +76,16 @@ describe("config / beaconParams", () => {
     expect(params.ATTESTER_SLASHINGS_DISABLED_EPOCH).toBe(501248);
   });
 
-  it("does not apply mainnet network params to a params file without network", () => {
-    const params = getBeaconParams({paramsFile: paramsFilepath, additionalParamsCli: {}});
-    expect(params.ATTESTER_SLASHINGS_DISABLED_EPOCH).toBe(Infinity);
+  it.each([
+    {fileParams: {}, expected: 501248},
+    {fileParams: {CONFIG_NAME: "mainnet"}, expected: 501248},
+    {fileParams: {CONFIG_NAME: "mainnet", ATTESTER_SLASHINGS_DISABLED_EPOCH: "7"}, expected: 7},
+    {fileParams: {CONFIG_NAME: "devnet"}, expected: Infinity},
+  ])("only applies mainnet network params to a mainnet params file, $fileParams", ({fileParams, expected}) => {
+    fs.writeFileSync(customParamsFilepath, yaml.dump({...fileParams, MIN_GENESIS_TIME: "1"}));
+    const params = getBeaconParams({paramsFile: customParamsFilepath, additionalParamsCli: {}});
+    expect(params.MIN_GENESIS_TIME).toBe(1);
+    expect(params.ATTESTER_SLASHINGS_DISABLED_EPOCH).toBe(expected);
   });
 
   it.each([{SECONDS_PER_SLOT: "6"}, {SLOT_DURATION_MS: "6000"}])(
