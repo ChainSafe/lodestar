@@ -24,7 +24,6 @@ export enum RegenCaller {
   validateGossipVoluntaryExit = "validateGossipVoluntaryExit",
   validateApiVoluntaryExit = "validateApiVoluntaryExit",
   publishDeferredVoluntaryExits = "publishDeferredVoluntaryExits",
-  validateSlashing = "validateSlashing",
   validateGossipExecutionPayloadBid = "validateGossipExecutionPayloadBid",
   validateGossipPayloadAttestationMessage = "validateGossipPayloadAttestationMessage",
   validateGossipProposerPreferences = "validateGossipProposerPreferences",

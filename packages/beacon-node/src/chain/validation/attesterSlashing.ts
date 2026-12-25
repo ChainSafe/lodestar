@@ -1,5 +1,11 @@
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkAll, ForkPostIzar, ForkSeq, MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK} from "@lodestar/params";
+import {
+  ForkAll,
+  ForkPostIzar,
+  ForkSeq,
+  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {
   IBeaconStateView,
   assertValidAttesterSlashing,
@@ -15,7 +21,6 @@ import {AttesterSlashing, Domain, ssz} from "@lodestar/types";
 import {AttesterSlashingError, AttesterSlashingErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
 import {attesterSlashingsDisabledAtSlot, getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
-import {RegenCaller} from "../regen/index.js";
 import {toStateXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
 
 export async function validateApiAttesterSlashing(
@@ -101,17 +106,6 @@ export async function validateAttesterSlashing(
   return verifiedDomains;
 }
 
-/**
- * The head state to check a slashing against. The state of a head block from before Izar has the BLS keys, so once the
- * clock reaches the fork it is processed across the upgrade to check the leanXMSS signatures of an Izar slashing
- */
-export async function getSlashingHeadState(chain: IBeaconChain): Promise<IBeaconStateView> {
-  const {IZAR_FORK_EPOCH} = chain.config;
-  return chain.clock.currentEpoch < IZAR_FORK_EPOCH
-    ? chain.getHeadState()
-    : chain.getHeadStateAtEpoch(IZAR_FORK_EPOCH, RegenCaller.validateSlashing);
-}
-
 export function isIzarAttesterSlashing(
   attesterSlashing: AttesterSlashing<ForkAll>
 ): attesterSlashing is AttesterSlashing<ForkPostIzar> {
@@ -149,7 +143,12 @@ async function validateIzarAttesterSlashing(
     });
   }
 
-  const state = await getSlashingHeadState(chain);
+  const state = chain.getHeadState();
+
+  // [IGNORE] The leanXMSS signatures can not be checked yet, do not regenerate the state for a gossip message
+  if (!isForkPostIzar(state.forkName)) {
+    throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.HEAD_STATE_PRE_IZAR});
+  }
 
   // [REJECT] The indices of each indexed attestation are valid, sorted and unique, with one signature for each
   for (const [i, attestation] of [attestation1, attestation2].entries()) {

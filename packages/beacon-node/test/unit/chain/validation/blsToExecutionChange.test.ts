@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, it, vi} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {digest} from "@chainsafe/as-sha256";
 import {createBeaconConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
@@ -9,11 +9,13 @@ import {
   ETH1_ADDRESS_WITHDRAWAL_PREFIX,
   FAR_FUTURE_EPOCH,
   ForkName,
+  ForkSeq,
   SLOTS_PER_EPOCH,
 } from "@lodestar/params";
 import {BeaconStateView, computeSigningRoot} from "@lodestar/state-transition";
 import {capella, ssz} from "@lodestar/types";
 import {BlsToExecutionChangeErrorCode} from "../../../../src/chain/errors/blsToExecutionChangeError.js";
+import {GossipAction} from "../../../../src/chain/errors/gossipValidation.js";
 import {validateGossipBlsToExecutionChange} from "../../../../src/chain/validation/blsToExecutionChange.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {createCachedBeaconStateTest} from "../../../utils/cachedBeaconState.js";
@@ -111,6 +113,14 @@ describe("validate bls to execution change", () => {
 
   it("should return valid blsToExecutionChange ", async () => {
     await validateGossipBlsToExecutionChange(chainStub, signedBlsToExecChange);
+  });
+
+  it("should ignore bls to execution change from Izar on", async () => {
+    vi.spyOn(config, "getForkSeq").mockReturnValueOnce(ForkSeq.izar);
+    await expect(validateGossipBlsToExecutionChange(chainStub, signedBlsToExecChange)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: BlsToExecutionChangeErrorCode.REMOVED_IN_IZAR},
+    });
   });
 
   it("should return invalid bls to execution Change - invalid validatorIndex", async () => {

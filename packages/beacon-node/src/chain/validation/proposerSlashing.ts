@@ -1,11 +1,10 @@
-import {ForkSeq, XMSS_SIGNATURE_SIZE} from "@lodestar/params";
+import {ForkSeq, XMSS_SIGNATURE_SIZE, isForkPostIzar} from "@lodestar/params";
 import {assertValidProposerSlashing, getProposerSlashingSignatureSets} from "@lodestar/state-transition";
 import {Domain, phase0} from "@lodestar/types";
 import {GossipAction, ProposerSlashingError, ProposerSlashingErrorCode} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
 import {getProposerSlashingSignatureDomain} from "../opPools/utils.js";
 import {toStateXmssSignatureSet, verifyXmssSignatureSet} from "../xmss.js";
-import {getSlashingHeadState} from "./attesterSlashing.js";
 
 export async function validateApiProposerSlashing(
   chain: IBeaconChain,
@@ -44,7 +43,12 @@ async function validateProposerSlashing(
     });
   }
 
-  const state = await getSlashingHeadState(chain);
+  const state = chain.getHeadState();
+
+  // [IGNORE] The leanXMSS signatures can not be checked yet, do not regenerate the state for a gossip message
+  if (isXmssSigned && !isForkPostIzar(state.forkName)) {
+    throw new ProposerSlashingError(GossipAction.IGNORE, {code: ProposerSlashingErrorCode.HEAD_STATE_PRE_IZAR});
+  }
 
   // [REJECT] All of the conditions within process_proposer_slashing pass validation.
   try {

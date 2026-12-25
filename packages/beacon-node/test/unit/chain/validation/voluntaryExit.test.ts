@@ -2,7 +2,7 @@ import {afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest
 import {BeaconConfig, createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
-import {DOMAIN_VOLUNTARY_EXIT, FAR_FUTURE_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {DOMAIN_VOLUNTARY_EXIT, FAR_FUTURE_EPOCH, ForkSeq, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   CachedBeaconStateAllForks,
   VoluntaryExitValidity,
@@ -70,6 +70,7 @@ describe("validate voluntary exit", () => {
     state = new TestBeaconStateView(createCachedBeaconStateTest(originalState.clone(), config));
     chainStub = getMockedBeaconChain({config});
     opPool = chainStub.opPool;
+    vi.spyOn(chainStub.clock, "currentSlotWithGossipDisparity", "get").mockReturnValue(state.slot);
     vi.spyOn(chainStub, "getHeadStateAtEpoch").mockResolvedValue(state);
     vi.spyOn(opPool, "hasSeenBlsToExecutionChange");
     vi.spyOn(opPool, "hasSeenVoluntaryExit");
@@ -93,6 +94,15 @@ describe("validate voluntary exit", () => {
       validateGossipVoluntaryExit(chainStub, signedVoluntaryExitInvalidSig),
       VoluntaryExitErrorCode.ALREADY_EXISTS
     );
+  });
+
+  it("should ignore Voluntary Exit from Izar on without regenerating a state", async () => {
+    vi.spyOn(config, "getForkSeq").mockReturnValueOnce(ForkSeq.izar);
+    await expect(validateGossipVoluntaryExit(chainStub, signedVoluntaryExit)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: VoluntaryExitErrorCode.REMOVED_IN_IZAR},
+    });
+    expect(chainStub.getHeadStateAtEpoch).not.toHaveBeenCalled();
   });
 
   it("should return invalid Voluntary Exit - early epoch", async () => {
