@@ -1,7 +1,7 @@
 import {EventEmitter} from "node:events";
 import {StrictEventEmitter} from "strict-event-emitter-types";
 import {BeaconConfig} from "@lodestar/config";
-import {isForkPostGloas} from "@lodestar/params";
+import {GENESIS_SLOT, isForkPostGloas} from "@lodestar/params";
 import {IBeaconStateViewGloas, computeStartSlotAtEpoch, isStatePostGloas} from "@lodestar/state-transition";
 import {Epoch, Status, fulu, ssz} from "@lodestar/types";
 import {Logger, byteArrayEquals, prettyPrintIndices, toHex, toRootHex} from "@lodestar/utils";
@@ -287,6 +287,15 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
 
   private downloadByRange: SyncChainFns["downloadByRange"] = async (peer, batch) => {
     const batchBlocks = batch.getBlocks();
+    // Blocks kept from an earlier response are not verified yet, but this peer is blamed if its data does not match them.
+    // Checking them only after a mismatch is not enough, if the peer knows another block without blobs at that slot it
+    // returns no columns and the batch would never complete
+    const signatureResults = await Promise.all(batchBlocks.map((b) => this.isValidProposerSignature(b)));
+    const invalidBlock = batchBlocks.find((_, i) => signatureResults[i] === false);
+    if (invalidBlock !== undefined) {
+      throw this.evictInvalidBlock(invalidBlock, batchBlocks, invalidBlock.getBlockSource().peerIdStr);
+    }
+
     const requests = batch.getRequestsForPeer(peer);
     const parentPayload = requests.parentPayloadRequest ? batch.getParentPayload() : undefined;
     const {result, warnings} = await downloadByRange({
@@ -316,48 +325,22 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
 
     if (signatureMismatch !== null) {
       const {blockInput, columnSidecar} = signatureMismatch;
-      const block = blockInput.getBlock();
-      let isValidBlockSignature: boolean | null = true;
-      try {
-        await verifyBlockProposerSignature(this.chain, block, blockInput.blockRootHex);
-      } catch (e) {
-        isValidBlockSignature =
-          e instanceof BlockGossipError && e.type.code === BlockErrorCode.PROPOSAL_SIGNATURE_INVALID ? false : null;
-      }
-
+      const isValidBlockSignature = await this.isValidProposerSignature(blockInput);
       if (isValidBlockSignature) {
         throw new DataColumnSidecarValidationError(
           {
             code: DataColumnSidecarErrorCode.INCORRECT_BLOCK,
             slot: blockInput.slot,
             columnIndex: columnSidecar.index,
-            expected: toHex(block.signature),
+            expected: toHex(blockInput.getBlock().signature),
             actual: toHex(columnSidecar.signedBlockHeader.signature),
           },
           "DataColumnSidecar header signature doesn't match block signature"
         );
       }
 
-      // Later downloads reuse a cached block, evict it and the other unverified blocks of a peer
-      // proven to serve invalid signatures
       const blockPeer = isValidBlockSignature === false ? blockInput.getBlockSource().peerIdStr : undefined;
-      const cache = this.chain.seenBlockInputCache;
-      for (const b of blocks) {
-        const isSuspect = b === blockInput || (blockPeer !== undefined && b.getBlockSource().peerIdStr === blockPeer);
-        if (
-          isSuspect &&
-          cache.get(b.blockRootHex) === b &&
-          !cache.isVerifiedProposerSignature(b.slot, b.blockRootHex, b.getBlock().signature)
-        ) {
-          cache.remove(b.blockRootHex);
-        }
-      }
-      throw new DownloadByRangeError({
-        code: DownloadByRangeErrorCode.INVALID_CACHED_BLOCK,
-        slot: blockInput.slot,
-        blockRoot: blockInput.blockRootHex,
-        blockPeer,
-      });
+      throw this.evictInvalidBlock(blockInput, blocks, blockPeer);
     }
 
     const segmentBlocks = blocks.filter((b) => b.hasBlock()).sort((a, b) => a.slot - b.slot);
@@ -404,6 +387,57 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
 
     return {result: {blocks, payloadEnvelopes}, warnings};
   };
+
+  /** Returns null if the signature could not be verified */
+  private async isValidProposerSignature(blockInput: IBlockInput): Promise<boolean | null> {
+    const block = blockInput.getBlock();
+    // The genesis block has no signature. Its root is only known until a later block is finalized
+    if (block.message.slot === GENESIS_SLOT) {
+      const finalizedBlock = this.chain.forkChoice.getFinalizedBlock();
+      return finalizedBlock.slot === GENESIS_SLOT ? finalizedBlock.blockRoot === blockInput.blockRootHex : null;
+    }
+
+    // The signature verifier throws for an unknown validator. Batches are only a few epochs ahead of the last processed
+    // state, less than the activation delay, so an active proposer is always known
+    if (block.message.proposerIndex >= this.chain.pubkeyCache.size) {
+      return false;
+    }
+
+    try {
+      await verifyBlockProposerSignature(this.chain, block, blockInput.blockRootHex, {verifyOnMainThread: false});
+      return true;
+    } catch (e) {
+      return e instanceof BlockGossipError && e.type.code === BlockErrorCode.PROPOSAL_SIGNATURE_INVALID ? false : null;
+    }
+  }
+
+  /**
+   * Later downloads reuse a cached block, evict it and the other unverified blocks of `blockPeer`, which is only set
+   * if the peer is proven to serve invalid signatures
+   */
+  private evictInvalidBlock(
+    blockInput: IBlockInput,
+    blocks: IBlockInput[],
+    blockPeer: PeerIdStr | undefined
+  ): DownloadByRangeError {
+    const cache = this.chain.seenBlockInputCache;
+    for (const b of blocks) {
+      const isSuspect = b === blockInput || (blockPeer !== undefined && b.getBlockSource().peerIdStr === blockPeer);
+      if (
+        isSuspect &&
+        cache.get(b.blockRootHex) === b &&
+        !cache.isVerifiedProposerSignature(b.slot, b.blockRootHex, b.getBlock().signature)
+      ) {
+        cache.remove(b.blockRootHex);
+      }
+    }
+    return new DownloadByRangeError({
+      code: DownloadByRangeErrorCode.INVALID_CACHED_BLOCK,
+      slot: blockInput.slot,
+      blockRoot: blockInput.blockRootHex,
+      blockPeer,
+    });
+  }
 
   private pruneBlockInputs: SyncChainFns["pruneBlockInputs"] = (blocks: IBlockInput[]) => {
     for (const block of blocks) {
