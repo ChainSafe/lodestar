@@ -55,6 +55,9 @@ describe.skip(`getAttestationsForBlock vc=${vc}`, () => {
           parentRoot: toHexString(blockHeader.parentRoot),
           stateRoot: toHexString(blockHeader.stateRoot),
           blockRoot: toHexString(checkpoint.root),
+          targetRoot: toHexString(
+            getBlockRootAtSlot(originalState, computeStartSlotAtEpoch(computeEpochAtSlot(blockHeader.slot)))
+          ),
 
           justifiedEpoch: justifiedCheckpoint.epoch,
           justifiedRoot: toHexString(justifiedCheckpoint.root),

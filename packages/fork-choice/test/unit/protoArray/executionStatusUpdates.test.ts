@@ -70,6 +70,7 @@ function setupForkChoice(): ProtoArray {
       stateRoot: "-",
       parentRoot: "-",
       blockRoot: "0",
+      targetRoot: "0",
 
       justifiedEpoch: 0,
       justifiedRoot: "-",
@@ -82,7 +83,7 @@ function setupForkChoice(): ProtoArray {
 
       parentBlockHash: null,
       payloadStatus: PayloadStatus.FULL,
-    } as Omit<ProtoBlock, "targetRoot">,
+    } as ProtoBlock,
     0
   );
 

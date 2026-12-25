@@ -38,6 +38,7 @@ export function initializeForkChoice(opts: Opts): ForkChoice {
       stateRoot: genesisRoot,
       parentRoot: genesisRoot,
       blockRoot: genesisRoot,
+      targetRoot: genesisRoot,
 
       justifiedEpoch: genesisEpoch,
       justifiedRoot: genesisRoot,
@@ -50,7 +51,7 @@ export function initializeForkChoice(opts: Opts): ForkChoice {
 
       parentBlockHash: null,
       payloadStatus: PayloadStatus.FULL,
-    } as Omit<ProtoBlock, "targetRoot">,
+    } as ProtoBlock,
     genesisSlot
   );
 
