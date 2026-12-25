@@ -59,19 +59,22 @@ export function getBeaconConfig(args: BeaconParamsArgs): ChainForkConfig {
  */
 export function getBeaconParams({network, paramsFile, additionalParamsCli}: BeaconParamsArgs): ChainConfig {
   // A params file without network describes a custom network which must not inherit mainnet params
-  const paramsNetwork = network ?? (!paramsFile && ACTIVE_PRESET === PresetName.mainnet ? defaultNetwork : undefined);
+  const isDefaultNetwork = !network && !paramsFile && ACTIVE_PRESET === PresetName.mainnet;
   // Default network params
-  const networkParams: Partial<ChainConfig> = paramsNetwork ? getNetworkBeaconParams(paramsNetwork) : {};
+  const networkParams: Partial<ChainConfig> = network ? getNetworkBeaconParams(network) : {};
   // Existing user custom params from file
   const fileParams: Partial<ChainConfig> = paramsFile ? parsePartialChainConfigJson(readBeaconParams(paramsFile)) : {};
   // Params from CLI flags
   const cliParams: Partial<ChainConfig> = parsePartialChainConfigJson(additionalParamsCli);
 
-  return createChainConfig({
-    ...networkParams,
-    ...fileParams,
-    ...cliParams,
-  });
+  return createChainConfig(
+    {
+      ...networkParams,
+      ...fileParams,
+      ...cliParams,
+    },
+    isDefaultNetwork ? getNetworkBeaconParams(defaultNetwork) : undefined
+  );
 }
 
 function readBeaconParams(filepath: string): IBeaconParamsUnparsed {

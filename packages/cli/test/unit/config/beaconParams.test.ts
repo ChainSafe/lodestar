@@ -2,7 +2,9 @@ import fs from "node:fs";
 import yaml from "js-yaml";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
+import {ChainConfig} from "@lodestar/config";
 import {getBeaconParams} from "../../../src/config/index.js";
+import {getNetworkBeaconParams, networkNames} from "../../../src/networks/index.js";
 import {getTestdirPath} from "../../utils.js";
 
 describe("config / beaconParams", () => {
@@ -76,4 +78,29 @@ describe("config / beaconParams", () => {
     const params = getBeaconParams({paramsFile: paramsFilepath, additionalParamsCli: {}});
     expect(params.ATTESTER_SLASHINGS_DISABLED_EPOCH).toBe(Infinity);
   });
+
+  it.each([{SECONDS_PER_SLOT: "6"}, {SLOT_DURATION_MS: "6000"}])(
+    "derives the slot duration from %o without network and params file",
+    (additionalParamsCli) => {
+      const params = getBeaconParams({additionalParamsCli});
+      expect(params.SECONDS_PER_SLOT).toBe(6);
+      expect(params.SLOT_DURATION_MS).toBe(6000);
+    }
+  );
+
+  it.each(networkNames.filter((name) => name !== "mainnet"))(
+    "%s does not inherit mainnet activation epochs",
+    (name) => {
+      const mainnetParams = getNetworkBeaconParams("mainnet");
+      const params = getNetworkBeaconParams(name);
+      const activationKeys = (Object.keys(mainnetParams) as (keyof ChainConfig)[]).filter(
+        (key) => key.endsWith("_FORK_EPOCH") || key === "ATTESTER_SLASHINGS_DISABLED_EPOCH"
+      );
+      for (const key of activationKeys) {
+        if (mainnetParams[key] !== Infinity) {
+          expect(params[key], `${name} inherits ${key} from mainnet`).not.toBe(mainnetParams[key]);
+        }
+      }
+    }
+  );
 });
