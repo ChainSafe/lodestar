@@ -1482,7 +1482,8 @@ export class BlockInputSync {
           case BlockErrorCode.BLACKLISTED_BLOCK:
             this.logger.debug("Invalid block from unknown parent sync", errorData, res.err);
             // The root does not commit to the proposer signature, which is not verified yet if range sync cached the block.
-            // Another copy of the block may then be valid.
+            // Another copy of the block may then be valid. Check it for all errors, with `disableBlsBatchVerify` the state
+            // transition reports an invalid signature as PER_BLOCK_PROCESSING_ERROR.
             if (!(await this.isValidProposerSignature(pendingBlock.blockInput.getBlock()))) {
               this.removeAllDescendants(pendingBlock, DroppedItemReason.invalidBlock);
               break;
