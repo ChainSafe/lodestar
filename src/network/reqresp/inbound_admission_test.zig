@@ -478,6 +478,54 @@ test "inbound admission cancellation removes each wait without refunding or spin
     }
 }
 
+test "inbound admission skips expired requests left by the pump budget" {
+    var pair: support.Pair = .{};
+    try pair.init(.{}, .{});
+    defer pair.deinit();
+
+    var router = try Router.init(std.testing.allocator, .{});
+    defer router.deinit();
+
+    var opts = options(3);
+    opts.work_per_pump_max = 1;
+    opts.serving_max = 1;
+    opts.quota_timeout_ms = 10;
+    for ([_]bool{ false, true }) |wait_for_serving| {
+        var owner = try rr.init(std.testing.allocator, opts);
+        defer owner.deinit();
+        defer owner.cancelAll(&pair.server, &router, pair.now);
+
+        var events: [2]rr.Event = undefined;
+        var holder: ?rr.RequestHandle = null;
+        if (wait_for_serving) {
+            const index = readySlot(&owner, 0, .blocks_by_root_v2, 0, .{ .bytes = @splat(1) }, pair.now.millis());
+            owner.settleSlot(.inbound, index);
+            try std.testing.expectEqual(1, owner.pump(&pair.server, &router, pair.now, &events));
+            holder = events[0].request.request;
+        }
+
+        const first = readySlot(&owner, 1, .blocks_by_root_v2, 0, .{ .bytes = @splat(2) }, pair.now.millis());
+        owner.settleSlot(.inbound, first);
+        pair.advance(1);
+        const second = readySlot(&owner, 2, .blocks_by_root_v2, 0, .{ .bytes = @splat(3) }, pair.now.millis());
+        owner.settleSlot(.inbound, second);
+        if (holder) |handle| {
+            try std.testing.expectEqual(0, owner.pump(&pair.server, &router, pair.now, &events));
+            try std.testing.expect(owner.cancel(&pair.server, &router, handle, pair.now));
+            try std.testing.expectEqual(1, owner.pump(&pair.server, &router, pair.now, &events));
+            try std.testing.expectEqual(.serving, owner.inbound[second].admission.wait);
+        }
+
+        pair.advance(opts.quota_timeout_ms);
+        for ([_]u16{ first, second }) |index| {
+            try std.testing.expectEqual(1, owner.pump(&pair.server, &router, pair.now, &events));
+            try std.testing.expectEqual(index, events[0].failed.request.index);
+            try std.testing.expectEqual(rr.Failure.quota_timeout, events[0].failed.reason);
+            if (index == first) try std.testing.expectEqual(!wait_for_serving, owner.admission.due());
+        }
+    }
+}
+
 test "inbound admission fair dispatch advances to the next peer before another request from a busy peer" {
     var opts = options(3);
     opts.work_per_pump_max = 1;
