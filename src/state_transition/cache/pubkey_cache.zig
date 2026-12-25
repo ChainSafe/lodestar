@@ -50,8 +50,23 @@ fn uncompressBatch(
     }
 }
 
-/// XMSS public key to validator index.
-const XmssPubkeyMap = std.HashMapUnmanaged(PqPubkey, u32, PqPubkeyContext, std.hash_map.default_max_load_percentage);
+/// `ordinal` counts the validator indices that a key was seen at
+const XmssIndexKey = struct { pubkey: PqPubkey, ordinal: u32 };
+
+const XmssIndexContext = struct {
+    hash_key: HashKey,
+
+    pub fn hash(self: XmssIndexContext, key: XmssIndexKey) u64 {
+        const pubkey_context: PqPubkeyContext = .{ .hash_key = self.hash_key };
+        return pubkey_context.hash(key.pubkey) +% key.ordinal;
+    }
+
+    pub fn eql(_: XmssIndexContext, a: XmssIndexKey, b: XmssIndexKey) bool {
+        return a.ordinal == b.ordinal and std.mem.eql(u8, &a.pubkey, &b.pubkey);
+    }
+};
+
+const XmssIndexMap = std.HashMapUnmanaged(XmssIndexKey, u32, XmssIndexContext, std.hash_map.default_max_load_percentage);
 
 /// Keyed hashing prevents an untrusted set of compressed pubkeys from forcing
 /// pathological probe chains in the reverse lookup.
@@ -109,16 +124,15 @@ pub const PubkeyCache = struct {
     lock: std.Io.RwLock,
     /// Validators that registered each PQ public key, shared by all states like `entries`
     pq_registrants: PqPubkeyRegistrants,
-    /// Every XMSS public key a validator holds in an Izar state. Upgrades of different branches can give one
-    /// validator different keys, so a result must be confirmed against the record of the state. A key moves to another
-    /// index only by a registration that is finalized in the state, which rules out the branch with the old index, so
-    /// the last insert wins
-    xmss_indices: XmssPubkeyMap,
-    /// The XMSS public key of every validator index. Until the Izar fork epoch is finalized, an upgrade can give a
-    /// validator its registered key on one branch and the key derived from its BLS key on another, where it is exited.
-    /// The derived key never replaces another key, so the entry is the key of every branch where the validator is
-    /// active. Signers that may not be active, such as those of slashings, must take their key from the state
-    xmss_pubkeys: std.ArrayList(PqPubkey),
+    /// Every index at which a validator of an Izar state holds each XMSS public key. Until the Izar fork epoch is
+    /// finalized, branches can disagree on the key of an index and on the index of a key, so each index must be
+    /// confirmed against the record of the state, see `findXmssValidatorIndex`
+    xmss_indices: XmssIndexMap,
+    /// The XMSS public key of each validator index that can sign in Izar, null for the others. The upgrade can give an
+    /// index a key that signs on one branch, and on another a derived key whose validator it exits. Only the former is
+    /// kept, so the entry is the key of every branch where the validator is active. Signers that may not be active,
+    /// such as those of slashings, must take their key from the state
+    xmss_pubkeys: std.ArrayList(?PqPubkey),
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io) PubkeyCache {
         var hash_key: HashKey = undefined;
@@ -207,51 +221,54 @@ pub const PubkeyCache = struct {
     }
 
     /// Add the XMSS public keys of all validators of an Izar state.
-    pub fn addXmssPubkeys(self: *PubkeyCache, io: std.Io, validators: []const *const types.izar.Validator.Type) !void {
+    pub fn addXmssPubkeys(self: *PubkeyCache, io: std.Io, validators: []const *const types.izar.Validator.Type, izar_fork_epoch: u64) !void {
         try validateCapacity(validators.len);
         try self.lock.lock(io);
         defer self.lock.unlock(io);
 
-        const context: PqPubkeyContext = .{ .hash_key = self.hash_key };
-        try self.xmss_indices.ensureTotalCapacityContext(self.allocator, @intCast(validators.len), context);
+        try self.xmss_indices.ensureTotalCapacityContext(self.allocator, @intCast(validators.len), .{ .hash_key = self.hash_key });
         const known = self.xmss_pubkeys.items.len;
-        if (known < validators.len) try self.xmss_pubkeys.resize(self.allocator, validators.len);
+        if (known < validators.len) try self.xmss_pubkeys.appendNTimes(self.allocator, null, validators.len - known);
         for (validators, 0..) |validator, index| {
-            try self.xmss_indices.putContext(self.allocator, validator.pubkey, @intCast(index), context);
-            if (index >= known) {
-                self.xmss_pubkeys.items[index] = validator.pubkey;
-            } else {
-                self.replaceXmssPubkeyUnlocked(index, &validator.pubkey);
-            }
+            try self.addXmssIndexUnlocked(&validator.pubkey, @intCast(index));
+            // The upgrade exits every validator with a derived key, except a slashed one
+            if (validator.exit_epoch <= izar_fork_epoch or self.isDerivedXmssPubkeyUnlocked(index, &validator.pubkey)) continue;
+            self.xmss_pubkeys.items[index] = validator.pubkey;
         }
     }
 
+    /// Add the XMSS public key of a validator created after the upgrade, which can sign.
     pub fn addXmssPubkey(self: *PubkeyCache, io: std.Io, pubkey: PqPubkey, index: u64) !void {
         try self.lock.lock(io);
         defer self.lock.unlock(io);
         if (index > self.xmss_pubkeys.items.len) return error.InvalidIndexToAppend;
-        try self.xmss_indices.putContext(self.allocator, pubkey, @intCast(index), .{ .hash_key = self.hash_key });
+        try self.addXmssIndexUnlocked(&pubkey, @intCast(index));
         if (index == self.xmss_pubkeys.items.len) {
             try self.xmss_pubkeys.append(self.allocator, pubkey);
         } else {
-            self.replaceXmssPubkeyUnlocked(@intCast(index), &pubkey);
+            self.xmss_pubkeys.items[@intCast(index)] = pubkey;
         }
     }
 
-    fn replaceXmssPubkeyUnlocked(self: *PubkeyCache, index: usize, pubkey: *const PqPubkey) void {
-        const entry = &self.xmss_pubkeys.items[index];
-        if (std.mem.eql(u8, entry, pubkey)) return;
-        if (izar.isLegacyDigestShape(pubkey) and index < self.entries.count()) {
-            const legacy = izar.computeLegacyXmssPubkey(&self.entries.keys()[index]);
-            if (std.mem.eql(u8, &legacy, pubkey)) return;
+    fn addXmssIndexUnlocked(self: *PubkeyCache, pubkey: *const PqPubkey, index: u32) !void {
+        var key: XmssIndexKey = .{ .pubkey = pubkey.*, .ordinal = 0 };
+        while (true) : (key.ordinal += 1) {
+            const entry = try self.xmss_indices.getOrPutContext(self.allocator, key, .{ .hash_key = self.hash_key });
+            if (!entry.found_existing) entry.value_ptr.* = index;
+            if (entry.value_ptr.* == index) return;
         }
-        entry.* = pubkey.*;
     }
 
-    pub fn getXmss(self: *const PubkeyCache, io: std.Io, pubkey: PqPubkey) ?u64 {
+    fn isDerivedXmssPubkeyUnlocked(self: *const PubkeyCache, index: usize, pubkey: *const PqPubkey) bool {
+        if (!izar.isLegacyDigestShape(pubkey) or index >= self.entries.count()) return false;
+        return std.mem.eql(u8, &izar.computeLegacyXmssPubkey(&self.entries.keys()[index]), pubkey);
+    }
+
+    /// The `ordinal`-th index that `pubkey` was seen at, null after the last one. It may be the index of another branch.
+    pub fn getXmss(self: *const PubkeyCache, io: std.Io, pubkey: PqPubkey, ordinal: u32) ?u64 {
         self.lockShared(io);
         defer self.unlockShared(io);
-        return self.xmss_indices.getContext(pubkey, .{ .hash_key = self.hash_key }) orelse return null;
+        return self.xmss_indices.getContext(.{ .pubkey = pubkey, .ordinal = ordinal }, .{ .hash_key = self.hash_key }) orelse return null;
     }
 
     pub fn getXmssPubkey(self: *const PubkeyCache, io: std.Io, index: u64) ?PqPubkey {

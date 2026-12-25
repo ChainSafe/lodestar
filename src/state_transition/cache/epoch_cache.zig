@@ -272,7 +272,7 @@ pub const EpochCache = struct {
         // needs a fully populated pubkey cache.
         const skip_sync_pubkeys = if (option) |opt| opt.skip_sync_pubkeys else false;
         if (!skip_sync_pubkeys) {
-            if (is_izar) try pubkey_cache.addXmssPubkeys(io, validators) else try pubkey_cache.syncPubkeys(allocator, io, validators);
+            if (is_izar) try pubkey_cache.addXmssPubkeys(io, validators, config.chain.IZAR_FORK_EPOCH) else try pubkey_cache.syncPubkeys(allocator, io, validators);
         }
         var total_active_stake_increments: u64 = 0;
 

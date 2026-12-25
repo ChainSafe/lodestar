@@ -299,23 +299,41 @@ test "a derived XMSS key does not replace the registered key of another branch" 
         registered_ptrs[i] = &registered_branch[i];
         derived_ptrs[i] = &derived_branch[i];
     }
+    // Index 3 is only on the derived branch, a leftover deposit. On the other branch a late registration comes later
+    const fork_epoch = 5;
+    const returned: [40]u8 = @splat(0x22);
+    for (&registered_branch, &derived_branch) |*a, *b| {
+        a.exit_epoch = fork_epoch;
+        b.exit_epoch = fork_epoch;
+    }
     registered_branch[1].pubkey = registered;
+    registered_branch[1].exit_epoch = std.math.maxInt(u64);
+    // A slashed validator keeps an exit epoch after the fork
+    derived_branch[1].slashed = true;
+    derived_branch[1].exit_epoch = fork_epoch + 1;
     try testing.expectEqual(derived, derived_branch[1].pubkey);
 
-    try cache.addXmssPubkeys(testing.io, &registered_ptrs);
-    try cache.addXmssPubkeys(testing.io, &derived_ptrs);
-    try testing.expectEqual(registered, cache.getXmssPubkey(testing.io, 1).?);
-    try cache.addXmssPubkey(testing.io, derived, 1);
-    try testing.expectEqual(registered, cache.getXmssPubkey(testing.io, 1).?);
+    for ([_]bool{ false, true }) |derived_last| {
+        try cache.clear(testing.io);
+        try cache.syncPubkeys(testing.allocator, testing.io, &validator_ptrs);
+        if (!derived_last) try cache.addXmssPubkeys(testing.io, &derived_ptrs, fork_epoch);
+        try testing.expectEqual(null, cache.getXmssPubkey(testing.io, 1));
+        try cache.addXmssPubkeys(testing.io, registered_ptrs[0 .. count - 1], fork_epoch);
+        try cache.addXmssPubkey(testing.io, returned, count - 1);
+        if (derived_last) try cache.addXmssPubkeys(testing.io, &derived_ptrs, fork_epoch);
+        try testing.expectEqual(registered, cache.getXmssPubkey(testing.io, 1));
+        try testing.expectEqual(returned, cache.getXmssPubkey(testing.io, count - 1));
+        try testing.expectEqual(null, cache.getXmssPubkey(testing.io, 0));
+        for ([_][40]u8{ registered, derived }) |key| {
+            try testing.expectEqual(@as(?u64, 1), cache.getXmss(testing.io, key, 0));
+            try testing.expectEqual(null, cache.getXmss(testing.io, key, 1));
+        }
+    }
 
-    try cache.clear(testing.io);
-    try cache.syncPubkeys(testing.allocator, testing.io, &validator_ptrs);
-    try cache.addXmssPubkeys(testing.io, &derived_ptrs);
-    try testing.expectEqual(derived, cache.getXmssPubkey(testing.io, 1).?);
-    try cache.addXmssPubkeys(testing.io, &registered_ptrs);
-    try testing.expectEqual(registered, cache.getXmssPubkey(testing.io, 1).?);
-
-    // Both lookups by key still find the validator, which callers confirm against the state
-    try testing.expectEqual(@as(?u64, 1), cache.getXmss(testing.io, registered));
-    try testing.expectEqual(@as(?u64, 1), cache.getXmss(testing.io, derived));
+    // A key that another branch has at another index keeps both, and adding a state again adds none
+    try cache.addXmssPubkey(testing.io, registered, count);
+    try cache.addXmssPubkeys(testing.io, &registered_ptrs, fork_epoch);
+    try testing.expectEqual(@as(?u64, 1), cache.getXmss(testing.io, registered, 0));
+    try testing.expectEqual(@as(?u64, count), cache.getXmss(testing.io, registered, 1));
+    try testing.expectEqual(null, cache.getXmss(testing.io, registered, 2));
 }
