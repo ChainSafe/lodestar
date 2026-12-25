@@ -264,7 +264,7 @@ fn checkNewValidatorSignatures(
 
     var to_check: BoundedArray(usize, preset.MAX_PENDING_DEPOSITS_PER_EPOCH) = .{};
     for (deposits, 0..) |deposit, index| {
-        const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
+        const validator_index = try epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
         if (try isValidatorKnown(fork, state, validator_index)) continue;
         to_check.appendAssumeCapacity(index);
     }

@@ -231,7 +231,11 @@ export function getStateValidatorIndex(
   if (pubkey.length !== XMSS_DEPOSIT_PREFIX_LENGTH + XMSS_PUBKEY_SIZE) {
     return {valid: false, code: 400, reason: `Invalid pubkey length ${id.length}`};
   }
-  const validatorIndex = pubkeyCache.getIndex(pubkey);
+  let validatorIndex = pubkeyCache.getIndex(pubkey);
+  // The cache does not have the last validators of the state if they are not activated
+  for (let i = pubkeyCache.size; validatorIndex === null && i < state.validatorCount; i++) {
+    if (byteArrayEquals(state.getValidator(i).pubkey, pubkey)) validatorIndex = i;
+  }
   if (validatorIndex === null) {
     return {valid: false, code: 404, reason: "Validator pubkey not found in state"};
   }

@@ -124,7 +124,9 @@ export class OpPool {
         const verifiedDomains = getAttesterSlashingSignatureDomains(this.config, currentSlot, attesterSlashing);
         const isValid = isIzarAttesterSlashing(value)
           ? await verifyIzarAttesterSlashingSignatures(pubkeyCache, state, value, verifiedDomains)
-          : await bls.verifySignatureSets(getAttesterSlashingSignatureSets(this.config, currentSlot, attesterSlashing));
+          : await bls.verifySignatureSets(
+              getAttesterSlashingSignatureSets(this.config, currentSlot, attesterSlashing, state)
+            );
         if (isValid) {
           this.insertAttesterSlashing(ForkName.electra, attesterSlashing, verifiedDomains, key);
         }

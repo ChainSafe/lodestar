@@ -68,10 +68,7 @@ pub fn findValidatorIndex(
     state: *BeaconState(fork),
     pubkey: *const BLSPubkey,
 ) !?ValidatorIndex {
-    if (comptime fork.lt(.izar)) {
-        const index = epoch_cache.pubkey_cache.get(io, pubkey.*) orelse return null;
-        return if (index < try state.validatorsCount()) index else null;
-    }
+    if (comptime fork.lt(.izar)) return epoch_cache.getValidatorIndex(io, state, pubkey);
     if (isLegacyPubkey(pubkey)) return null;
     return findXmssValidatorIndex(io, epoch_cache, state, pubkey[8..48]);
 }

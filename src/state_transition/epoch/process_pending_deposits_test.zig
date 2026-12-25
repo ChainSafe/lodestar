@@ -5,7 +5,9 @@ const types = @import("consensus_types");
 const Node = @import("persistent_merkle_tree").Node;
 const TestCachedBeaconState = @import("../test_utils/root.zig").TestCachedBeaconState;
 const interop = @import("../test_utils/interop_pubkeys.zig");
+const CachedBeaconState = @import("../cache/state_cache.zig").CachedBeaconState;
 const processPendingDeposits = @import("process_pending_deposits.zig").processPendingDeposits;
+const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").EpochTransitionCache;
 
 const BLSPubkey = types.primitive.BLSPubkey.Type;
 
@@ -156,4 +158,63 @@ test "a pubkey cached beyond the state's validators is added as a new validator"
     try std.testing.expectEqual(validator_count + 1, try state.validatorsCount());
     var balances = try state.balances();
     try std.testing.expectEqual(amount, try balances.get(new_validator));
+}
+
+test "branches can add different validators at the same index until one is activated" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 400_000 });
+    defer pool.deinit();
+
+    const validator_count = 256;
+    var test_state = try TestCachedBeaconState.init(allocator, &pool, validator_count);
+    defer test_state.deinit();
+    const orphaned = test_state.cached_state;
+    const canonical = try orphaned.clone(allocator, .{});
+    defer {
+        canonical.deinit();
+        allocator.destroy(canonical);
+    }
+
+    var pubkeys: [validator_count + 2]BLSPubkey = undefined;
+    try interop.interopPubkeysCached(pubkeys.len, &pubkeys);
+    const pubkey_cache = canonical.epoch_cache.pubkey_cache;
+    const new_index = validator_count;
+
+    for ([_]*CachedBeaconState{ orphaned, canonical }, validator_count..) |cached_state, key| {
+        const state = cached_state.state.castToFork(.electra);
+        const deposit = try interop.interopPendingDeposit(
+            cached_state.config.chain.GENESIS_FORK_VERSION,
+            &pubkeys[key],
+            2_000_000_000,
+            key,
+        );
+        var pending_deposits = try state.pendingDeposits();
+        try pending_deposits.pushValue(&deposit);
+        try cached_state.state.commit();
+        var transition_cache = try EpochTransitionCache.init(allocator, io, cached_state.config, cached_state.epoch_cache, cached_state.state);
+        defer transition_cache.deinit();
+        try processPendingDeposits(
+            .electra,
+            allocator,
+            io,
+            cached_state.config,
+            cached_state.epoch_cache,
+            state,
+            &transition_cache,
+            null,
+        );
+        try cached_state.epoch_cache.addActivatedPubkeys(io, cached_state.state, null);
+        try std.testing.expectEqual(new_index, try cached_state.epoch_cache.getValidatorIndex(io, state, &pubkeys[key]));
+    }
+    try std.testing.expectEqual(validator_count, pubkey_cache.count(io));
+    try std.testing.expectEqual(null, try canonical.epoch_cache.getValidatorIndex(io, canonical.state, &pubkeys[validator_count]));
+
+    var validators = try canonical.state.validators();
+    var validator = try validators.get(new_index);
+    try validator.set("activation_epoch", canonical.epoch_cache.epoch + 5);
+    try canonical.epoch_cache.addActivatedPubkeys(io, canonical.state, null);
+    try std.testing.expectEqual(new_index, pubkey_cache.get(io, pubkeys[validator_count + 1]));
+    // The orphaned branch conflicts with finality now
+    try std.testing.expectError(error.ConflictingPubkey, orphaned.epoch_cache.addActivatedPubkeys(io, orphaned.state, null));
 }

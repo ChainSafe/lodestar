@@ -472,7 +472,7 @@ fn upgradePendingDeposits(
     defer deposits.deinit(allocator);
     for (pre_deposits) |pre| {
         var deposit = pre;
-        const validator_index = epoch_cache.pubkey_cache.get(io, pre.pubkey);
+        const validator_index = try epoch_cache.getValidatorIndex(io, heze_state, &pre.pubkey);
         if (validator_index != null and validator_index.? < validators.len) {
             deposit.pubkey = izar.padXmssPubkey(&validators[@intCast(validator_index.?)].pubkey);
         } else if (!izar.isLegacyPubkey(&pre.pubkey)) {
