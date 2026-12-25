@@ -77,8 +77,7 @@ const skippedGossipTests: RegExp[] = [
   /gossip_execution_payload_envelope__ignore_pre_finalized$/,
   // The finalized checkpoint is made up, or the setup already imports the payload that is also sent as a message, most
   // vectors do both, see https://github.com/ethereum/consensus-specs/pull/6098 and
-  // https://github.com/ethereum/consensus-specs/pull/6099. Once this is fixed, `valid_slot_at_upper_disparity` fails
-  // because of a Lodestar bug, see https://github.com/ChainSafe/lodestar/pull/11459
+  // https://github.com/ethereum/consensus-specs/pull/6099
   /gossip_execution_payload_bid__/,
   // The state and the blocks are from Gloas but at slots before the fork, see
   // https://github.com/ethereum/consensus-specs/pull/5932
@@ -97,6 +96,9 @@ const skippedGossipTests: RegExp[] = [
 
   // Deliberate deviations
 
+  // The bid arrives when its slot is already over and nobody can use it anymore. Lodestar ignores it, the proposer
+  // preferences of a slot are dropped once the slot is over.
+  /gossip_execution_payload_bid__valid_slot_at_upper_disparity$/,
   // The block reuses the slot and proposer of its parent. Lodestar marks the proposer of every imported block as seen,
   // so the block is ignored as a repeat proposal before the parent slot check rejects it. Before Deneb, the vector also
   // hits a Lodestar bug: `handleValidBeaconBlock` throws a TypeError, so blocks from gossip are never imported.
