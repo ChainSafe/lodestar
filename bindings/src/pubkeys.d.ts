@@ -62,7 +62,7 @@ export interface PubkeyCache {
 export declare const pubkeyCache: PubkeyCache;
 
 /**
- * Shared, append-only XMSS registry for a single chain. Use trusted 40-byte
+ * Shared XMSS registry for a single chain. Use trusted 40-byte
  * keys (parameter followed by root) without the deposit prefix. Callers
  * establish eligibility and check the queried state's registry when needed.
  */
@@ -71,11 +71,11 @@ export interface XmssPubkeyCache {
   readonly capacity: number;
   /** Reserve up to 2^22 entries beyond the current size. Never shrinks. */
   ensureCapacity(capacity: number): void;
-  /** Return an independent copy of the key, or undefined for an unknown index. */
+  /** Return a copy of the preferred duty key, or undefined for an unknown index. */
   get(index: number): Uint8Array | undefined;
   /** Like get(), but throws PubkeyIndexNotFound for an unknown index. */
   getOrThrow(index: number): Uint8Array;
-  /** A candidate index may be ahead of the queried state. */
+  /** Check both the candidate index and the exact key against the queried state. */
   getIndex(pubkey: Uint8Array): number | null;
   /** Append at the next index. Exact replays succeed. Gaps, conflicts and duplicates throw. */
   append(index: number, pubkey: Uint8Array): void;

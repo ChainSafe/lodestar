@@ -41,9 +41,12 @@ Check typed array lengths, ownership and lifetime at the NAPI boundary.
 
 Indexed verification uses the process-wide XMSS validator registry in
 [`@lodestar/native/pubkeys`](../bindings/src/pubkeys.d.ts). Only trusted callers
-may populate it. Bulk sync assumes an identical prefix across states. A cache
-hit cannot prove that a validator exists or has that key in the verifying state.
-Use the state's explicit key when branches can disagree.
+may populate it. Ordinary bulk sync trusts the cached prefix. Only the Zig
+`syncIzarUpgrade` path can reconcile different keys at an existing index. It
+requires matched pre- and post-upgrade records with a common BLS history.
+When one key matches the legacy derivation, duty lookups prefer the other
+key and both keys resolve to the same candidate index. Check the exact key
+and index against the queried state. For slashings, pass the state's explicit key.
 
 The persistent signer must durably reserve a leaf before signing with it.
 A crash can waste leaves. It must never make them available again. The

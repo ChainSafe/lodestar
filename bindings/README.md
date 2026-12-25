@@ -75,8 +75,10 @@ const results = xmssVerifyMany([
 ```
 
 Bulk sync trusts all previously cached indices and reads only the missing suffix. An unknown index
-throws `PubkeyIndexNotFound`. Check the index against the verifying state before using a cached key.
-If branches can disagree about the key at that index, pass the state's explicit key instead.
+in a verification batch throws `PubkeyIndexNotFound`. Only Zig's `syncIzarUpgrade` can reconcile a
+legacy key and a registered key at the same index. Indexed reads then prefer the registered key.
+Both keys can return that index from `getIndex`, so check the index and exact key against the
+queried state. For slashings and other state-specific checks, pass the state's explicit key.
 
 ## Development
 

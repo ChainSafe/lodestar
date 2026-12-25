@@ -12,7 +12,7 @@ export type XmssSignatureSet = {
   signature: Uint8Array;
 };
 
-/** Use only when the signing key in xmssPubkeyCache agrees with the verifying state. */
+/** Uses the preferred duty key. For slashings, pass the verifying state's explicit key. */
 export type XmssIndexedSignatureSet = {
   index: number;
   publicKey?: never;
