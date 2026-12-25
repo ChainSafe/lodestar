@@ -52,7 +52,7 @@ export function processWithdrawalRequest(
   if (isFullExitRequest) {
     // only exit validator if it has no pending withdrawals in the queue
     if (pendingBalanceToWithdraw === 0) {
-      initiateValidatorExit(fork, state, validator, validatorIndex);
+      initiateValidatorExit(fork, state, validator);
     }
     return;
   }

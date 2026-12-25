@@ -8,7 +8,7 @@ import {
   isRequestWithoutBody,
 } from "../types.js";
 import {WireFormat} from "../wireFormat.js";
-import {stringifyQuery, urlJoin} from "./format.js";
+import {joinBaseUrl, stringifyQuery} from "./format.js";
 
 export type ExtraRequestInit = {
   /** Wire format to use in HTTP requests to server */
@@ -75,9 +75,7 @@ export function createApiRequest<E extends Endpoint>(
     }
   }
   const queryString = req.query ? stringifyQuery(req.query) : "";
-  const url = new URL(
-    urlJoin(init.baseUrl, definition.urlFormatter(req.params ?? {})) + (queryString ? `?${queryString}` : "")
-  );
+  const url = joinBaseUrl(init.baseUrl, definition.urlFormatter(req.params ?? {}), queryString);
   setAuthorizationHeader(url, headers, init);
 
   if (definition.resp.isEmpty) {

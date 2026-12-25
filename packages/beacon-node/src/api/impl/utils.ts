@@ -1,4 +1,4 @@
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import type {IBeaconChain} from "../../chain/index.js";
 import {SyncState} from "../../sync/index.js";
 import {ApiError, NodeIsSyncing} from "./errors.js";
@@ -45,7 +45,18 @@ export function notWhileSyncing(chain: IBeaconChain, syncState: SyncState): void
     case SyncState.Synced:
       return;
 
-    case SyncState.Stalled:
+    case SyncState.Stalled: {
+      const currentSlot = chain.clock.currentSlot;
+      const headSlot = chain.forkChoice.getHead().slot;
+      // Caps how many empty epoch transitions a duty request may run on the main thread to dial the head state forward
+      if (currentSlot - headSlot >= SLOTS_PER_HISTORICAL_ROOT - SLOTS_PER_EPOCH) {
+        throw new NodeIsSyncing(`headSlot ${headSlot} currentSlot ${currentSlot}`);
+      }
+
+      return;
+    }
+
+    case SyncState.WaitingForPeers:
       throw new NodeIsSyncing("waiting for peers");
   }
 }
