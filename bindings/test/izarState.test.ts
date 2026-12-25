@@ -146,7 +146,8 @@ describe("Izar native state view", () => {
 
       const xmssPubkey = value.validators[1].pubkey;
       expect(pubkeyCache.getXmssPubkey(1)).toEqual(xmssPubkey);
-      expect(pubkeyCache.getIndex(new Uint8Array([...new Uint8Array(8), ...xmssPubkey]))).toBe(1);
+      expect(state.getValidatorIndex(new Uint8Array([...new Uint8Array(8), ...xmssPubkey]))).toBe(1);
+      expect(state.getValidatorIndex(new Uint8Array(48).fill(0xaa))).toBeUndefined();
     } finally {
       state.release();
     }

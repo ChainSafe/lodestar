@@ -392,6 +392,7 @@ export declare class BeaconStateView {
   getBuildersLength(): number;
   getAllBalances(): number[];
   getValidatorsByStatus(statuses: Set<string>, currentEpoch: number): (Validator | IzarValidator)[];
+  getValidatorIndex(pubkey: Uint8Array): number | undefined;
   // TODO wrong function
   getValidatorStatus(index: number): ValidatorStatus;
   validatorCount: number;

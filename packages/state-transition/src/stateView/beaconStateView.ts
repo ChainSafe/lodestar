@@ -3,6 +3,7 @@ import {BitArray, ByteViews} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {ForkName, ForkPostGloas, ForkSeq, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
+  BLSPubkey,
   BeaconBlock,
   BeaconState,
   BlindedBeaconBlock,
@@ -682,6 +683,11 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
       }
     }
     return validators;
+  }
+
+  getValidatorIndex(pubkey: BLSPubkey): ValidatorIndex | null {
+    const index = this.cachedState.epochCtx.getValidatorIndex(pubkey);
+    return index !== null && index < this.validatorCount ? index : null;
   }
 
   get validatorCount(): number {
