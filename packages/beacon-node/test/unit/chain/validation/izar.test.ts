@@ -38,6 +38,7 @@ import {IBlsVerifier} from "../../../../src/chain/bls/index.js";
 import {BeaconChain} from "../../../../src/chain/chain.js";
 import {AttestationErrorCode} from "../../../../src/chain/errors/attestationError.js";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
+import {GossipAction} from "../../../../src/chain/errors/gossipValidation.js";
 import {PayloadAttestationErrorCode} from "../../../../src/chain/errors/payloadAttestation.js";
 import {ProposerSlashingErrorCode} from "../../../../src/chain/errors/proposerSlashingError.js";
 import {IBeaconChain} from "../../../../src/chain/index.js";
@@ -475,6 +476,14 @@ describe("izar gossip validation", () => {
       ).resolves.toHaveLength(2);
     });
 
+    it("ignores a slashing while the head state is from before the upgrade", async () => {
+      const chain = {...getChain(), getHeadState: () => ({forkName: ForkName.heze})} as IBeaconChain;
+      await expect(validateGossipAttesterSlashing(chain, await getSlashing())).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: AttesterSlashingErrorCode.HEAD_STATE_PRE_IZAR},
+      });
+    });
+
     it("rejects a slashing with more signatures than a block can include", async () => {
       const slashing = ssz.izar.AttesterSlashing.defaultValue();
       slashing.attestation1.attestingIndices = Array.from(
@@ -548,6 +557,14 @@ describe("izar gossip validation", () => {
       await expect(
         validateGossipProposerSlashing(getChain(swappedPubkeyCache), await getSlashing())
       ).resolves.toBeDefined();
+    });
+
+    it("ignores a slashing while the head state is from before the upgrade", async () => {
+      const chain = {...getChain(), getHeadState: () => ({forkName: ForkName.heze})} as IBeaconChain;
+      await expect(validateGossipProposerSlashing(chain, await getSlashing())).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: ProposerSlashingErrorCode.HEAD_STATE_PRE_IZAR},
+      });
     });
 
     it("rejects a header signed by another key", async () => {

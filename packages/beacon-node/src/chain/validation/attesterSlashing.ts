@@ -1,5 +1,11 @@
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkAll, ForkPostIzar, ForkSeq, MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK} from "@lodestar/params";
+import {
+  ForkAll,
+  ForkPostIzar,
+  ForkSeq,
+  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {
   IBeaconStateView,
   assertValidAttesterSlashing,
@@ -138,6 +144,11 @@ async function validateIzarAttesterSlashing(
   }
 
   const state = chain.getHeadState();
+
+  // [IGNORE] The leanXMSS signatures can not be checked yet, do not regenerate the state for a gossip message
+  if (!isForkPostIzar(state.forkName)) {
+    throw new AttesterSlashingError(GossipAction.IGNORE, {code: AttesterSlashingErrorCode.HEAD_STATE_PRE_IZAR});
+  }
 
   // [REJECT] The indices of each indexed attestation are valid, sorted and unique, with one signature for each
   for (const [i, attestation] of [attestation1, attestation2].entries()) {
