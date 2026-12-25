@@ -195,9 +195,6 @@ describe("SyncCommitteeDutiesService", () => {
     } as typeof dutiesByIndexByPeriodObj);
   });
 
-  /**
-   * Reproduce https://github.com/ChainSafe/lodestar/issues/10210
-   */
   it("Should keep duties of known validators when polling a newly discovered validator", async () => {
     const [knownIndex, newIndex] = indices;
     // New validator is not part of the sync committee
