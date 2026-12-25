@@ -2478,9 +2478,6 @@ export class BeaconChain implements IBeaconChain {
     block: BeaconBlock<ForkAll> | BlindedBeaconBlock,
     validatorIds?: (ValidatorIndex | string)[]
   ): Promise<rewards.SyncCommitteeRewards> {
-    if (isForkPostIzar(this.config.getForkName(block.slot))) {
-      throw Error("Izar has no sync committee");
-    }
     let preState = this.regen.getPreStateSync(block);
 
     if (preState === null) {
