@@ -5,6 +5,7 @@ import {GossipAction, ProposerSlashingError, ProposerSlashingErrorCode} from "..
 import {IBeaconChain} from "../index.js";
 import {getProposerSlashingSignatureDomain} from "../opPools/utils.js";
 import {toStateXmssSignatureSet, verifyXmssSignatureSet} from "../xmss.js";
+import {getSlashingHeadState} from "./attesterSlashing.js";
 
 export async function validateApiProposerSlashing(
   chain: IBeaconChain,
@@ -43,7 +44,7 @@ async function validateProposerSlashing(
     });
   }
 
-  const state = chain.getHeadState();
+  const state = await getSlashingHeadState(chain);
 
   // [REJECT] All of the conditions within process_proposer_slashing pass validation.
   try {

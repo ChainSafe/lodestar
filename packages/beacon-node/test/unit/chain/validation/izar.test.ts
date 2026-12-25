@@ -24,6 +24,7 @@ import {
   IBeaconStateView,
   IBeaconStateViewGloas,
   SignatureSetType,
+  computeEpochAtSlot,
   computeSigningRoot,
   computeStartSlotAtEpoch,
   createIndexedSignatureSetFromComponents,
@@ -120,6 +121,47 @@ function slashableValidator(index: ValidatorIndex): phase0.Validator {
     exitEpoch: FAR_FUTURE_EPOCH,
     withdrawableEpoch: FAR_FUTURE_EPOCH,
   };
+}
+
+/**
+ * A chain in the first Izar slot `slot` with a head block from before the upgrade. It has not run the upgrade yet, which
+ * loads the leanXMSS keys into the cache
+ */
+function getChainBeforeUpgrade(slot: Slot): {chain: IBeaconChain; getBlockSlotState: Mock} {
+  const head = generateProtoBlock({slot: slot - 1});
+  const headState = {
+    forkName: ForkName.heze,
+    slot: head.slot,
+    epoch: computeEpochAtSlot(head.slot),
+    validatorCount: 64,
+    getValidator: (index: ValidatorIndex) => ({...slashableValidator(index), pubkey: new Uint8Array(48).fill(index)}),
+  } as Partial<IBeaconStateView> as IBeaconStateView;
+  const upgradedState = {
+    ...headState,
+    forkName: ForkName.izar,
+    slot,
+    epoch: computeEpochAtSlot(slot),
+    getValidator: slashableValidator,
+  } as Partial<IBeaconStateView> as IBeaconStateView;
+  const getBlockSlotState = vi.fn(async () => upgradedState);
+  const chain: IBeaconChain = {
+    config: getIzarConfig(computeEpochAtSlot(slot)),
+    opts: defaultChainOptions,
+    clock: new ClockStatic(slot),
+    pubkeyCache: {getXmssPubkey: () => undefined} as Partial<PubkeyCache> as PubkeyCache,
+    opPool: {
+      hasSeenAttesterSlashing: () => false,
+      hasSeenProposerSlashing: () => false,
+    } as Partial<OpPool> as OpPool,
+    forkChoice: {getHead: () => head} as Partial<IForkChoice> as IForkChoice,
+    regen: {
+      getClosestHeadState: () => headState,
+      getBlockSlotState,
+    } as Partial<IStateRegenerator> as IStateRegenerator,
+    getHeadState: () => BeaconChain.prototype.getHeadState.call(chain),
+    getHeadStateAtEpoch: (...args) => BeaconChain.prototype.getHeadStateAtEpoch.apply(chain as BeaconChain, args),
+  } as Partial<IBeaconChain> as IBeaconChain;
+  return {chain, getBlockSlotState};
 }
 
 describe("izar gossip validation", () => {
@@ -442,7 +484,7 @@ describe("izar gossip validation", () => {
         clock: new ClockStatic(slot),
         pubkeyCache: cache,
         opPool: {hasSeenAttesterSlashing: () => false} as Partial<OpPool> as OpPool,
-        getHeadState: () =>
+        getHeadStateAtEpoch: async () =>
           ({
             forkName: ForkName.izar,
             slot,
@@ -458,7 +500,8 @@ describe("izar gossip validation", () => {
       slashing.attestation2.data.beaconBlockRoot = Buffer.alloc(32, 1);
       for (const [leaf, attestation] of [slashing.attestation1, slashing.attestation2].entries()) {
         attestation.attestingIndices = validatorIndices;
-        const domain = config.getDomain(slot, DOMAIN_BEACON_ATTESTER, 0);
+        attestation.data.target.epoch = BigInt(computeEpochAtSlot(slot));
+        const domain = config.getDomain(slot, DOMAIN_BEACON_ATTESTER, slot);
         const signingRoot = computeSigningRoot(ssz.phase0.AttestationDataBigint, attestation.data, domain);
         attestation.signature = await Promise.all(validatorIndices.map((index) => sign(index, signingRoot, leaf)));
       }
@@ -473,6 +516,13 @@ describe("izar gossip validation", () => {
       await expect(
         validateGossipAttesterSlashing(getChain(swappedPubkeyCache), await getSlashing())
       ).resolves.toHaveLength(2);
+    });
+
+    it("verifies a slashing against the upgraded head state while the head block is from before the upgrade", async () => {
+      const {chain, getBlockSlotState} = getChainBeforeUpgrade(slot);
+      await expect(validateGossipAttesterSlashing(chain, await getSlashing())).resolves.toHaveLength(2);
+      expect(getBlockSlotState).toHaveBeenCalledOnce();
+      expect(getBlockSlotState.mock.calls[0].slice(0, 2)).toEqual([chain.forkChoice.getHead(), slot]);
     });
 
     it("rejects a slashing with more signatures than a block can include", async () => {
@@ -517,7 +567,7 @@ describe("izar gossip validation", () => {
         clock: new ClockStatic(slot),
         pubkeyCache: cache,
         opPool: {hasSeenProposerSlashing: () => false} as Partial<OpPool> as OpPool,
-        getHeadState: () =>
+        getHeadStateAtEpoch: async () =>
           ({
             forkName: ForkName.izar,
             slot,
@@ -548,6 +598,13 @@ describe("izar gossip validation", () => {
       await expect(
         validateGossipProposerSlashing(getChain(swappedPubkeyCache), await getSlashing())
       ).resolves.toBeDefined();
+    });
+
+    it("verifies the headers against the upgraded head state while the head block is from before the upgrade", async () => {
+      const {chain, getBlockSlotState} = getChainBeforeUpgrade(slot);
+      await expect(validateGossipProposerSlashing(chain, await getSlashing())).resolves.toBeDefined();
+      expect(getBlockSlotState).toHaveBeenCalledOnce();
+      expect(getBlockSlotState.mock.calls[0].slice(0, 2)).toEqual([chain.forkChoice.getHead(), slot]);
     });
 
     it("rejects a header signed by another key", async () => {

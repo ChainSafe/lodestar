@@ -265,7 +265,7 @@ describe("Izar block with pooled slashings", () => {
       opPool,
       izarAttestationPool,
       metrics: null,
-      getHeadState: () => state,
+      getHeadStateAtEpoch: async () => state,
     } as Partial<IBeaconChain> as BeaconChain;
 
     async function addAttestations(slot: Slot): Promise<void> {
