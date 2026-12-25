@@ -137,12 +137,13 @@ export class DoppelgangerService {
       }
     }
 
-    // Attempt to collect missing indexes
-    const newIndices = await this.indicesService.pollValidatorIndices(pubkeysToCheckWithoutIndex);
-    for (const index of newIndices) {
-      const pubkey = this.indicesService.index2pubkey.get(index);
-      if (pubkey) {
-        indicesToCheckMap.set(index, pubkey);
+    // Attempt to collect missing indexes. If another service is already polling, this returns the indices it
+    // discovers, including those of safe validators whose own duties must not be detected as doppelganger
+    await this.indicesService.pollValidatorIndices(pubkeysToCheckWithoutIndex);
+    for (const pubkeyHex of pubkeysToCheckWithoutIndex) {
+      const index = this.indicesService.pubkey2index.get(pubkeyHex);
+      if (index !== undefined) {
+        indicesToCheckMap.set(index, pubkeyHex);
       }
     }
 

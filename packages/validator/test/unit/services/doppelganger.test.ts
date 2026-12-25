@@ -1,8 +1,8 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {ApiClient} from "@lodestar/api";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {Epoch, Slot, ValidatorIndex} from "@lodestar/types";
-import {sleep} from "@lodestar/utils";
+import {Epoch, Slot, ValidatorIndex, ssz} from "@lodestar/types";
+import {fromHex, sleep, toPubkeyHex} from "@lodestar/utils";
 import {DoppelgangerService, DoppelgangerStatus} from "../../../src/services/doppelgangerService.js";
 import {IndicesService} from "../../../src/services/indices.js";
 import {mockApiErrorResponse, mockApiResponse} from "../../utils/apiStub.js";
@@ -192,6 +192,67 @@ describe("doppelganger service", () => {
     // Assert doppelganger status right away
     const status = doppelganger.getStatus(pubkeyHex);
     expect(status).toBe(DoppelgangerStatus.VerifiedSafe);
+  });
+
+  it("does not check safe validators discovered by another service", async () => {
+    const [safeIndex, unverifiedIndex] = [0, 1];
+    const [safePubkeyHex, unverifiedPubkeyHex] = ["0x" + "aa".repeat(48), "0x" + "bb".repeat(48)];
+    const initialEpoch = 10;
+    const epoch = initialEpoch + 1;
+
+    // Safe validator is live because it proposed a block, this is possible before its index is known
+    const liveness = new Map([
+      [safeIndex, true],
+      [unverifiedIndex, false],
+    ]);
+    const beaconApi = getMockBeaconApi(
+      new Map([
+        [initialEpoch, liveness],
+        [epoch, liveness],
+      ])
+    );
+    const getLiveness = vi.spyOn(beaconApi.validator, "getLiveness");
+    const postStateValidators = async (): ReturnType<ApiClient["beacon"]["postStateValidators"]> => {
+      // Respond after the doppelganger service requested indices as well
+      await sleep(50);
+      return mockApiResponse({
+        data: [safePubkeyHex, unverifiedPubkeyHex].map((pubkeyHex, index) => ({
+          index,
+          balance: 32e9,
+          status: "active_ongoing" as const,
+          validator: {...ssz.phase0.Validator.defaultValue(), pubkey: fromHex(pubkeyHex)},
+        })),
+        meta: {executionOptimistic: false, finalized: false},
+      });
+    };
+    beaconApi.beacon = {postStateValidators} as Partial<ApiClient["beacon"]> as ApiClient["beacon"];
+
+    const logger = testLogger();
+    const indicesService = new IndicesService(logger, beaconApi, null);
+    const clock = new ClockMockMsToSlot(initialEpoch);
+    const slashingProtection = new SlashingProtectionMock();
+    slashingProtection.hasAttestedInEpoch = async (pubkey) => toPubkeyHex(pubkey) === safePubkeyHex;
+    const processShutdownCallback = vi.fn();
+
+    const doppelganger = new DoppelgangerService(
+      logger,
+      clock,
+      beaconApi,
+      indicesService,
+      slashingProtection,
+      processShutdownCallback,
+      null
+    );
+    await doppelganger.registerValidator(safePubkeyHex);
+    await doppelganger.registerValidator(unverifiedPubkeyHex);
+
+    const indicesPoll = indicesService.pollValidatorIndices([safePubkeyHex, unverifiedPubkeyHex]);
+    await clock.tickEpoch(epoch, new AbortController().signal);
+    await indicesPoll;
+
+    expect(processShutdownCallback).not.toHaveBeenCalled();
+    expect(doppelganger.getStatus(safePubkeyHex)).toBe(DoppelgangerStatus.VerifiedSafe);
+    expect(getLiveness).toHaveBeenCalledWith({epoch, indices: [unverifiedIndex]});
   });
 });
 
