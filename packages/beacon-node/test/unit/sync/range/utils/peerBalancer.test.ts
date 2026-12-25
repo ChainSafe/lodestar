@@ -7,7 +7,8 @@ import {SignedBeaconBlock, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockInputColumns, BlockInputNoData} from "../../../../../src/chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource} from "../../../../../src/chain/blocks/blockInput/types.js";
-import {Batch, BatchStatus} from "../../../../../src/sync/range/batch.js";
+import {MAX_BATCH_DOWNLOAD_ATTEMPTS} from "../../../../../src/sync/constants.js";
+import {Batch, BatchErrorCode, BatchStatus} from "../../../../../src/sync/range/batch.js";
 import {ChainTarget} from "../../../../../src/sync/range/chain.js";
 import {ChainPeersBalancer, PeerSyncInfo} from "../../../../../src/sync/range/utils/peerBalancer.js";
 import {ParentPayload} from "../../../../../src/sync/utils/downloadByRange.js";
@@ -168,7 +169,7 @@ describe("sync / range / peerBalancer", () => {
       });
     }
 
-    it("should not retry with a peer that already returned a (partial) success for this batch (#9357)", async () => {
+    it("prefers a fresh peer for missing columns and retries the original peer when alone", async () => {
       const config = createChainForkConfig({...chainConfig, FULU_FORK_EPOCH: 0});
       const batch0 = new Batch(1, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
       const blocksRequest = batch0.requests.blocksRequest as {startSlot: number; count: number};
@@ -203,11 +204,23 @@ describe("sync / range / peerBalancer", () => {
 
       const peerBalancer = new ChainPeersBalancer(peerInfos, [batch0], custodyConfig, RangeSyncType.Head);
 
-      // peer1 succeeded — must be excluded; peer2 is the only eligible peer.
       expect(peerBalancer.bestPeerToRetryBatch(batch0)?.peerId).toBe(peer2.peerId);
+
+      const onlyPeer = new ChainPeersBalancer([peerInfos[0]], [batch0], custodyConfig, RangeSyncType.Head);
+      expect(onlyPeer.bestPeerToRetryBatch(batch0)?.peerId).toBe(peer1.peerId);
+      for (let attempt = 0; attempt < MAX_BATCH_DOWNLOAD_ATTEMPTS; attempt++) {
+        batch0.startDownloading(peer1WithColumns);
+        batch0.downloadingSuccess(peer1.peerId, [blockInput], null);
+        expect(batch0.state.status, `attempt ${attempt}`).toBe(BatchStatus.AwaitingDownload);
+      }
+      expect(batch0.getFailedPeers()).toEqual([]);
+      batch0.startDownloading(peer1WithColumns);
+      expect(() => batch0.downloadingSuccess(peer1.peerId, [blockInput], null)).toThrow(
+        BatchErrorCode.MAX_DOWNLOAD_ATTEMPTS
+      );
     });
 
-    it("should not retry a peer when its previous by_range columns cover the current request", async () => {
+    it("prefers a fresh peer when the remaining by-range request has fewer columns", async () => {
       const config = createChainForkConfig({...chainConfig, FULU_FORK_EPOCH: 0});
       const subsetCustodyConfig = {sampledColumns: [3, 5, 7]} as CustodyConfig;
       const batch0 = new Batch(1, config, clock, subsetCustodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
@@ -271,7 +284,7 @@ describe("sync / range / peerBalancer", () => {
       expect(peerBalancer.bestPeerToRetryBatch(batch0)?.peerId).toBe(peer2.peerId);
     });
 
-    it("should not retry a peer when by_range narrows to an envelope-only request (#9357)", async () => {
+    it("prefers a fresh peer when by-range narrows to an envelope-only request (#9357)", async () => {
       const config = createChainForkConfig({...chainConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
       const batch0 = new Batch(1, config, clock, custodyConfig, false, undefined, Number.MAX_SAFE_INTEGER);
       const blocksRequest = batch0.requests.blocksRequest as {startSlot: number; count: number};
