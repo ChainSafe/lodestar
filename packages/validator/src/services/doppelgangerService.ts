@@ -66,7 +66,7 @@ export class DoppelgangerService {
    */
   async registerValidator(
     pubkeyHex: PubkeyHex,
-    {firstEpoch = GENESIS_EPOCH, endEpoch = Infinity}: {firstEpoch?: Epoch; endEpoch?: Epoch} = {}
+    {firstEpoch, endEpoch}: {firstEpoch: Epoch; endEpoch: Epoch}
   ): Promise<void> {
     const {currentEpoch} = this.clock;
     // Disable doppelganger protection when the validator was initialized before genesis.

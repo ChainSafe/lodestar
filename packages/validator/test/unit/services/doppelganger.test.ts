@@ -129,7 +129,7 @@ describe("doppelganger service", () => {
       );
 
       // Add validator to doppelganger
-      await doppelganger.registerValidator(pubkeyHex);
+      await doppelganger.registerValidator(pubkeyHex, {firstEpoch: 0, endEpoch: Infinity});
 
       // Go step by step
       for (const [step, [isLivePrev, isLiveCurr, expectedStatus]] of testCase.entries()) {
@@ -187,7 +187,7 @@ describe("doppelganger service", () => {
     );
 
     // Add validator to doppelganger
-    await doppelganger.registerValidator(pubkeyHex);
+    await doppelganger.registerValidator(pubkeyHex, {firstEpoch: 0, endEpoch: Infinity});
 
     // Assert doppelganger status right away
     const status = doppelganger.getStatus(pubkeyHex);
@@ -309,7 +309,10 @@ describe("doppelganger service", () => {
         null
       );
       for (const key of keys) {
-        await doppelganger.registerValidator(key, key === oldKey ? {endEpoch: forkEpoch} : {firstEpoch: forkEpoch});
+        await doppelganger.registerValidator(
+          key,
+          key === oldKey ? {firstEpoch: 0, endEpoch: forkEpoch} : {firstEpoch: forkEpoch, endEpoch: Infinity}
+        );
       }
 
       const votes: Epoch[] = [];

@@ -119,8 +119,8 @@ describe("ValidatorStore with XMSS keys", () => {
     await initStore({...izarAtGenesis, IZAR_FORK_EPOCH: 5}, {
       registerValidator,
     } as Partial<DoppelgangerService> as DoppelgangerService);
-    expect(registerValidator).toHaveBeenCalledWith(toPubkeyHex(pubkey), {firstEpoch: 5});
-    expect(registerValidator).toHaveBeenCalledWith(toPubkeyHex(blsPubkey), {endEpoch: 5});
+    expect(registerValidator).toHaveBeenCalledWith(toPubkeyHex(pubkey), {firstEpoch: 5, endEpoch: Infinity});
+    expect(registerValidator).toHaveBeenCalledWith(toPubkeyHex(blsPubkey), {firstEpoch: 0, endEpoch: 5});
   });
 
   it("signs each attestation at a new leaf", async () => {

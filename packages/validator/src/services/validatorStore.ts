@@ -21,6 +21,7 @@ import {
   DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
   ForkAll,
   ForkSeq,
+  GENESIS_EPOCH,
   MAX_BUILDER_AUTH_DATA_SIZE,
   isForkPostIzar,
 } from "@lodestar/params";
@@ -661,7 +662,9 @@ export class ValidatorStore {
       await this.doppelgangerService?.registerValidator(
         pubkey,
         // At the Izar fork, the XMSS key of a validator replaces its BLS key
-        signer.type === SignerType.LocalXmss ? {firstEpoch: IZAR_FORK_EPOCH} : {endEpoch: IZAR_FORK_EPOCH}
+        signer.type === SignerType.LocalXmss
+          ? {firstEpoch: IZAR_FORK_EPOCH, endEpoch: Infinity}
+          : {firstEpoch: GENESIS_EPOCH, endEpoch: IZAR_FORK_EPOCH}
       );
 
       this.pubkeysToDiscover.push(pubkey);
