@@ -65,4 +65,15 @@ describe("config / beaconParams", () => {
     const params = getBeaconParams(kwargs);
     expect(toHexString(params.GENESIS_FORK_VERSION)).toBe(GENESIS_FORK_VERSION);
   });
+
+  it("uses the mainnet network params without network and params file", () => {
+    const params = getBeaconParams({additionalParamsCli: {}});
+    expect(params).toEqual(getBeaconParams({network: "mainnet", additionalParamsCli: {}}));
+    expect(params.ATTESTER_SLASHINGS_DISABLED_EPOCH).toBe(501248);
+  });
+
+  it("does not apply mainnet network params to a params file without network", () => {
+    const params = getBeaconParams({paramsFile: paramsFilepath, additionalParamsCli: {}});
+    expect(params.ATTESTER_SLASHINGS_DISABLED_EPOCH).toBe(Infinity);
+  });
 });

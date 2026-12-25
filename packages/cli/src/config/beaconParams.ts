@@ -5,6 +5,7 @@ import {
   createChainConfig,
   createChainForkConfig,
 } from "@lodestar/config";
+import {ACTIVE_PRESET, PresetName} from "@lodestar/params";
 import {NetworkName, getNetworkBeaconParams} from "../networks/index.js";
 import {GlobalArgs, defaultNetwork, parseBeaconParamsArgs} from "../options/index.js";
 import {readFile} from "../util/index.js";
@@ -57,8 +58,10 @@ export function getBeaconConfig(args: BeaconParamsArgs): ChainForkConfig {
  * - CLI flags
  */
 export function getBeaconParams({network, paramsFile, additionalParamsCli}: BeaconParamsArgs): ChainConfig {
+  // A params file without network describes a custom network which must not inherit mainnet params
+  const paramsNetwork = network ?? (!paramsFile && ACTIVE_PRESET === PresetName.mainnet ? defaultNetwork : undefined);
   // Default network params
-  const networkParams: Partial<ChainConfig> = network ? getNetworkBeaconParams(network) : {};
+  const networkParams: Partial<ChainConfig> = paramsNetwork ? getNetworkBeaconParams(paramsNetwork) : {};
   // Existing user custom params from file
   const fileParams: Partial<ChainConfig> = paramsFile ? parsePartialChainConfigJson(readBeaconParams(paramsFile)) : {};
   // Params from CLI flags
