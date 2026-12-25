@@ -16,6 +16,7 @@ export {RequestError, RequestErrorCode};
 export const DEFAULT_DIAL_TIMEOUT = 5 * 1000; // 5 sec
 export const DEFAULT_REQUEST_TIMEOUT = 5 * 1000; // 5 sec
 export const DEFAULT_RESP_TIMEOUT = 10 * 1000; // 10 sec
+export const RESP_CHUNK_TIMEOUT = 10 * 1000; // 10 sec
 
 function getStreamNotFullyConsumedError(): Error {
   return new Error("ReqResp stream was not fully consumed");
@@ -36,10 +37,11 @@ function scheduleStreamAbortIfNotClosed(stream: Stream, timeoutMs: number): void
   stream.addEventListener("close", onClose, {once: true});
 }
 
-type ClearableSignal = AbortSignal & {clear: () => void};
+type RespSignal = AbortSignal & {onChunk: () => void; clear: () => void};
 
 /**
  * Compose an abort signal from an optional parent signal and a timeout, with explicit cleanup.
+ * Also aborts if `onChunk()` is not called for `RESP_CHUNK_TIMEOUT`.
  *
  * This replaces a plain `AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])` to work
  * around a memory leak in Node.js where AbortSignal.any() retains references to all source
@@ -49,35 +51,25 @@ type ClearableSignal = AbortSignal & {clear: () => void};
  * Upstream issue: https://github.com/nodejs/node/issues/54614
  * Lodestar investigation: https://github.com/ChainSafe/lodestar/issues/8969
  */
-function createRespSignal(signal: AbortSignal | undefined, timeoutMs: number): ClearableSignal {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const signals = signal ? [signal, timeoutSignal] : [timeoutSignal];
+function createRespSignal(signal: AbortSignal | undefined, timeoutMs: number): RespSignal {
   const controller = new AbortController();
-
-  const clear = (): void => {
-    for (const entry of signals) {
-      entry.removeEventListener("abort", onAbort);
-    }
-  };
-
-  const onAbort = (): void => {
-    if (controller.signal.aborted) {
-      return;
-    }
-    const reason = signals.find((entry) => entry.aborted)?.reason;
-    controller.abort(reason);
+  const abort = (): void => {
+    controller.abort();
     clear();
   };
+  const respTimeout = setTimeout(abort, timeoutMs);
+  const chunkTimeout = setTimeout(abort, RESP_CHUNK_TIMEOUT);
+  const clear = (): void => {
+    clearTimeout(respTimeout);
+    clearTimeout(chunkTimeout);
+    signal?.removeEventListener("abort", abort);
+  };
 
-  for (const entry of signals) {
-    if (entry.aborted) {
-      onAbort();
-      break;
-    }
-    entry.addEventListener("abort", onAbort);
-  }
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort);
 
-  const respSignal = controller.signal as ClearableSignal;
+  const respSignal = controller.signal as RespSignal;
+  respSignal.onChunk = () => chunkTimeout.refresh();
   respSignal.clear = clear;
 
   return respSignal;
@@ -126,7 +118,7 @@ export async function* sendRequest(
 
   const DIAL_TIMEOUT = opts?.dialTimeoutMs ?? DEFAULT_DIAL_TIMEOUT;
   const REQUEST_TIMEOUT = opts?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT;
-  const RESP_TIMEOUT = opts?.respTimeoutMs ?? DEFAULT_RESP_TIMEOUT;
+  const RESP_TIMEOUT = opts?.respTimeoutMs ?? protocols[0].respTimeoutMs ?? DEFAULT_RESP_TIMEOUT;
 
   const peerIdStrShort = prettyPrintPeerId(peerId);
   const {method, encoding, version} = protocols[0];
@@ -215,17 +207,21 @@ export async function* sendRequest(
     }
 
     // RESP_TIMEOUT: Maximum time for complete response transfer
+    // RESP_CHUNK_TIMEOUT: Maximum time to wait for the next complete chunk, so a stalled peer fails early
     const respSignal = createRespSignal(signal, RESP_TIMEOUT);
 
     let responseError: Error | null = null;
     let responseFullyConsumed = false;
 
     try {
-      yield* responseDecode(protocol, stream, {
+      for await (const chunk of responseDecode(protocol, stream, {
         signal: respSignal,
         getError: () =>
           signal?.aborted ? new ErrorAborted("sendRequest") : new RequestError({code: RequestErrorCode.RESP_TIMEOUT}),
-      });
+      })) {
+        respSignal.onChunk();
+        yield chunk;
+      }
       responseFullyConsumed = true;
 
       // NOTE: Only log once per request to verbose, intermediate steps to debug
@@ -254,7 +250,7 @@ export async function* sendRequest(
           });
 
           if (stream.remoteWriteStatus === "writable") {
-            scheduleStreamAbortIfNotClosed(stream, RESP_TIMEOUT);
+            scheduleStreamAbortIfNotClosed(stream, Math.min(RESP_TIMEOUT, DEFAULT_RESP_TIMEOUT));
           }
         }
       }
