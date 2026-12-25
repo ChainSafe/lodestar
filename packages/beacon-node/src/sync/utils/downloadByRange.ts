@@ -1087,6 +1087,8 @@ export enum DownloadByRangeErrorCode {
   /** Dangling parent envelope payload.slotNumber does not match the parent's slot */
   INVALID_ENVELOPE_SLOT = "DOWNLOAD_BY_RANGE_ERROR_INVALID_ENVELOPE_SLOT",
 
+  /** Envelopes response ended early, the spec allows this so the peer must not be penalized */
+  LIMITED_ENVELOPES = "DOWNLOAD_BY_RANGE_ERROR_LIMITED_ENVELOPES",
   /** Block segment + envelopes failed chain-segment linearity / FULL-chain checks */
   INVALID_CHAIN_SEGMENT = "DOWNLOAD_BY_RANGE_ERROR_INVALID_CHAIN_SEGMENT",
   /** A column header signature differs from a cached block whose proposer signature is invalid or unverifiable */
@@ -1199,6 +1201,11 @@ export type DownloadByRangeErrorType =
       code: DownloadByRangeErrorCode.INVALID_ENVELOPE_SLOT;
       expected: Slot;
       actual: Slot;
+    }
+  | {
+      code: DownloadByRangeErrorCode.LIMITED_ENVELOPES;
+      /** Slot of the first missing envelope */
+      slot: Slot;
     }
   | {
       code: DownloadByRangeErrorCode.INVALID_CHAIN_SEGMENT;
