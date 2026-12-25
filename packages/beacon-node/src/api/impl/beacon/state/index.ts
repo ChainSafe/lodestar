@@ -28,7 +28,7 @@ import {
 } from "@lodestar/types";
 import {ApiError} from "../../errors.js";
 import {ApiModules} from "../../types.js";
-import {assertUniqueItems} from "../../utils.js";
+import {assertHasSyncCommittees, assertUniqueItems} from "../../utils.js";
 import {
   filterStateValidatorsByStatus,
   getBuilderIndexByPubkey,
@@ -373,6 +373,7 @@ export function getBeaconStateApi({
       if (stateEpoch < config.ALTAIR_FORK_EPOCH) {
         throw new ApiError(400, "Requested state before ALTAIR_FORK_EPOCH");
       }
+      assertHasSyncCommittees(config, Math.max(epoch ?? stateEpoch, stateEpoch));
       if (!isStatePostAltair(state)) {
         throw new Error("Expected Altair state for sync committee lookup");
       }

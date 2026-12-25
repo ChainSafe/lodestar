@@ -1,4 +1,6 @@
+import {ChainForkConfig} from "@lodestar/config";
 import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {Epoch} from "@lodestar/types";
 import type {IBeaconChain} from "../../chain/index.js";
 import {SyncState} from "../../sync/index.js";
 import {ApiError, NodeIsSyncing} from "./errors.js";
@@ -86,5 +88,12 @@ export function assertUniqueItems(array: unknown[] | undefined, message: string)
 
   if (duplicateItems.size > 0) {
     throw new ApiError(400, `${message}: ${Array.from(duplicateItems).join(", ")}`);
+  }
+}
+
+/** Izar removes the sync committees, a state or block of `epoch` has none from then on */
+export function assertHasSyncCommittees(config: ChainForkConfig, epoch: Epoch): void {
+  if (epoch >= config.IZAR_FORK_EPOCH) {
+    throw new ApiError(400, "Sync committees are no longer supported from izar");
   }
 }

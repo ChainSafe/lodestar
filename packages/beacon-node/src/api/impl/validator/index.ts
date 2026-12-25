@@ -111,7 +111,7 @@ import {ApiOptions} from "../../options.js";
 import {getStateResponseWithRegen} from "../beacon/state/utils.js";
 import {ApiError, FailureList, IndexedError, NodeIsSyncing, OnlySupportedByDVT} from "../errors.js";
 import {ApiModules} from "../types.js";
-import {notWhileSyncing} from "../utils.js";
+import {assertHasSyncCommittees, notWhileSyncing} from "../utils.js";
 import {
   computeSubnetForCommitteesAtSlot,
   getPubkeysForIndices,
@@ -1958,6 +1958,7 @@ export function getValidatorApi(
       if (!isStatePostAltair(state)) {
         throw new ApiError(400, "Sync committee duties are not available before Altair");
       }
+      assertHasSyncCommittees(config, Math.max(epoch, state.epoch));
 
       // Check that all validatorIndex belong to the state before calling getCommitteeAssignments()
       const pubkeys = getPubkeysForIndices(state, indices);
