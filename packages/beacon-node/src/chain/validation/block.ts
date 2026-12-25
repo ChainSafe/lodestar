@@ -37,7 +37,7 @@ import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js
 import {IBeaconChain} from "../interface.js";
 import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
 import {RegenCaller} from "../regen/index.js";
-import {verifyXmssSignatureSet} from "../xmss.js";
+import {loadXmssPubkey, needsNonHeadIzarUpgrade, verifyXmssSignatureSet} from "../xmss.js";
 
 export type GossipBlockValidationResult = {
   /** Number of skipped slots between the block and its parent (blockSlot - parentSlot - 1) */
@@ -265,6 +265,12 @@ export async function validateGossipBlock(
 
     // TODO GLOAS: [REJECT] The block's execution payload parent (defined by bid.parent_block_hash) passes all validation
     // This requires execution engine integration to verify the parent block hash
+  }
+
+  // Do not run the Izar upgrade of the parent for a block without a valid signature
+  if (needsNonHeadIzarUpgrade(chain, blockEpoch, parentBlock)) {
+    await loadXmssPubkey(chain, proposerIndex, RegenCaller.validateGossipBlock);
+    await verifyBlockProposerSignature(chain, signedBlock, blockRoot);
   }
 
   // For gossip forwarding we only need the state to check the block's proposer index.
