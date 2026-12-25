@@ -63,27 +63,25 @@ function runNetworkingFnTests(testHandler: string, testSuite: string, testSuiteD
 const skippedGossipTests: RegExp[] = [
   // Broken vectors, to be fixed in consensus-specs
 
-  // The block that is marked as failed is valid
+  // The block that is marked as failed is valid, see https://github.com/ethereum/consensus-specs/pull/6097
   /gossip_beacon_(attestation|aggregate_and_proof)__reject_block_failed_validation$/,
   /gossip_beacon_block__(ignore|reject)_parent_consensus_failed_execution_(known|not_verified)$/,
   /^(phase0|altair|bellatrix|fulu)\/.+__reject_parent_failed_validation$/,
-  // The finalized checkpoint is made up: the finalized block does not exist or a chain cannot finalize that early.
-  // Once this is fixed, `reject_non_ancestor_finalized_checkpoint` fails because of a Lodestar bug, the sidecar is
-  // ignored instead of rejected, see https://github.com/ChainSafe/lodestar/pull/11439
+  // The finalized checkpoint is made up: the finalized block does not exist or a chain cannot finalize that early, see
+  // https://github.com/ethereum/consensus-specs/pull/6099. Once this is fixed,
+  // `reject_non_ancestor_finalized_checkpoint` fails because of a Lodestar bug, the sidecar is ignored instead of
+  // rejected, see https://github.com/ChainSafe/lodestar/pull/11439
   /gossip_beacon_(attestation|aggregate_and_proof)__ignore_finalized_not_ancestor$/,
   /gossip_beacon_block__(ignore_slot_not_greater_than_finalized|reject_finalized_checkpoint_not_ancestor)$/,
   /gossip_data_column_sidecar__(ignore_not_later_than_finalized_slot|reject_non_ancestor_finalized_checkpoint)$/,
   /gossip_execution_payload_envelope__ignore_pre_finalized$/,
   // The finalized checkpoint is made up, or the setup already imports the payload that is also sent as a message, most
-  // vectors do both. Once this is fixed, `valid_slot_at_upper_disparity` fails because of a Lodestar bug: the proposer
-  // preferences of a slot are pruned when the next slot starts, but bids for it are accepted for another
-  // MAXIMUM_GOSSIP_CLOCK_DISPARITY.
+  // vectors do both, see https://github.com/ethereum/consensus-specs/pull/6098 and
+  // https://github.com/ethereum/consensus-specs/pull/6099. Once this is fixed, `valid_slot_at_upper_disparity` fails
+  // because of a Lodestar bug, see https://github.com/ChainSafe/lodestar/pull/11459
   /gossip_execution_payload_bid__/,
-  // The block reuses the slot and proposer of its parent. Lodestar marks the proposer of every imported block as seen,
-  // so the block is ignored as a repeat proposal before the parent slot check rejects it. Before Deneb, the vector also
-  // hits a Lodestar bug: `handleValidBeaconBlock` throws a TypeError, so blocks from gossip are never imported.
-  /gossip_beacon_block__reject_slot_not_higher_than_parent$/,
-  // The state and the blocks are from Gloas but at slots before the fork
+  // The state and the blocks are from Gloas but at slots before the fork, see
+  // https://github.com/ethereum/consensus-specs/pull/5932
   /gossip_proposer_preferences__(ignore_pre_gloas_epoch|valid_at_gloas_fork_epoch)$/,
 
   // Lodestar bugs
@@ -99,6 +97,10 @@ const skippedGossipTests: RegExp[] = [
 
   // Deliberate deviations
 
+  // The block reuses the slot and proposer of its parent. Lodestar marks the proposer of every imported block as seen,
+  // so the block is ignored as a repeat proposal before the parent slot check rejects it. Before Deneb, the vector also
+  // hits a Lodestar bug: `handleValidBeaconBlock` throws a TypeError, so blocks from gossip are never imported.
+  /gossip_beacon_block__reject_slot_not_higher_than_parent$/,
   // Lodestar ignores sync committee messages for an unknown block ahead of the spec, and these vectors sign the zero
   // root, see https://github.com/ChainSafe/lodestar/pull/10842 and https://github.com/ethereum/consensus-specs/pull/4015
   /gossip_sync_committee_(message|contribution_and_proof)__(?!missed_period_boundary_slot$)/,
