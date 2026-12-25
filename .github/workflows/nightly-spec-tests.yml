@@ -52,13 +52,27 @@ jobs:
         with:
           node: ${{ matrix.node }}
 
+      - name: Read spec test cache key
+        id: spec-test-version
+        run: |
+          version=$(zig build spec-test-version)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Restore only: saving would put the nightly download into the pinned cache.
+      - name: Restore spec tests cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test/spec/spec_tests
+          key: zig-spec-test-data-${{ steps.spec-test-version.outputs.version }}
+      - name: Download pinned spec tests
+        run: zig build run:download_spec_tests
       - name: Download nightly spec tests
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NIGHTLY_DATE: ${{ inputs.date || 'latest' }}
           NIGHTLY_REPO: ${{ inputs.repo }}
           NIGHTLY_BRANCH: ${{ inputs.branch }}
-        run: pnpm download-spec-tests "$NIGHTLY_DATE" "$NIGHTLY_REPO" "$NIGHTLY_BRANCH"
+        run: scripts/download_nightly_spec_tests.sh "$NIGHTLY_DATE" "$NIGHTLY_REPO" "$NIGHTLY_BRANCH"
 
       # Each suite tees its output so we can upload logs on failure.
       # GitHub's default bash is `-eo pipefail`, so vitest's exit code
@@ -123,4 +137,89 @@ jobs:
           echo "  minimal:   ${{ steps.spec_minimal.outcome }}"
           echo "  mainnet:   ${{ steps.spec_mainnet.outcome }}"
           echo "  validator: ${{ steps.spec_validator.outcome }}"
+          exit 1
+
+  spec-tests-native:
+    name: Nightly Spec Tests (native)
+    if: ${{ github.event_name != 'schedule' || github.repository == 'ChainSafe/lodestar' }}
+    runs-on: warp-ubuntu-2204-x64-4x
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [26]
+        preset: [minimal, mainnet]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: "./.github/actions/setup-and-build"
+        with:
+          node: ${{ matrix.node }}
+
+      - name: Read spec test cache key
+        id: spec-test-version
+        run: |
+          version=$(zig build spec-test-version)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Restore only: saving would put the nightly download into the pinned cache.
+      - name: Restore spec tests cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test/spec/spec_tests
+          key: zig-spec-test-data-${{ steps.spec-test-version.outputs.version }}
+      - name: Download pinned spec tests
+        run: zig build run:download_spec_tests
+      - name: Download nightly spec tests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NIGHTLY_DATE: ${{ inputs.date || 'latest' }}
+          NIGHTLY_REPO: ${{ inputs.repo }}
+          NIGHTLY_BRANCH: ${{ inputs.branch }}
+        run: scripts/download_nightly_spec_tests.sh "$NIGHTLY_DATE" "$NIGHTLY_REPO" "$NIGHTLY_BRANCH"
+
+      - name: Fork choice spec tests ${{ matrix.preset }} (native fork choice)
+        id: spec_native_fork_choice
+        continue-on-error: true
+        env:
+          LODESTAR_NATIVE_FORK_CHOICE: "true"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: >-
+          pnpm vitest run --project spec-${{ matrix.preset }}
+          test/spec/presets/fork_choice.test.ts test/spec/presets/fast_confirmation.test.ts
+          2>&1 | tee spec-tests-native-fork-choice-${{ matrix.preset }}.log
+        working-directory: packages/beacon-node
+
+      - name: Spec tests ${{ matrix.preset }} (native state transition)
+        id: spec_native
+        continue-on-error: true
+        env:
+          LODESTAR_NATIVE_STATE_TRANSITION: "true"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: pnpm test:spec:${{ matrix.preset }} 2>&1 | tee spec-tests-native-${{ matrix.preset }}.log
+        working-directory: packages/beacon-node
+
+      - name: Upload native spec test logs
+        if: >-
+          steps.spec_native.outcome == 'failure' ||
+          steps.spec_native_fork_choice.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spec-test-logs-native-${{ matrix.preset }}
+          path: |
+            packages/beacon-node/spec-tests-native-${{ matrix.preset }}.log
+            packages/beacon-node/spec-tests-native-fork-choice-${{ matrix.preset }}.log
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Fail if any native suite failed
+        if: >-
+          steps.spec_native.outcome == 'failure' ||
+          steps.spec_native_fork_choice.outcome == 'failure'
+        run: |
+          echo "One or more native spec-test suites failed:"
+          echo "  state transition: ${{ steps.spec_native.outcome }}"
+          echo "  fork choice:      ${{ steps.spec_native_fork_choice.outcome }}"
           exit 1

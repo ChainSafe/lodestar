@@ -12,7 +12,6 @@ const isFixedType = @import("../type/type_kind.zig").isFixedType;
 const canMemcpySsz = @import("../type/type_kind.zig").canMemcpySsz;
 const progressive = @import("../type/progressive.zig");
 
-const tree_view_root = @import("root.zig");
 const TreeViewState = @import("utils/tree_view_state.zig").TreeViewState;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -75,7 +74,7 @@ pub fn BasicPackedChunks(
                 // chunked_leaf_idx beyond filled chunked leaves). A zero subtree at the chunked_leaf
                 // boundary is semantically an all-zero chunked_leaf; the decoded value
                 // is therefore the element's zero value.
-                if (self.state.pool.nodes.items(.state)[@intFromEnum(chunked_leaf_id)].kind() == .zero) {
+                if (self.state.pool.nodes.items(.state)[@backingInt(chunked_leaf_id)].kind() == .zero) {
                     return std.mem.zeroes(Element);
                 }
                 const chunks = try chunked_leaf_id.getChunkedLeafChunks(self.state.pool);
@@ -305,7 +304,7 @@ pub fn BasicPackedChunks(
                 // beyond the materialized range). A zero subtree is
                 // semantically all-zero chunks; emit zero values without
                 // touching the (non-existent) chunked_leaf payload.
-                if (self.state.pool.nodes.items(.state)[@intFromEnum(sid)].kind() == .zero) {
+                if (self.state.pool.nodes.items(.state)[@backingInt(sid)].kind() == .zero) {
                     @memset(values[item_idx..][0..items_in_chunked_leaf], std.mem.zeroes(Element));
                     item_idx += items_in_chunked_leaf;
                     if (item_idx >= len) break :outer;
@@ -335,10 +334,6 @@ pub fn BasicPackedChunks(
         }
 
         fn populateAllNodes(self: *Self, chunk_count: usize) !void {
-            // ChunkedLeaf path doesn't pre-populate per-chunk Ids; getAllInto walks chunked leaves
-            // directly. No-op to keep external API stable.
-            if (comptime use_chunked_leaf) return;
-
             if (chunk_count == 0) return;
 
             const nodes = try self.state.allocator.alloc(Node.Id, chunk_count);
@@ -355,18 +350,10 @@ pub fn BasicPackedChunks(
             }
         }
 
-        pub fn getChildNode(self: *Self, gindex: Gindex) !Node.Id {
-            return self.state.getChildNode(gindex);
-        }
-
-        pub fn setChildNode(self: *Self, gindex: Gindex, node: Node.Id) !void {
-            try self.state.setChildNode(gindex, node);
-        }
-
         pub fn setLength(self: *Self, length: usize) !void {
             const length_node = try self.state.pool.createLeafFromUint(@intCast(length));
             errdefer self.state.pool.unref(length_node);
-            try self.state.setChildNode(@enumFromInt(3), length_node);
+            try self.state.setChildNode(@fromBackingInt(3), length_node);
         }
     };
 }
@@ -389,7 +376,7 @@ pub fn CompositeChunks(
 
         pub fn elementGindex(index: usize) Gindex {
             return if (comptime ST.kind == .progressive_list)
-                Gindex.concat(&.{ @enumFromInt(2), progressive.chunkGindex(index) })
+                Gindex.concat(&.{ @fromBackingInt(2), progressive.chunkGindex(index) })
             else
                 Gindex.fromDepth(chunk_depth, index);
         }
@@ -527,14 +514,22 @@ pub fn CompositeChunks(
 
         pub const Value = ST.Element.Type;
 
-        /// Get a child value as an SSZ value type.
-        pub fn getValue(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
+        /// Copies a fixed-size element into `out`, which owns no memory.
+        pub fn getValue(self: *Self, index: usize, out: *Value) !void {
+            if (comptime !isFixedType(ST.Element)) @compileError("variable-size element: use getValueAlloc");
+            return self.copyElementValue(undefined, index, out);
+        }
+
+        /// Caller owns `out`: initialize it with `init` before the call and deinitialize it after
+        /// success or error.
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
+            if (comptime isFixedType(ST.Element)) @compileError("fixed-size element: use getValue");
+            return self.copyElementValue(allocator, index, out);
+        }
+
+        fn copyElementValue(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
             var child_view = try self.getReadonly(index);
-            if (comptime isFixedType(ST.Element)) {
-                try child_view.toValue(undefined, out);
-            } else {
-                try child_view.toValue(allocator, out);
-            }
+            try child_view.toValue(allocator, out);
         }
 
         /// Set a child from an SSZ value type.
@@ -577,9 +572,9 @@ pub fn CompositeChunks(
             }
 
             for (nodes, 0..) |node, i| {
-                errdefer if (comptime @hasDecl(ST.Element, "deinit")) {
+                errdefer if (comptime @hasDecl(ST.Element.value, "deinit")) {
                     for (values[0..i]) |*v| {
-                        ST.Element.deinit(allocator, v);
+                        ST.Element.value.deinit(allocator, v);
                     }
                 };
                 if (comptime isFixedType(ST.Element)) {
@@ -588,8 +583,8 @@ pub fn CompositeChunks(
                     // Initialize value before toValue for variable types
                     // (e.g. BitList fields need initialized ArrayList)
                     values[i] = ST.Element.init;
-                    errdefer if (comptime @hasDecl(ST.Element, "deinit")) {
-                        ST.Element.deinit(allocator, &values[i]);
+                    errdefer if (comptime @hasDecl(ST.Element.value, "deinit")) {
+                        ST.Element.value.deinit(allocator, &values[i]);
                     };
 
                     try ST.Element.tree.toValue(allocator, node, self.state.pool, &values[i]);
@@ -599,18 +594,10 @@ pub fn CompositeChunks(
             return values;
         }
 
-        pub fn getChildNode(self: *Self, gindex: Gindex) !Node.Id {
-            return self.state.getChildNode(gindex);
-        }
-
-        pub fn setChildNode(self: *Self, gindex: Gindex, node: Node.Id) !void {
-            try self.state.setChildNode(gindex, node);
-        }
-
         pub fn setLength(self: *Self, length: usize) !void {
             const length_node = try self.state.pool.createLeafFromUint(@intCast(length));
             errdefer self.state.pool.unref(length_node);
-            try self.state.setChildNode(@enumFromInt(3), length_node);
+            try self.state.setChildNode(@fromBackingInt(3), length_node);
         }
 
         fn clearChildrenDataCache(self: *Self) void {

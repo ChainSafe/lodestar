@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !void {
         "altair",
     };
 
-    const bls_tests_dir_name = try std.fs.path.join(allocator, &[_][]const u8{
+    const bls_tests_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
         spec_test_options.spec_test_out_dir,
         spec_test_options.spec_test_version,
         "general",
@@ -42,7 +42,7 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(bls_tests_dir_name);
 
     for (bls_test_forks) |fork_name| {
-        const fork_tests_dir_name = try std.fs.path.join(allocator, &[_][]const u8{
+        const fork_tests_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
             bls_tests_dir_name,
             fork_name,
             "bls",
@@ -63,7 +63,7 @@ pub fn main(init: std.process.Init) !void {
             }
 
             const test_type = fork_test_entry.name;
-            const test_type_dir_name = try std.fs.path.join(allocator, &[_][]const u8{
+            const test_type_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
                 fork_tests_dir_name,
                 test_type,
                 "bls",
@@ -80,7 +80,7 @@ pub fn main(init: std.process.Init) !void {
                     },
                 }
                 const test_name = test_type_entry.name;
-                const test_dir_name = try std.fs.path.join(allocator, &[_][]const u8{
+                const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{
                     test_type_dir_name,
                     test_name,
                 });
@@ -103,7 +103,7 @@ fn writeTest(
 ) !void {
     try writer.print(
         \\test "{s} - {s} - {s}" {{
-        \\    const test_dir_name = try std.fs.path.join(allocator, &[_][]const u8{{
+        \\    const test_dir_name = try std.Io.Dir.path.join(allocator, &[_][]const u8{{
         \\        spec_test_options.spec_test_out_dir,
         \\        spec_test_options.spec_test_version,
         \\        bls_tests_dir_name,

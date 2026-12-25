@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const types = @import("consensus_types");
@@ -26,6 +27,7 @@ pub fn slashValidator(
     slashings_cache: *SlashingsCache,
     slashed_index: ValidatorIndex,
     whistle_blower_index: ?ValidatorIndex,
+    diag: ?*Diagnostics,
 ) !void {
     const epoch = epoch_cache.epoch;
     const effective_balance_increments = epoch_cache.effective_balance_increments;
@@ -35,12 +37,12 @@ pub fn slashValidator(
     var validator = try validators.get(@intCast(slashed_index));
 
     // TODO: Bellatrix initiateValidatorExit validators.update() with the one below
-    try initiateValidatorExit(fork, config, epoch_cache, state, validator);
+    try initiateValidatorExit(fork, config, epoch_cache, state, validator, slashed_index, diag);
 
     try validator.set("slashed", true);
     var latest_block_header = try state.latestBlockHeader();
     const latest_block_slot = try latest_block_header.get("slot");
-    try slashings_cache.recordValidatorSlashing(latest_block_slot, slashed_index);
+    try slashings_cache.recordValidatorSlashing(latest_block_slot, slashed_index, diag);
     const cur_withdrawable_epoch = try validator.get("withdrawable_epoch");
     try validator.set(
         "withdrawable_epoch",
@@ -64,14 +66,14 @@ pub fn slashValidator(
         .phase0 => preset.MIN_SLASHING_PENALTY_QUOTIENT,
         .altair => preset.MIN_SLASHING_PENALTY_QUOTIENT_ALTAIR,
         .bellatrix, .capella, .deneb => preset.MIN_SLASHING_PENALTY_QUOTIENT_BELLATRIX,
-        .electra, .fulu, .gloas, .heze => preset.MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA,
+        .electra, .fulu, .gloas, .heze, .izar => preset.MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA,
     };
 
     try decreaseBalance(fork, state, slashed_index, @divFloor(effective_balance, min_slashing_penalty_quotient));
 
     // apply proposer and whistleblower rewards
     const whistleblower_reward = switch (fork) {
-        .electra, .fulu, .gloas, .heze => @divFloor(effective_balance, preset.WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA),
+        .electra, .fulu, .gloas, .heze, .izar => @divFloor(effective_balance, preset.WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA),
         else => @divFloor(effective_balance, preset.WHISTLEBLOWER_REWARD_QUOTIENT),
     };
 
@@ -80,7 +82,7 @@ pub fn slashValidator(
         else => @divFloor(whistleblower_reward * c.PROPOSER_WEIGHT, c.WEIGHT_DENOMINATOR),
     };
 
-    const proposer_index = try getBeaconProposer(fork, epoch_cache, state, try state.slot());
+    const proposer_index = try getBeaconProposer(fork, epoch_cache, state, try state.slot(), diag);
 
     if (whistle_blower_index) |_whistle_blower_index| {
         try increaseBalance(fork, state, proposer_index, proposer_reward);
@@ -95,7 +97,7 @@ pub fn slashValidator(
         var payments = try state.inner.get("builder_pending_payments");
         for (0..2 * preset.SLOTS_PER_EPOCH) |i| {
             var payment: ForkTypes(fork).BuilderPendingPayment.Type = undefined;
-            try payments.getValue(undefined, i, &payment);
+            try payments.getValue(i, &payment);
             if (payment.proposer_index == slashed_index) try payments.setValue(i, &ForkTypes(fork).BuilderPendingPayment.default_value);
         }
     }
@@ -104,7 +106,12 @@ pub fn slashValidator(
         var previous_participation = try state.previousEpochParticipation();
         if ((try previous_participation.get(@intCast(slashed_index))) & TIMELY_TARGET == TIMELY_TARGET) {
             if (epoch_cache.previous_target_unslashed_balance_increments < slashed_effective_balance_increments) {
-                return error.PreviousTargetUnslashedBalanceUnderflow;
+                try Diagnostics.fail(
+                    diag,
+                    error.PreviousTargetUnslashedBalanceUnderflow,
+                    "validator_index={d} balance_increments={d} decrement={d}",
+                    .{ slashed_index, epoch_cache.previous_target_unslashed_balance_increments, slashed_effective_balance_increments },
+                );
             }
             epoch_cache.previous_target_unslashed_balance_increments -= slashed_effective_balance_increments;
         }
@@ -112,7 +119,12 @@ pub fn slashValidator(
         var current_participation = try state.currentEpochParticipation();
         if ((try current_participation.get(@intCast(slashed_index))) & TIMELY_TARGET == TIMELY_TARGET) {
             if (epoch_cache.current_target_unslashed_balance_increments < slashed_effective_balance_increments) {
-                return error.CurrentTargetUnslashedBalanceUnderflow;
+                try Diagnostics.fail(
+                    diag,
+                    error.CurrentTargetUnslashedBalanceUnderflow,
+                    "validator_index={d} balance_increments={d} decrement={d}",
+                    .{ slashed_index, epoch_cache.current_target_unslashed_balance_increments, slashed_effective_balance_increments },
+                );
             }
             epoch_cache.current_target_unslashed_balance_increments -= slashed_effective_balance_increments;
         }

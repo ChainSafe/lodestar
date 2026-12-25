@@ -99,6 +99,7 @@ export async function beaconHandler(args: BeaconArgs & GlobalArgs): Promise<void
       dataDir: beaconPaths.dataDir,
       dataColumnDir: beaconPaths.dataColumnDir,
       peerStoreDir: beaconPaths.peerStoreDir,
+      metadataFile: args.persistNetworkIdentity ? path.join(beaconPaths.beaconDir, "metadata.json") : undefined,
       anchorState,
       isAnchorStateFinalized: isFinalized,
       earliestAvailableSlot,
@@ -152,8 +153,6 @@ export async function beaconHandler(args: BeaconArgs & GlobalArgs): Promise<void
           await node.close();
           logger.debug("Beacon node closed");
         } catch (e) {
-          // If we start from unfinalized state, we don't have checkpoint state so there is this error
-          // "No state in cache for finalized checkpoint state epoch"
           // The logger prints only the message and stack of an AggregateError, not its causes
           for (const error of e instanceof AggregateError ? e.errors : [e]) {
             logger.warn("Error closing beacon node", {}, error as Error);
@@ -237,6 +236,10 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
 
   // Render final options
   const options = beaconNodeOptions.getWithDefaults();
+
+  if (!options.chain.nativeStateTransition && config.IZAR_FORK_EPOCH !== Infinity) {
+    throw Error("Izar is not supported by the JS state transition, remove --chain.nativeStateTransition=false");
+  }
 
   // Bids received up to the deadline plus the lag buffer must still have a chance to win the block
   // production race, otherwise the local block is selected at the race cutoff before any bid.

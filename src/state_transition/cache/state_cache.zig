@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const types = @import("consensus_types");
 const Allocator = std.mem.Allocator;
@@ -10,6 +11,7 @@ const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const CloneOpts = @import("ssz").CloneOpts;
 const SlashingsCache = @import("./slashings_cache.zig").SlashingsCache;
+const PqRegistrationPositionsCache = @import("./pq_registration_cache.zig").PqRegistrationPositionsCache;
 const Node = @import("persistent_merkle_tree").Node;
 
 pub const ProposerRewards = struct {
@@ -25,6 +27,7 @@ pub const CachedBeaconState = struct {
     /// Owns an independent EpochCache (shallow clone). Inner Rc elements are shared.
     epoch_cache: *EpochCache,
     slashings_cache: SlashingsCache,
+    pq_registration_positions: PqRegistrationPositionsCache,
     /// this takes ownership of the state, it is expected to be deinitialized by this struct
     state: *AnyBeaconState,
     /// Proposer rewards accumulated during block processing
@@ -66,6 +69,7 @@ pub const CachedBeaconState = struct {
             .config = immutable_data.config,
             .epoch_cache = epoch_cache,
             .slashings_cache = slashings_cache,
+            .pq_registration_positions = .{ .allocator = allocator },
             .state = state,
             .proposer_rewards = .{},
         };
@@ -94,6 +98,7 @@ pub const CachedBeaconState = struct {
             .config = self.config,
             .epoch_cache = cloned_epoch_cache,
             .slashings_cache = slashings_cache,
+            .pq_registration_positions = self.pq_registration_positions.clone(allocator),
             .state = state,
             .proposer_rewards = .{},
             .created_with_transfer_cache = opts.transfer_cache,
@@ -111,6 +116,7 @@ pub const CachedBeaconState = struct {
         // should not deinit config since we don't take ownership of it, it's singleton across applications
         self.epoch_cache.deinit();
         self.slashings_cache.deinit();
+        self.pq_registration_positions.deinit();
         self.state.deinit();
         self.allocator.destroy(self.state);
     }
@@ -120,7 +126,7 @@ pub const CachedBeaconState = struct {
     }
 
     pub fn recordValidatorSlashing(self: *CachedBeaconState, block_slot: types.primitive.Slot.Type, index: ValidatorIndex) !void {
-        try self.slashings_cache.recordValidatorSlashing(block_slot, index);
+        try self.slashings_cache.recordValidatorSlashing(block_slot, index, null);
     }
 
     pub fn updateSlashingsCacheLatestBlockSlot(self: *CachedBeaconState) !void {
@@ -140,7 +146,7 @@ pub const CachedBeaconState = struct {
     /// Gets the beacon proposer index for a given slot.
     /// For the Fulu fork, this uses `proposer_lookahead` from the state.
     /// For earlier forks, this uses `EpochCache.getBeaconProposer()`.
-    pub fn getBeaconProposer(self: *const CachedBeaconState, slot: types.primitive.Slot.Type) !ValidatorIndex {
+    pub fn getBeaconProposer(self: *const CachedBeaconState, slot: types.primitive.Slot.Type, diag: ?*Diagnostics) !ValidatorIndex {
         const preset_import = @import("preset").preset;
         const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 
@@ -154,7 +160,12 @@ pub const CachedBeaconState = struct {
             const lookahead_end_epoch = current_epoch + preset_import.MIN_SEED_LOOKAHEAD;
 
             if (slot_epoch < lookahead_start_epoch or slot_epoch > lookahead_end_epoch) {
-                return error.SlotOutsideProposerLookahead;
+                try Diagnostics.fail(
+                    diag,
+                    error.SlotOutsideProposerLookahead,
+                    "slot={d} requested_epoch={d} first_epoch={d} last_epoch={d}",
+                    .{ slot, slot_epoch, lookahead_start_epoch, lookahead_end_epoch },
+                );
             }
 
             var proposer_lookahead = try self.state.proposerLookahead();
@@ -164,7 +175,7 @@ pub const CachedBeaconState = struct {
 
             return try proposer_lookahead.get(index);
         }
-        return self.epoch_cache.getBeaconProposer(slot);
+        return self.epoch_cache.getBeaconProposer(slot, diag);
     }
 
     /// Get the previous decision root for the state from the epoch cache.

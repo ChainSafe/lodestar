@@ -95,6 +95,7 @@ export interface GeneratorOptions {
   forkConfig: ChainForkConfig;
   genesisTime: number;
   runner: IRunner;
+  signal?: AbortSignal;
 }
 
 export interface BeaconGeneratorOptions<C extends BeaconClient = BeaconClient> extends GeneratorOptions {

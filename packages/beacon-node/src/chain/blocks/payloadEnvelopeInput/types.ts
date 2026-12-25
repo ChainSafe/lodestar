@@ -1,5 +1,5 @@
 import {ForkName, ForkPostGloas} from "@lodestar/params";
-import {ColumnIndex, RootHex, SignedBeaconBlock, gloas} from "@lodestar/types";
+import {ColumnIndex, RootHex, SignedBeaconBlock, SignedExecutionPayloadEnvelope, gloas} from "@lodestar/types";
 
 export enum PayloadEnvelopeInputSource {
   gossip = "gossip",
@@ -22,9 +22,16 @@ export enum PayloadEnvelopeInputSource {
  * - finalized: below the finalized slot
  * - prune: explicit prune by root
  * - cap: insertion-order backstop cap (MAX_PAYLOAD_ENVELOPE_INPUT_CACHE_SIZE)
+ * - capUnvalidated: cap eviction of an entry whose block is not validated and imported yet, evicted before the rest
  * - invalid: the cached envelope failed import with a definitive invalid verdict
  */
-export type PayloadEnvelopeInputPruneReason = "belowParent" | "finalized" | "remove" | "cap" | "invalid";
+export type PayloadEnvelopeInputPruneReason =
+  | "belowParent"
+  | "finalized"
+  | "remove"
+  | "cap"
+  | "capUnvalidated"
+  | "invalid";
 
 export type SourceMeta = {
   source: PayloadEnvelopeInputSource;
@@ -62,5 +69,5 @@ export type CreateFromBidProps = SourceMeta & {
 };
 
 export type AddPayloadEnvelopeProps = SourceMeta & {
-  envelope: gloas.SignedExecutionPayloadEnvelope;
+  envelope: SignedExecutionPayloadEnvelope;
 };

@@ -7,11 +7,6 @@ import {
   BYTES_PER_CELL,
   ForkName,
   GENESIS_EPOCH,
-  MAX_ATTESTER_SLASHING_SIZE,
-  MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
-  MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE,
-  MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE,
-  MAX_SIGNED_INCLUSION_LIST_SIZE,
   SLOTS_PER_EPOCH,
   ZERO_HASH,
 } from "@lodestar/params";
@@ -25,6 +20,7 @@ import {
   getGossipSSZMaxSize,
   getGossipSSZType,
   gossipTopicAllowPublishToZeroPeers,
+  gossipTopicIgnoreDuplicatePublishError,
   parseGossipTopic,
   stringifyGossipTopic,
 } from "../../../../src/network/gossip/topic.js";
@@ -35,7 +31,7 @@ import {computeMaxGloasDataColumnSidecarSize} from "../../../../src/util/sszByte
 import {getValidPeerId} from "../../../utils/peer.js";
 
 describe("network / gossip / topic", () => {
-  const config = createBeaconConfig({...chainConfig, GLOAS_FORK_EPOCH: 700000, HEZE_FORK_EPOCH: 800000}, ZERO_HASH);
+  const config = createBeaconConfig({...chainConfig, HEZE_FORK_EPOCH: 800000}, ZERO_HASH);
   const encoding = GossipEncoding.ssz_snappy;
   const maxDataColumnSidecarSize = computeMaxGloasDataColumnSidecarSize(config);
   const getMaxSize = (topic: Parameters<typeof getGossipSSZType>[0], cfg = config): number =>
@@ -198,16 +194,6 @@ describe("network / gossip / topic", () => {
         topicStr: "/eth2/a41d57bd/proposer_preferences/ssz_snappy",
       },
     ],
-    [GossipType.inclusion_list]: [
-      {
-        topic: {
-          type: GossipType.inclusion_list,
-          boundary: {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH},
-          encoding,
-        },
-        topicStr: "/eth2/29065f35/inclusion_list/ssz_snappy",
-      },
-    ],
   };
 
   for (const topics of Object.values(testCases)) {
@@ -257,7 +243,7 @@ describe("network / gossip / topic", () => {
     }
   });
 
-  it("should match the preset p2p size bounds for Gloas progressive objects", () => {
+  it("should bound Gloas progressive objects by their ssz max size", () => {
     const boundary = {fork: ForkName.gloas, epoch: config.GLOAS_FORK_EPOCH};
 
     expect({
@@ -279,9 +265,9 @@ describe("network / gossip / topic", () => {
       }),
     }).toEqual({
       [GossipType.beacon_block]: config.MAX_PAYLOAD_SIZE,
-      [GossipType.beacon_aggregate_and_proof]: MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE,
-      [GossipType.attester_slashing]: MAX_ATTESTER_SLASHING_SIZE,
-      [GossipType.execution_payload_bid]: MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE,
+      [GossipType.beacon_aggregate_and_proof]: 16829,
+      [GossipType.attester_slashing]: 2097616,
+      [GossipType.execution_payload_bid]: 196932,
     });
   });
 
@@ -355,6 +341,7 @@ describe("network / gossip / topic", () => {
       {
         ...chainConfig,
         GLOAS_FORK_EPOCH: 700000,
+        GAS_LIMIT_SCHEDULE: [],
         BLOB_SCHEDULE: [
           {EPOCH: 700001, MAX_BLOBS_PER_BLOCK: 32},
           {EPOCH: 700002, MAX_BLOBS_PER_BLOCK: 12},
@@ -387,21 +374,6 @@ describe("network / gossip / topic", () => {
     }
   });
 
-  it("should use the Heze bid size limit post-Heze", () => {
-    const boundary = {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH};
-
-    expect(getMaxSize({type: GossipType.execution_payload_bid, boundary, encoding})).toBe(
-      MAX_SIGNED_EXECUTION_PAYLOAD_BID_SIZE_HEZE
-    );
-  });
-
-  it("should bound inclusion lists by the preset signed inclusion list size", () => {
-    const boundary = {fork: ForkName.heze, epoch: config.HEZE_FORK_EPOCH};
-
-    const topic = {type: GossipType.inclusion_list, boundary, encoding} as const;
-    expect(getGossipSSZMaxSize(topic, config, getGossipSSZType(topic))).toBe(MAX_SIGNED_INCLUSION_LIST_SIZE);
-  });
-
   it("should cap Gloas progressive gossip objects at or below their theoretical SSZ max", () => {
     const boundary = {fork: ForkName.gloas, epoch: config.GLOAS_FORK_EPOCH};
 
@@ -429,9 +401,10 @@ describe("network / gossip / topic", () => {
 
     gossipTopicCache.setTopic(topicStr, topic);
 
-    expect(() =>
-      transform.outboundTransform(topicStr, new Uint8Array(MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE + 1))
-    ).toThrow(`ssz_snappy encoded data length ${MAX_SIGNED_AGGREGATE_AND_PROOF_SIZE + 1}`);
+    const maxSize = ssz.gloas.SignedAggregateAndProof.maxSize;
+    expect(() => transform.outboundTransform(topicStr, new Uint8Array(maxSize + 1))).toThrow(
+      `ssz_snappy encoded data length ${maxSize + 1}`
+    );
   });
 
   describe("getAllowedTopics", () => {
@@ -538,6 +511,14 @@ describe("network / gossip / topic", () => {
           GossipType.light_client_optimistic_update,
         ].sort()
       );
+    });
+  });
+
+  describe("gossipTopicIgnoreDuplicatePublishError", () => {
+    it("throws a duplicate data column publish so it is reported as already published", () => {
+      // publishDataColumnSidecar() turns the duplicate error into `alreadyPublished`. If gossipsub ignores the
+      // duplicate instead, it returns no recipients and the column is reported as a publish to 0 peers
+      expect(gossipTopicIgnoreDuplicatePublishError[GossipType.data_column_sidecar]).toBe(false);
     });
   });
 });

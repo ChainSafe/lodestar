@@ -4,6 +4,11 @@ const afl = @import("afl");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const libraries_only = b.option(
+        bool,
+        "harness-libs-only",
+        "Install the native test libraries and their dependencies without an AFL++ driver",
+    ) orelse false;
 
     const lodestar_z = b.dependency("lodestar_z", .{
         .target = target,
@@ -25,6 +30,11 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+
+    if (libraries_only) {
+        b.installArtifact(dep_blst.artifact("blst"));
+        b.installArtifact(dep_hashtree.artifact("hashtree"));
+    }
 
     // Tool: extract corpus seeds from spec test vectors
     {
@@ -73,6 +83,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "ssz_bitvector" },
         .{ .name = "ssz_bytelist" },
         .{ .name = "ssz_containers" },
+        .{ .name = "ssz_signed_block", .extra_libs = &.{dep_hashtree.artifact("hashtree")} },
         .{ .name = "ssz_lists" },
         .{ .name = "ssz_chunked_leaf_set", .extra_libs = &.{dep_hashtree.artifact("hashtree")} },
         .{ .name = "ssz_nested_opaque_proof", .extra_libs = &.{dep_hashtree.artifact("hashtree")} },
@@ -83,12 +94,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "bls_aggregate_sig", .extra_libs = &.{dep_blst.artifact("blst")} },
     };
 
-    inline for (fuzzers) |fuzzer| {
-        const run_step = b.step(
-            b.fmt("run-{s}", .{fuzzer.name}),
-            b.fmt("Run {s} with afl-fuzz", .{fuzzer.name}),
-        );
-
+    for (fuzzers) |fuzzer| {
         const lib_mod = b.createModule(.{
             .root_source_file = b.path(fuzzer.source(b)),
             .target = target,
@@ -112,14 +118,24 @@ pub fn build(b: *std.Build) void {
             .root_module = lib_mod,
         });
         lib.root_module.stack_check = false;
+        if (libraries_only) {
+            b.installArtifact(lib);
+            continue;
+        }
         lib.root_module.fuzz = true;
 
         const exe = afl.addInstrumentedExe(b, lib, fuzzer.extra_libs);
+        const run_step = b.step(
+            b.fmt("run-{s}", .{fuzzer.name}),
+            b.fmt("Run {s} with afl-fuzz", .{fuzzer.name}),
+        );
+
         const mkdir = b.addSystemCommand(&.{
             "mkdir", "-p",
         });
-        mkdir.addDirectoryArg(
+        mkdir.addDirectoryArg2(
             b.path(b.fmt("afl-out/{s}", .{fuzzer.name})),
+            .{},
         );
         const run = afl.addFuzzerRun(
             b,

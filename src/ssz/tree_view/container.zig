@@ -1,8 +1,10 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const Allocator = std.mem.Allocator;
 const Node = @import("persistent_merkle_tree").Node;
 const Gindex = @import("persistent_merkle_tree").Gindex;
 const isBasicType = @import("../type/type_kind.zig").isBasicType;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 const isFixedType = @import("../type/type_kind.zig").isFixedType;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
@@ -24,6 +26,11 @@ pub fn ContainerTreeView(comptime ST: type) type {
     }
 
     const TreeViewData = @Tuple(&opt_treeview_types);
+    const empty_child_data: TreeViewData = blk: {
+        var data: TreeViewData = undefined;
+        for (0..ST.fields.len) |i| data[i] = null;
+        break :blk data;
+    };
 
     const TreeView = struct {
         allocator: Allocator,
@@ -34,13 +41,16 @@ pub fn ContainerTreeView(comptime ST: type) type {
         /// a tuple of either Optional(Value) for basic type or Optional(ChildTreeView) for composite type
         child_data: TreeViewData,
         /// whether the corresponding child node/data has changed since the last update of the root
-        changed: std.StaticBitSet(ST.fields.len),
+        changed: std.bit_set.Static(ST.fields.len),
         original_nodes: [ST.fields.len]?Node.Id,
         /// View-owned backing for `getFieldRoot` snapshots of dirty basic fields.
         field_root_cache: [ST.fields.len][32]u8,
         pub const SszType = ST;
 
         const Self = @This();
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
@@ -49,10 +59,10 @@ pub fn ContainerTreeView(comptime ST: type) type {
             ptr.* = .{
                 .allocator = allocator,
                 .pool = pool,
-                .child_data = .{null} ** ST.fields.len,
-                .original_nodes = .{null} ** ST.fields.len,
+                .child_data = empty_child_data,
+                .original_nodes = @splat(null),
                 .root = root,
-                .changed = std.StaticBitSet(ST.fields.len).empty,
+                .changed = std.bit_set.Static(ST.fields.len).empty,
                 .field_root_cache = undefined,
             };
             try pool.ref(root);
@@ -84,9 +94,9 @@ pub fn ContainerTreeView(comptime ST: type) type {
             }
 
             // clear self's caches
-            self.child_data = .{null} ** ST.fields.len;
-            self.original_nodes = .{null} ** ST.fields.len;
-            self.changed = std.StaticBitSet(ST.fields.len).empty;
+            self.child_data = empty_child_data;
+            self.original_nodes = @splat(null);
+            self.changed = std.bit_set.Static(ST.fields.len).empty;
 
             return ptr;
         }
@@ -110,7 +120,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
                 // these nodes are unref by root
                 self.original_nodes[i] = null;
             }
-            self.changed = std.StaticBitSet(ST.fields.len).empty;
+            self.changed = std.bit_set.Static(ST.fields.len).empty;
         }
 
         pub fn commit(self: *Self) !void {
@@ -122,9 +132,8 @@ pub fn ContainerTreeView(comptime ST: type) type {
             var indices: [ST.fields.len]usize = undefined;
             // Only basic nodes created by this commit need direct cleanup. Composite roots are
             // borrowed from their child views and must not be released here.
-            var fresh_basic_nodes: [ST.fields.len]Node.Id = undefined;
-            var fresh_basic_count: usize = 0;
-            errdefer self.pool.free(fresh_basic_nodes[0..fresh_basic_count]);
+            var fresh_basic_nodes: BoundedArray(Node.Id, ST.fields.len) = .{};
+            errdefer self.pool.free(fresh_basic_nodes.slice());
 
             var changed_idx: usize = 0;
             inline for (ST.fields, 0..) |field, i| {
@@ -136,8 +145,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
                             self.pool,
                             &child_value,
                         );
-                        fresh_basic_nodes[fresh_basic_count] = child_node;
-                        fresh_basic_count += 1;
+                        fresh_basic_nodes.appendAssumeCapacity(child_node);
                         nodes[changed_idx] = child_node;
                         indices[changed_idx] = i;
                         changed_idx += 1;
@@ -158,7 +166,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
             }
 
             if (changed_idx == 0) {
-                self.changed = std.StaticBitSet(ST.fields.len).empty;
+                self.changed = std.bit_set.Static(ST.fields.len).empty;
                 return;
             }
             const new_root = if (comptime ST.kind == .progressive_container) blk: {
@@ -189,7 +197,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
             // cleanup. At depth zero there is no parent, so keep cleanup armed until the
             // view takes its own reference.
             if (comptime ST.kind == .progressive_container or ST.chunk_depth > 0) {
-                fresh_basic_count = 0;
+                fresh_basic_nodes.clear();
             }
             // This scope disarms the rollback once the view acquires its reference. The
             // remaining publication steps cannot fail.
@@ -197,14 +205,14 @@ pub fn ContainerTreeView(comptime ST: type) type {
                 errdefer if (comptime ST.kind == .progressive_container or ST.chunk_depth > 0) self.pool.unref(new_root);
                 try self.pool.ref(new_root);
             }
-            fresh_basic_count = 0;
+            fresh_basic_nodes.clear();
 
             self.pool.unref(self.root);
             self.root = new_root;
             for (indices[0..changed_idx], nodes[0..changed_idx]) |index, node| {
                 self.original_nodes[index] = node;
             }
-            self.changed = std.StaticBitSet(ST.fields.len).empty;
+            self.changed = std.bit_set.Static(ST.fields.len).empty;
         }
 
         pub fn getRoot(self: *const Self) Node.Id {
@@ -320,32 +328,15 @@ pub fn ContainerTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return try ST.tree.serializeIntoBytes(self.root, self.pool, out);
+            return try ST.tree.toBytes(self.root, self.pool, out);
         }
 
         /// Get the serialized size of this tree view.
         pub fn serializedSize(self: *Self) !usize {
             try self.commit();
-            if (comptime isFixedType(ST)) {
-                return ST.fixed_size;
-            } else {
-                return ST.tree.serializedSize(self.root, self.pool);
-            }
-        }
-
-        pub fn deserialize(allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !*Self {
-            const root = try ST.tree.deserializeFromBytes(pool, bytes);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            const self = try Self.init(allocator, pool, root);
-            return self;
+            return ST.tree.serializedSize(self.root, self.pool);
         }
 
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
@@ -386,7 +377,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
             const ChildST = ST.getFieldType(field_name);
             if (comptime isBasicType(ChildST)) {
                 if (self.child_data[field_index]) |child_value| {
-                    try ChildST.hashTreeRoot(&child_value, &self.field_root_cache[field_index]);
+                    try ChildST.value.hashTreeRoot(&child_value, &self.field_root_cache[field_index]);
                     return &self.field_root_cache[field_index];
                 }
                 const node = try self.root.getNode(self.pool, comptime ST.getFieldGindex(field_name));
@@ -436,8 +427,20 @@ pub fn ContainerTreeView(comptime ST: type) type {
             }
         }
 
-        /// Get a field value as an SSZ value type (copied out).
-        pub fn getValue(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
+        /// Copies a fixed-size field into `out`, which owns no memory.
+        pub fn getValue(self: *Self, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
+            if (comptime !isFixedType(ST.getFieldType(field_name))) @compileError("variable-size field " ++ field_name ++ ": use getValueAlloc");
+            return self.copyFieldValue(undefined, field_name, out);
+        }
+
+        /// Caller owns `out`: initialize it with `init` before the call and deinitialize it after
+        /// success or error.
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
+            if (comptime isFixedType(ST.getFieldType(field_name))) @compileError("fixed-size field " ++ field_name ++ ": use getValue");
+            return self.copyFieldValue(allocator, field_name, out);
+        }
+
+        fn copyFieldValue(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
             comptime {
                 @setEvalBranchQuota(20000);
             }
@@ -489,7 +492,7 @@ pub fn StructContainerTreeView(comptime ST: type) type {
         /// Cached copy of the deserialized struct. Mutated in place by `set`.
         value: T,
         /// Bit per field; tracks whether `value` diverges from `root`.
-        changed: std.StaticBitSet(ST.chunk_count),
+        changed: std.bit_set.Static(ST.chunk_count),
         /// Stable backing store for `getFieldRoot` return pointers. The hash
         /// is computed in place here so we can return `*const [32]u8` without
         /// allocating a temporary PMT slot per call (which previously leaked).
@@ -498,6 +501,9 @@ pub fn StructContainerTreeView(comptime ST: type) type {
         pub const SszType = ST;
 
         const Self = @This();
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
@@ -508,9 +514,10 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             ptr.allocator = allocator;
             ptr.pool = pool;
             ptr.root = root;
-            ptr.changed = std.StaticBitSet(ST.chunk_count).empty;
+            ptr.changed = std.bit_set.Static(ST.chunk_count).empty;
             ptr.field_root_cache = undefined;
             try pool.ref(root);
+            pool.struct_container_tree_views.add(@sizeOf(Self));
             return ptr;
         }
 
@@ -526,7 +533,7 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             ptr.allocator = self.allocator;
             ptr.pool = self.pool;
             ptr.root = self.root;
-            ptr.changed = std.StaticBitSet(ST.chunk_count).empty;
+            ptr.changed = std.bit_set.Static(ST.chunk_count).empty;
 
             if (opts.transfer_cache and self.changed.count() == 0) {
                 ptr.value = self.value;
@@ -535,14 +542,16 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             }
             if (opts.transfer_cache and self.changed.count() != 0) {
                 self.value = ptr.value;
-                self.changed = std.StaticBitSet(ST.chunk_count).empty;
+                self.changed = std.bit_set.Static(ST.chunk_count).empty;
             }
 
+            self.pool.struct_container_tree_views.add(@sizeOf(Self));
             return ptr;
         }
 
         pub fn deinit(self: *Self) void {
             self.pool.unref(self.root);
+            self.pool.struct_container_tree_views.remove(@sizeOf(Self));
             self.allocator.destroy(self);
         }
 
@@ -553,7 +562,7 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             try self.pool.ref(new_root);
             self.pool.unref(self.root);
             self.root = new_root;
-            self.changed = std.StaticBitSet(ST.chunk_count).empty;
+            self.changed = std.bit_set.Static(ST.chunk_count).empty;
         }
 
         pub fn getRoot(self: *const Self) Node.Id {
@@ -570,12 +579,6 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             return self.root.getRoot(self.pool);
         }
 
-        /// `hashTreeRoot`, with lazy chunked leaves hashed in parallel on `io`.
-        pub fn hashTreeRootParallel(self: *Self, io: std.Io) !*const [32]u8 {
-            try self.commit();
-            return try self.root.getRootParallel(self.pool, io);
-        }
-
         pub fn getFieldRoot(self: *Self, comptime field_name: []const u8) !*const [32]u8 {
             const ChildST = ST.getFieldType(field_name);
             const field_index = comptime ST.getFieldIndex(field_name);
@@ -590,22 +593,10 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             return &self.field_root_cache[field_index];
         }
 
-        pub fn deserialize(allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !*Self {
-            const root = try ST.tree.deserializeFromBytes(pool, bytes);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
             _ = allocator;
             try self.commit();
-            try ST.clone(&self.value, out);
+            try ST.value.clone(&self.value, out);
         }
 
         pub fn Field(comptime field_name: []const u8) type {
@@ -632,8 +623,7 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             self.changed.set(idx);
         }
 
-        pub fn getValue(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
-            _ = allocator;
+        pub fn getValue(self: *Self, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
             out.* = try self.get(field_name);
         }
 
@@ -641,12 +631,12 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             try self.set(field_name, value.*);
         }
 
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return ST.serializeIntoBytes(&self.value, out);
+            return ST.value.toBytes(&self.value, out);
         }
 
-        pub fn serializedSize(_: *const Self) usize {
+        pub fn serializedSize(_: *const Self) !usize {
             return ST.fixed_size;
         }
     };

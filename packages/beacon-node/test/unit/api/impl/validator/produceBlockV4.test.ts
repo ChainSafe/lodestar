@@ -111,11 +111,44 @@ describe("api/validator - produceBlockV4", () => {
     expect(modules.chain.executionPayloadBidPool.getBestBid).toHaveBeenCalledWith(
       slot,
       parentBlock.executionPayloadBlockHash,
-      parentBlock.blockRoot
+      parentBlock.blockRoot,
+      expect.any(Function)
     );
     expect(modules.chain.produceBlock).toHaveBeenCalledTimes(2);
     expect(block).toEqual(bidBlock);
     expect(meta.version).toBe(ForkName.gloas);
+  });
+
+  it("checks builder bans before reading the pooled p2p bid of an eligible builder", async () => {
+    modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
+    modules.chain.builderCircuitBreaker.isBuilderBanned.mockImplementation((builderIndex) => builderIndex === 42);
+    modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(null);
+
+    const {data: block} = await api.produceBlockV4({
+      slot,
+      randaoReveal,
+      graffiti,
+      feeRecipient,
+      includePayload: false,
+      builderConfig: getBuilderConfig(),
+    });
+
+    expect(modules.chain.builderCircuitBreaker.updateBans).toHaveBeenCalledWith(slot);
+    expect(modules.chain.builderCircuitBreaker.updateBans.mock.invocationCallOrder[0]).toBeGreaterThan(
+      modules.chain.getProposerHead.mock.invocationCallOrder[0]
+    );
+    expect(modules.chain.builderCircuitBreaker.updateBans.mock.invocationCallOrder[0]).toBeLessThan(
+      modules.chain.executionPayloadBidPool.getBestBid.mock.invocationCallOrder[0]
+    );
+    const getBestBidCalls = modules.chain.executionPayloadBidPool.getBestBid.mock.calls;
+    expect(getBestBidCalls.length).toBe(2);
+    for (const [index, call] of getBestBidCalls.entries()) {
+      const isEligible = call[3];
+      expect(isEligible?.(42), `banned builder eligible in pool read ${index}`).toBe(false);
+      expect(isEligible?.(7), `builder not eligible in pool read ${index}`).toBe(true);
+    }
+    expect(modules.chain.builderCircuitBreaker.isBuilderBanned).toHaveBeenCalledWith(42, slot);
+    expect(block).toEqual(engineBlock);
   });
 
   it("picks local block when local payload value is higher", async () => {
@@ -634,6 +667,43 @@ describe("api/validator - produceBlockV4", () => {
     expect(block).toEqual(bidBlock);
   });
 
+  it("ignores a builder API bid from a banned builder", async () => {
+    const builderUrl = "https://builder.example.com";
+    const entry = {
+      url: new TextEncoder().encode(builderUrl),
+      auth: ssz.gloas.SignedBuilderRequestAuth.defaultValue(),
+      builderPubkeys: [],
+      maxExecutionPayment: 0n,
+      minBid: 0n,
+      builderBoostFactor: 100n,
+    };
+    const apiBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
+    apiBid.message.value = 2;
+    apiBid.message.builderIndex = 7;
+
+    modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
+    modules.chain.builderCircuitBreaker.isBuilderBanned.mockImplementation((builderIndex) => builderIndex === 7);
+    modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
+    modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
+    vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+    modules.chain.builderApiClient.getExecutionPayloadBids.mockResolvedValue([
+      {url: builderUrl, entry, signedBid: apiBid, receivedMs: 0},
+    ]);
+
+    const {data: block} = await api.produceBlockV4({
+      slot,
+      randaoReveal,
+      graffiti,
+      feeRecipient,
+      includePayload: false,
+      builderConfig: {minBid: 0n, builderBoostFactor: 100n, builders: [entry]},
+    });
+
+    expect(validateBuilderApiExecutionPayloadBid).not.toHaveBeenCalled();
+    expect(modules.chain.produceBlock).toHaveBeenCalledWith(expect.objectContaining({builderBid}));
+    expect(block).toEqual(bidBlock);
+  });
+
   it("ignores a p2p bid below the configured min bid", async () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
     // Bid total payment is 1 gwei, below the configured floor of 2 gwei
@@ -807,6 +877,23 @@ describe("api/validator - produceBlockV4", () => {
     } else {
       expect(modules.chain.persistExecutionPayloadEnvelope).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([slot, slot + 1])("rejects a slot at or before the proposer head (parent slot %i)", async (parentSlot) => {
+    modules.chain.getProposerHead.mockReturnValue({...parentBlock, slot: parentSlot});
+
+    await expect(
+      api.produceBlockV4({
+        slot,
+        randaoReveal,
+        graffiti,
+        feeRecipient,
+        includePayload: false,
+        builderConfig: getBuilderConfig(),
+      })
+    ).rejects.toMatchObject({statusCode: 400});
+
+    expect(modules.chain.regen.getBlockSlotState).not.toHaveBeenCalled();
   });
 
   it("rejects block production if parent block is optimistic", async () => {

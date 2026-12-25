@@ -196,17 +196,17 @@ export class Simulation {
     process.removeAllListeners("SIGTERM");
     process.removeAllListeners("SIGINT");
     this.logger.info(`Simulation environment "${this.options.id}" is stopping: ${message}`);
+    if (this.runTimeout) {
+      clearTimeout(this.runTimeout);
+    }
+    // Abort event streams and pending API requests before shutting down nodes
+    this.options.controller.abort();
     await this.tracker.stop({dumpStores: true});
     await Promise.all(this.nodes.map((node) => node.validator?.job.stop()));
     await Promise.all(this.nodes.map((node) => node.beacon.job.stop()));
     await Promise.all(this.nodes.map((node) => node.execution.job.stop()));
     await this.externalSigner.stop();
     await this.runner.stop();
-    this.options.controller.abort();
-
-    if (this.runTimeout) {
-      clearTimeout(this.runTimeout);
-    }
 
     if (this.tracker.getErrorCount() > 0) {
       this.tracker.reporter.summary();
@@ -247,6 +247,7 @@ export class Simulation {
       runner: this.runner,
       address: "0.0.0.0",
       genesisTime: this.options.genesisTime + this.forkConfig.GENESIS_DELAY,
+      signal: this.options.controller.signal,
     };
 
     // Execution Node

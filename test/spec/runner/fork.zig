@@ -10,6 +10,7 @@ const upgradeStateToElectra = state_transition.upgradeStateToElectra;
 const upgradeStateToFulu = state_transition.upgradeStateToFulu;
 const upgradeStateToGloas = state_transition.upgradeStateToGloas;
 const upgradeStateToHeze = state_transition.upgradeStateToHeze;
+const upgradeStateToIzar = state_transition.upgradeStateToIzar;
 const TestCachedBeaconState = state_transition.test_utils.TestCachedBeaconState;
 const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const test_case = @import("../test_case.zig");
@@ -30,7 +31,7 @@ const Allocator = std.mem.Allocator;
 pub fn TestCase(comptime target_fork: ForkSeq) type {
     comptime {
         switch (target_fork) {
-            .altair, .bellatrix, .capella, .deneb, .electra, .fulu, .gloas, .heze => {},
+            .altair, .bellatrix, .capella, .deneb, .electra, .fulu, .gloas, .heze, .izar => {},
             else => @compileError("fork tests are not defined for " ++ @tagName(target_fork)),
         }
     }
@@ -84,17 +85,18 @@ pub fn TestCase(comptime target_fork: ForkSeq) type {
 
         fn runTest(self: *Self) !void {
             if (self.post) |expected| {
-                try self.upgrade();
+                try self.upgrade(null);
                 try expectEqualBeaconStates(expected, self.pre.cached_state.state);
             } else {
-                self.upgrade() catch |err| {
-                    return test_case.expectConsensusInvalid(err);
+                var diagnostics: state_transition.Diagnostics = .{};
+                self.upgrade(&diagnostics) catch |err| {
+                    return test_case.expectConsensusDiagnostic(err, &diagnostics);
                 };
                 return error.ExpectedError;
             }
         }
 
-        fn upgrade(self: *Self) !void {
+        fn upgrade(self: *Self, diag: ?*state_transition.Diagnostics) !void {
             const cached_state = self.pre.cached_state;
             const config = cached_state.config;
             const epoch_cache = cached_state.epoch_cache;
@@ -106,6 +108,7 @@ pub fn TestCase(comptime target_fork: ForkSeq) type {
                         config,
                         epoch_cache,
                         try cached_state.state.tryCastToFork(.phase0),
+                        diag,
                     );
                     cached_state.state.* = .{ .altair = upgraded.inner };
                 },
@@ -150,6 +153,7 @@ pub fn TestCase(comptime target_fork: ForkSeq) type {
                         config,
                         epoch_cache,
                         try cached_state.state.tryCastToFork(.electra),
+                        diag,
                     );
                     cached_state.state.* = .{ .fulu = upgraded.inner };
                 },
@@ -160,16 +164,17 @@ pub fn TestCase(comptime target_fork: ForkSeq) type {
                         config,
                         epoch_cache,
                         try cached_state.state.tryCastToFork(.fulu),
+                        diag,
                     );
                     cached_state.state.* = .{ .gloas = upgraded.inner };
                 },
                 .heze => {
-                    const upgraded = try upgradeStateToHeze(
-                        self.pre.allocator,
-                        config,
-                        try cached_state.state.tryCastToFork(.gloas),
-                    );
+                    const upgraded = try upgradeStateToHeze(config, try cached_state.state.tryCastToFork(.gloas));
                     cached_state.state.* = .{ .heze = upgraded.inner };
+                },
+                .izar => {
+                    const upgraded = try upgradeStateToIzar(config, try cached_state.state.tryCastToFork(.heze));
+                    cached_state.state.* = .{ .izar = upgraded.inner };
                 },
                 else => unreachable,
             }
@@ -203,6 +208,7 @@ fn previousFork(target: ForkSeq) ForkSeq {
         .fulu => .electra,
         .gloas => .fulu,
         .heze => .gloas,
+        .izar => .heze,
         else => @compileError("Unsupported fork transition for " ++ @tagName(target)),
     };
 }

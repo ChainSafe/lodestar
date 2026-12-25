@@ -12,6 +12,8 @@ import {LogLevel, defer} from "@lodestar/utils";
 import {ChainEvent} from "../../../src/chain/emitter.js";
 import {INetworkCore} from "../../../src/network/core/types.js";
 import {NetworkEvent, NetworkEventBus} from "../../../src/network/events.js";
+import {GossipType} from "../../../src/network/gossip/interface.js";
+import {stringifyGossipTopic} from "../../../src/network/gossip/topic.js";
 import {Network} from "../../../src/network/network.js";
 import {defaultNetworkOptions} from "../../../src/network/options.js";
 import {AggregatorTracker} from "../../../src/network/processor/aggregatorTracker.js";
@@ -29,7 +31,7 @@ async function fixture(close: () => Promise<void>, config = createBeaconConfig(d
   const chain = {...getMockedBeaconChain(), clock, config, getStatus: vi.fn(() => ssz.fulu.Status.defaultValue())};
   const events = new NetworkEventBus();
   const aggregatorTracker = new AggregatorTracker();
-  const publishGossip = vi.fn(async () => 0);
+  const publishGossip = vi.fn<INetworkCore["publishGossip"]>().mockResolvedValue(0);
   const updateStatus = vi.fn<INetworkCore["updateStatus"]>().mockResolvedValue(undefined);
   const setTargetGroupCount = vi.fn<INetworkCore["setTargetGroupCount"]>().mockResolvedValue(undefined);
   const core = {close, publishGossip, updateStatus, setTargetGroupCount} as unknown as INetworkCore;
@@ -194,7 +196,14 @@ describe("network publication completion", () => {
       );
       const {network, clock, publishGossip} = await fixture(async () => {}, config);
       clock.setSlot(3 * SLOTS_PER_EPOCH);
-      const publications = Array.from({length: 6}, () => defer<number>());
+      // At epoch 3, Capella expires two epochs after Deneb and Heze enters the two-epoch lookahead.
+      const expectedTopics = [1, 2, 3, 4, 5].map((epoch) =>
+        stringifyGossipTopic(config, {
+          type: GossipType.bls_to_execution_change,
+          boundary: config.getForkBoundaryAtEpoch(epoch),
+        })
+      );
+      const publications = expectedTopics.map(() => defer<number>());
       for (const publication of publications) publishGossip.mockReturnValueOnce(publication.promise);
       const finished = vi.fn();
       const published = network.publishBlsToExecutionChange(ssz.capella.SignedBLSToExecutionChange.defaultValue());
@@ -203,10 +212,10 @@ describe("network publication completion", () => {
         if (firstFails) publications[0].reject(new Error("first fork refused"));
         else publications[0].resolve(3);
         await yieldToIO();
-        expect(publishGossip).toHaveBeenCalledTimes(6);
+        expect(publishGossip.mock.calls.map(([topic]) => topic)).toEqual(expectedTopics);
         expect(finished).not.toHaveBeenCalled();
-        for (const index of [4, 2, 5, 3]) {
-          if (index === 5 && !lastFails) publications[index].resolve(4);
+        for (const index of [3, 4, 2]) {
+          if (index === 4 && !lastFails) publications[index].resolve(4);
           else publications[index].reject(new Error(`fork ${index} refused`));
           await yieldToIO();
           expect(finished, `publication 1 is still pending after settling ${index}`).not.toHaveBeenCalled();
@@ -221,4 +230,60 @@ describe("network publication completion", () => {
       }
     }
   );
+});
+
+describe("operation publication topic", () => {
+  const currentEpoch = 10;
+  const getConfig = (gloasForkEpoch: number) =>
+    createBeaconConfig(
+      {
+        ...defaultConfig,
+        ALTAIR_FORK_EPOCH: 0,
+        BELLATRIX_FORK_EPOCH: 0,
+        CAPELLA_FORK_EPOCH: 1,
+        DENEB_FORK_EPOCH: 2,
+        ELECTRA_FORK_EPOCH: 3,
+        FULU_FORK_EPOCH: 4,
+        GLOAS_FORK_EPOCH: gloasForkEpoch,
+        HEZE_FORK_EPOCH: Infinity,
+        GAS_LIMIT_SCHEDULE: [],
+      },
+      new Uint8Array(32)
+    );
+  const exit = ssz.phase0.SignedVoluntaryExit.defaultValue();
+  exit.message.epoch = 1;
+
+  describe.each([
+    {name: "no upcoming fork", gloasForkEpoch: Infinity},
+    {name: "upcoming fork within lookahead", gloasForkEpoch: currentEpoch + 1},
+  ])("$name", ({gloasForkEpoch}) => {
+    it.each([
+      {type: GossipType.voluntary_exit, publish: (network: Network) => network.publishVoluntaryExit(exit)},
+      {
+        type: GossipType.proposer_slashing,
+        publish: (network: Network) => network.publishProposerSlashing(ssz.phase0.ProposerSlashing.defaultValue()),
+      },
+      {
+        type: GossipType.attester_slashing,
+        publish: (network: Network) => network.publishAttesterSlashing(ssz.electra.AttesterSlashing.defaultValue()),
+      },
+    ] as const)("publishes $type referencing a past fork on the current fork topic", async ({type, publish}) => {
+      const config = getConfig(gloasForkEpoch);
+      const {network, clock, publishGossip} = await fixture(async () => {}, config);
+      clock.setSlot(currentEpoch * SLOTS_PER_EPOCH);
+      try {
+        await publish(network);
+        const boundary = config.getForkBoundaryAtEpoch(currentEpoch);
+        expect(boundary.fork).toBe(ForkName.fulu);
+        expect(publishGossip).toHaveBeenCalledOnce();
+        expect(publishGossip).toHaveBeenCalledWith(
+          stringifyGossipTopic(config, {type, boundary}),
+          expect.any(Uint8Array),
+          expect.anything()
+        );
+      } finally {
+        await network.close();
+      }
+    });
+  });
 });

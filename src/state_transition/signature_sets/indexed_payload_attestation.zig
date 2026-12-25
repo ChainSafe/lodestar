@@ -1,3 +1,4 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const std = @import("std");
 const ForkTypes = @import("fork_types").ForkTypes;
 const bls = @import("bls");
@@ -28,13 +29,11 @@ pub fn getIndexedPayloadAttestationSignatureSet(
     epoch_cache: *const EpochCache,
     indexed_payload_attestation: *const ForkTypes(fork).IndexedPayloadAttestation.Type,
     pubkeys: []PublicKey,
+    diag: ?*Diagnostics,
 ) !AggregatedSignatureSet {
     const attesting_indices = indexed_payload_attestation.attesting_indices.items;
 
-    epoch_cache.pubkey_cache.getPubkeys(io, attesting_indices, pubkeys) catch |err| switch (err) {
-        error.InvalidIndex => return error.PubkeyNotFound,
-        else => return err,
-    };
+    try epoch_cache.pubkey_cache.getParticipantPubkeys(io, attesting_indices, pubkeys, diag);
 
     var signing_root: Root = undefined;
     try getPayloadAttestationDataSigningRoot(fork, config, &indexed_payload_attestation.data, &signing_root);

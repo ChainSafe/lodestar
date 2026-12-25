@@ -61,6 +61,7 @@ export type BaseNetworkInit = {
   config: BeaconConfig;
   privateKey: PrivateKey;
   peerStoreDir: string | undefined;
+  metadataFile: string | undefined;
   logger: LoggerNode;
   metricsRegistry: RegistryMetricCreator | null;
   clock: IClock;
@@ -81,9 +82,7 @@ function formatActiveResources(): string {
 }
 
 /**
- * This class is meant to work both:
- * - In a libp2p worker
- * - In the main thread
+ * This class runs in the libp2p worker.
  *
  * libp2p holds the reference to the TCP transport socket. libp2p is in a worker, what components
  * must be in a worker too?
@@ -144,6 +143,7 @@ export class NetworkCore implements INetworkCore {
     config,
     privateKey,
     peerStoreDir,
+    metadataFile,
     logger,
     metricsRegistry,
     events,
@@ -177,7 +177,7 @@ export class NetworkCore implements INetworkCore {
       config,
       custodyConfig: new CustodyConfig({nodeId, config, initialCustodyGroupCount}),
     };
-    const metadata = new MetadataController({}, {networkConfig, logger, onSetValue: onMetadataSetValue});
+    const metadata = new MetadataController({metadataFile}, {networkConfig, logger, onSetValue: onMetadataSetValue});
 
     const reqResp = new ReqRespBeaconNode(
       {
@@ -496,7 +496,7 @@ export class NetworkCore implements INetworkCore {
         (peerData.status as fulu.Status).earliestAvailableSlot ?? 0;
     }
     return {
-      ...formatNodePeer(peerIdStr, connections),
+      ...formatNodePeer(peerIdStr, connections, peerData?.enr?.txt),
       agentVersion: peerData?.agentVersion ?? "NA",
       status: peerData?.status ? sszTypesFor(fork).Status.toJson(peerData.status) : null,
       metadata: peerData?.metadata ? sszTypesFor(fork).Metadata.toJson(peerData.metadata) : null,
@@ -562,8 +562,8 @@ export class NetworkCore implements INetworkCore {
    */
   private onEpoch = async (epoch: Epoch): Promise<void> => {
     try {
-      // Compute prev and next fork boundary shifted, so next boundary is still next at forkEpoch + FORK_EPOCH_LOOKAHEAD
-      const activeBoundaries = getActiveForkBoundaries(this.config, epoch);
+      // Include the boundary that expires this epoch so we can unsubscribe its topics.
+      const activeBoundaries = getActiveForkBoundaries(this.config, epoch - 1, epoch);
       for (let i = 0; i < activeBoundaries.length; i++) {
         // Only when a new fork boundary is scheduled post this one
         if (activeBoundaries[i + 1] !== undefined) {

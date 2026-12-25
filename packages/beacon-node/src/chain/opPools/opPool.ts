@@ -1,6 +1,7 @@
 import {BeaconConfig} from "@lodestar/config";
 import {
   BLS_WITHDRAWAL_PREFIX,
+  FAR_FUTURE_EPOCH,
   ForkName,
   ForkSeq,
   MAX_ATTESTER_SLASHINGS,
@@ -17,6 +18,7 @@ import {
   getAttesterSlashableIndices,
   getAttesterSlashingSignatureSets,
   getProposerSlashingSignatureSets,
+  getValidatorFromStateBytes,
 } from "@lodestar/state-transition";
 import {
   AttesterSlashing,
@@ -30,7 +32,7 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
-import {byteArrayEquals, fromHex, toHex, toRootHex} from "@lodestar/utils";
+import {byteArrayEquals, fromHex, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {SignedBLSToExecutionChangeVersioned} from "../../util/types.js";
@@ -38,6 +40,7 @@ import {IBlsVerifier} from "../bls/interface.js";
 import {BlockType} from "../interface.js";
 import {BlockProductionStep} from "../produceBlock/produceBlockBody.js";
 import {
+  attesterSlashingsDisabledAtSlot,
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
   isValidBlsToExecutionChangeForBlockInclusion,
@@ -67,7 +70,10 @@ export class OpPool {
   /** Map of validator index -> SignedBLSToExecutionChange */
   private readonly blsToExecutionChanges = new Map<ValidatorIndex, SignedBLSToExecutionChangeVersioned>();
 
-  constructor(private readonly config: BeaconConfig) {}
+  constructor(
+    private readonly config: BeaconConfig,
+    private readonly rejectAttesterSlashings = true
+  ) {}
 
   // Getters for metrics
 
@@ -144,13 +150,11 @@ export class OpPool {
         Array.from(this.attesterSlashings.entries()).map(([key, value]) => ({
           key: fromHex(key),
           value: value.attesterSlashing,
-        })),
-        toHex
+        }))
       ),
       persistDiff(
         db.proposerSlashing,
         Array.from(this.proposerSlashings.entries()).map(([key, value]) => ({key, value: value.proposerSlashing})),
-        (index) => index,
         // A slashing invalidated by a fork may remain on disk after eviction from the pool.
         // A new valid slashing for that validator has the same database key, so comparing
         // keys alone would retain the invalid slashing and lose the replacement on restart.
@@ -158,13 +162,13 @@ export class OpPool {
       ),
       persistDiff(
         db.voluntaryExit,
-        Array.from(this.voluntaryExits.entries()).map(([key, value]) => ({key, value})),
-        (index) => index
+        Array.from(this.voluntaryExits.entries()).map(([key, value]) => ({key, value}))
       ),
       persistDiff(
         db.blsToExecutionChange,
         Array.from(this.blsToExecutionChanges.entries()).map(([key, value]) => ({key, value})),
-        (index) => index
+        // The API accepts a new change for a validator that already has one, it must replace the persisted change
+        {updateExisting: true}
       ),
     ]);
   }
@@ -290,10 +294,15 @@ export class OpPool {
     const endAttesterSlashings = stepsMetrics?.startTimer();
     const attesterSlashings: AttesterSlashing[] = [];
     const maxAttesterSlashings = stateFork >= ForkSeq.electra ? MAX_ATTESTER_SLASHINGS_ELECTRA : MAX_ATTESTER_SLASHINGS;
+    const skipAttesterSlashings =
+      this.rejectAttesterSlashings && attesterSlashingsDisabledAtSlot(this.config, state.slot);
     for (const [key, attesterSlashing] of this.attesterSlashings) {
       const domains = getAttesterSlashingSignatureDomains(this.config, state.slot, attesterSlashing.attesterSlashing);
       if (!attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))) {
         this.attesterSlashings.delete(key);
+        continue;
+      }
+      if (skipAttesterSlashings) {
         continue;
       }
       /** Indices slashable in this attester slashing */
@@ -389,12 +398,19 @@ export class OpPool {
   }
 
   /**
-   * Prune all types of transactions given the latest head state
+   * Prune all types of transactions given the latest head state and the finalized checkpoint state.
+   * `finalizedState` is only needed to prune voluntary exits, and may be null when there are none.
    */
-  pruneAll(headBlock: SignedBeaconBlock, headState: IBeaconStateView): void {
+  pruneAll(
+    headBlock: SignedBeaconBlock,
+    headState: IBeaconStateView,
+    finalizedState: IBeaconStateView | Uint8Array | null
+  ): void {
     this.pruneAttesterSlashings(headState);
     this.pruneProposerSlashings(headState);
-    this.pruneVoluntaryExits(headState);
+    if (finalizedState !== null) {
+      this.pruneVoluntaryExits(finalizedState);
+    }
     this.pruneBlsToExecutionChanges(headBlock, headState);
   }
 
@@ -438,21 +454,23 @@ export class OpPool {
 
   /**
    * Call after finalizing
-   * Prune if validator has already exited at or before the finalized checkpoint of the head.
+   * Prune if validator has already exited in the finalized state, so an exit included only in a block that is later
+   * orphaned stays in the pool. The finalized state may be serialized bytes if it is not in memory.
+   *
+   * Exits are not pruned by fork: from Deneb the signature domain is fixed to Capella (EIP-7044), so a fork transition
+   * cannot invalidate an exit verified at a Deneb+ state. Exits verified with a pre-Capella domain before crossing into
+   * Deneb are not handled, as only chains that cross the Deneb fork are affected.
    */
-  private pruneVoluntaryExits(headState: IBeaconStateView): void {
-    const headStateFork = this.config.getForkSeq(headState.slot);
-    const finalizedEpoch = headState.finalizedCheckpoint.epoch;
-
+  private pruneVoluntaryExits(finalizedState: IBeaconStateView | Uint8Array): void {
     for (const [key, voluntaryExit] of this.voluntaryExits.entries()) {
-      // VoluntaryExit messages signed in the previous fork become invalid and can never be included in any future
-      // block, so just drop as the head state advances into the next fork.
-      if (this.config.getForkSeq(computeStartSlotAtEpoch(voluntaryExit.message.epoch)) < headStateFork) {
-        this.voluntaryExits.delete(key);
-      }
-
-      // TODO: Improve this simplistic condition
-      if (voluntaryExit.message.epoch <= finalizedEpoch) {
+      const {validatorIndex} = voluntaryExit.message;
+      const finalizedValidator =
+        finalizedState instanceof Uint8Array
+          ? getValidatorFromStateBytes(this.config, finalizedState, validatorIndex)
+          : validatorIndex < finalizedState.validatorCount
+            ? finalizedState.getValidator(validatorIndex)
+            : null;
+      if (finalizedValidator !== null && finalizedValidator.exitEpoch !== FAR_FUTURE_EPOCH) {
         this.voluntaryExits.delete(key);
       }
     }

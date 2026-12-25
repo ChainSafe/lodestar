@@ -45,10 +45,10 @@ pub const Withdrawal = gloas.Withdrawal;
 pub const Withdrawals = gloas.Withdrawals;
 pub const BLSToExecutionChange = gloas.BLSToExecutionChange;
 pub const SignedBLSToExecutionChange = gloas.SignedBLSToExecutionChange;
-pub const SignedBLSToExecutionChanges = gloas.SignedBLSToExecutionChanges;
+pub const BLSToExecutionChanges = gloas.BLSToExecutionChanges;
 pub const HistoricalSummary = gloas.HistoricalSummary;
 pub const BlobIdentifier = gloas.BlobIdentifier;
-pub const BlobKzgCommitments = gloas.BlobKzgCommitments;
+pub const BlobKZGCommitments = gloas.BlobKZGCommitments;
 pub const PendingDeposit = gloas.PendingDeposit;
 pub const PendingPartialWithdrawal = gloas.PendingPartialWithdrawal;
 pub const PendingConsolidation = gloas.PendingConsolidation;
@@ -65,7 +65,42 @@ pub const WithdrawalRequests = gloas.WithdrawalRequests;
 pub const ConsolidationRequests = gloas.ConsolidationRequests;
 pub const BuilderDepositRequests = gloas.BuilderDepositRequests;
 pub const BuilderExitRequests = gloas.BuilderExitRequests;
-pub const ExecutionRequests = gloas.ExecutionRequests;
+pub const ValidatorPQRegistrationRequest = ssz.FixedContainerType(struct {
+    source_address: p.ExecutionAddress,
+    validator_pubkey: p.BLSPubkey,
+    pq_data: p.Bytes80,
+    sweep_threshold: p.Uint16,
+});
+pub const ValidatorPQRegistrationRequests = ssz.FixedProgressiveListType(ValidatorPQRegistrationRequest, .{ .limit = preset.MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD });
+pub const ValidatorPQRegistration = ssz.StructContainerType(struct {
+    validator_index: p.ValidatorIndex,
+    pq_data: p.Bytes80,
+    target_index: p.ValidatorIndex,
+    sweep_threshold: p.Uint16,
+    slot: p.Slot,
+});
+pub const ValidatorPQRegistrations = ssz.FixedProgressiveListType(ValidatorPQRegistration, .{});
+pub const BuilderPQRegistrationRequest = ssz.FixedContainerType(struct {
+    source_address: p.ExecutionAddress,
+    builder_pubkey: p.BLSPubkey,
+    pq_data: p.Bytes40,
+});
+pub const BuilderPQRegistrationRequests = ssz.FixedProgressiveListType(BuilderPQRegistrationRequest, .{ .limit = preset.MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD });
+pub const BuilderPQRegistration = ssz.StructContainerType(struct {
+    builder_pubkey: p.BLSPubkey,
+    pq_data: p.Bytes40,
+    slot: p.Slot,
+});
+pub const BuilderPQRegistrations = ssz.FixedProgressiveListType(BuilderPQRegistration, .{});
+pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
+    deposits: DepositRequests,
+    withdrawals: WithdrawalRequests,
+    consolidations: ConsolidationRequests,
+    builder_deposits: BuilderDepositRequests,
+    builder_exits: BuilderExitRequests,
+    validator_pq_registrations: ValidatorPQRegistrationRequests,
+    builder_pq_registrations: BuilderPQRegistrationRequests,
+}, &@as([7]u1, @splat(1)));
 pub const SingleAttestation = gloas.SingleAttestation;
 pub const AggregationBits = gloas.AggregationBits;
 pub const AttestingIndices = gloas.AttestingIndices;
@@ -83,7 +118,12 @@ pub const BlockAccessList = gloas.BlockAccessList;
 pub const Transaction = gloas.Transaction;
 pub const Transactions = gloas.Transactions;
 pub const ExecutionPayload = gloas.ExecutionPayload;
-pub const NewPayloadRequest = gloas.NewPayloadRequest;
+pub const NewPayloadRequest = ssz.VariableProgressiveContainerType(struct {
+    execution_payload: ExecutionPayload,
+    versioned_hashes: VersionedHashes,
+    parent_beacon_block_root: p.Root,
+    execution_requests: ExecutionRequests,
+}, &@as([4]u1, @splat(1)));
 pub const RowIndex = gloas.RowIndex;
 pub const ColumnIndex = gloas.ColumnIndex;
 pub const CustodyIndex = gloas.CustodyIndex;
@@ -115,8 +155,17 @@ pub const PayloadAttestationMessage = gloas.PayloadAttestationMessage;
 pub const IndexedPayloadAttestation = gloas.IndexedPayloadAttestation;
 pub const ProposerPreferences = gloas.ProposerPreferences;
 pub const SignedProposerPreferences = gloas.SignedProposerPreferences;
-pub const ExecutionPayloadEnvelope = gloas.ExecutionPayloadEnvelope;
-pub const SignedExecutionPayloadEnvelope = gloas.SignedExecutionPayloadEnvelope;
+pub const ExecutionPayloadEnvelope = ssz.VariableProgressiveContainerType(struct {
+    payload: ExecutionPayload,
+    execution_requests: ExecutionRequests,
+    builder_index: BuilderIndex,
+    beacon_block_root: p.Root,
+    parent_beacon_block_root: p.Root,
+}, &@as([5]u1, @splat(1)));
+pub const SignedExecutionPayloadEnvelope = ssz.VariableContainerType(struct {
+    message: ExecutionPayloadEnvelope,
+    signature: p.BLSSignature,
+});
 pub const DataColumnSidecar = gloas.DataColumnSidecar;
 pub const BlobSidecar = gloas.BlobSidecar;
 pub const Builders = gloas.Builders;
@@ -126,48 +175,8 @@ pub const PayloadAttestations = gloas.PayloadAttestations;
 pub const DataColumn = gloas.DataColumn;
 pub const KZGProofs = gloas.KZGProofs;
 pub const PayloadTimelinessCommitteeWindow = gloas.PayloadTimelinessCommitteeWindow;
-
-pub const InclusionListCommittee = ssz.FixedVectorType(p.ValidatorIndex, preset.INCLUSION_LIST_COMMITTEE_SIZE, .{});
-pub const InclusionListBits = ssz.BitVectorType(preset.INCLUSION_LIST_COMMITTEE_SIZE);
-
-pub const InclusionList = ssz.VariableContainerType(struct {
-    slot: p.Slot,
-    validator_index: p.ValidatorIndex,
-    dependent_root: p.Root,
-    transactions: Transactions,
-});
-
-pub const SignedInclusionList = ssz.VariableContainerType(struct {
-    message: InclusionList,
-    signature: p.BLSSignature,
-});
-
-pub const InclusionListsByIndicesRequest = ssz.FixedContainerType(struct {
-    slot: p.Slot,
-    dependent_root: p.Root,
-    indices: InclusionListBits,
-});
-
-pub const ExecutionPayloadBid = ssz.VariableProgressiveContainerType(struct {
-    parent_block_hash: p.Bytes32,
-    parent_block_root: p.Root,
-    block_hash: p.Bytes32,
-    prev_randao: p.Bytes32,
-    fee_recipient: p.ExecutionAddress,
-    gas_limit: p.Uint64,
-    builder_index: BuilderIndex,
-    slot: p.Slot,
-    value: p.Uint64,
-    execution_payment: p.Uint64,
-    blob_kzg_commitments: BlobKzgCommitments,
-    execution_requests_root: p.Root,
-    inclusion_list_bits: InclusionListBits,
-}, &@as([13]u1, @splat(1)));
-
-pub const SignedExecutionPayloadBid = ssz.VariableContainerType(struct {
-    message: ExecutionPayloadBid,
-    signature: p.BLSSignature,
-});
+pub const ExecutionPayloadBid = gloas.ExecutionPayloadBid;
+pub const SignedExecutionPayloadBid = gloas.SignedExecutionPayloadBid;
 
 pub const BeaconBlockBody = ssz.VariableProgressiveContainerType(struct {
     randao_reveal: p.BLSSignature,
@@ -177,7 +186,7 @@ pub const BeaconBlockBody = ssz.VariableProgressiveContainerType(struct {
     attestations: Attestations,
     voluntary_exits: VoluntaryExits,
     sync_aggregate: SyncAggregate,
-    bls_to_execution_changes: SignedBLSToExecutionChanges,
+    bls_to_execution_changes: BLSToExecutionChanges,
     signed_execution_payload_bid: SignedExecutionPayloadBid,
     payload_attestations: PayloadAttestations,
     parent_execution_requests: ExecutionRequests,
@@ -239,7 +248,9 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     latest_execution_payload_bid: ExecutionPayloadBid,
     payload_expected_withdrawals: Withdrawals,
     ptc_window: PtcWindow,
-}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 });
+    validator_pq_registrations: ValidatorPQRegistrations,
+    builder_pq_registrations: BuilderPQRegistrations,
+}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 });
 
 test {
     _ = @import("heze_test.zig");

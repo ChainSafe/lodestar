@@ -225,7 +225,7 @@ export async function validateGossipFuluDataColumnSidecar(
 
   // 12) [IGNORE] The sidecar is the first sidecar for the tuple (block_header.slot, block_header.proposer_index,
   //              sidecar.index) with valid header signature, sidecar inclusion proof, and kzg proof
-  //              -- Handled in seenGossipBlockInput
+  //              -- Handled in gossip handler with seenDataColumnSidecars
 }
 
 // SPEC FUNCTION
@@ -424,7 +424,7 @@ export async function verifyDataColumnSidecarKzgProofs(
  */
 export function verifyDataColumnSidecarInclusionProof(dataColumnSidecar: fulu.DataColumnSidecar): boolean {
   return verifyMerkleBranch(
-    ssz.deneb.BlobKzgCommitments.hashTreeRoot(dataColumnSidecar.kzgCommitments),
+    ssz.deneb.BlobKZGCommitments.hashTreeRoot(dataColumnSidecar.kzgCommitments),
     dataColumnSidecar.kzgCommitmentsInclusionProof,
     KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH,
     KZG_COMMITMENTS_SUBTREE_INDEX,
@@ -437,8 +437,8 @@ export function verifyDataColumnSidecarInclusionProof(dataColumnSidecar: fulu.Da
  *
  * Requires the block to be known to the node
  *
- * NOTE: chain is optional to skip signature verification. Helpful for testing purposes and so that can control whether
- * signature gets checked depending on the reqresp method that is being checked
+ * NOTE: chain is optional to skip signature verification and the blob limit check. Helpful for testing purposes and
+ * so that can control whether signature gets checked depending on the reqresp method that is being checked
  */
 export async function validateFuluBlockDataColumnSidecars(
   chain: IBeaconChain | null,
@@ -466,6 +466,21 @@ export async function validateFuluBlockDataColumnSidecars(
         "Block has no blob commitments but data column sidecars were provided"
       );
     }
+
+    if (chain !== null) {
+      const limit = chain.config.getMaxBlobsPerBlock(computeEpochAtSlot(blockSlot));
+      if (blockBlobCount > limit) {
+        throw new DataColumnSidecarValidationError({
+          code: DataColumnSidecarErrorCode.TOO_MANY_KZG_COMMITMENTS,
+          slot: blockSlot,
+          root: toRootHex(blockRoot),
+          columnIndex: dataColumnSidecars[0].index,
+          count: blockBlobCount,
+          limit,
+        });
+      }
+    }
+
     // Hash the first sidecar block header and compare the rest via (cheaper) equality
     const firstSidecarSignedBlockHeader = dataColumnSidecars[0].signedBlockHeader;
     const firstSidecarBlockHeader = firstSidecarSignedBlockHeader.message;

@@ -1,7 +1,14 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkPostFulu, ForkPostGloas, isForkPostFulu, isForkPostGloas} from "@lodestar/params";
-import {getBlockProposerSignatureSet} from "@lodestar/state-transition";
+import {
+  ForkPostDeneb,
+  ForkPostFulu,
+  ForkPostGloas,
+  isForkPostDeneb,
+  isForkPostFulu,
+  isForkPostGloas,
+} from "@lodestar/params";
+import {computeEpochAtSlot, getBlockProposerSignatureSet} from "@lodestar/state-transition";
 import {ColumnIndex, SignedBeaconBlock, Slot, ValidatorIndex, fulu} from "@lodestar/types";
 import {LodestarError, byteArrayEquals, fromHex, prettyPrintIndices, toHex, toRootHex} from "@lodestar/utils";
 import {isBlockInputColumns} from "../../chain/blocks/blockInput/blockInput.js";
@@ -9,6 +16,7 @@ import {BlockInputSource, IBlockInput} from "../../chain/blocks/blockInput/types
 import {PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ChainEventEmitter} from "../../chain/emitter.js";
 import {IBeaconChain} from "../../chain/interface.js";
+import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
 import {validateFuluBlockDataColumnSidecars} from "../../chain/validation/dataColumnSidecar.js";
 import {INetwork} from "../../network/interface.js";
 import {PeerSyncMeta} from "../../network/peers/peersData.js";
@@ -104,15 +112,18 @@ export async function downloadByRoot({
   }
 
   if (isForkPostGloas(blockInput.forkName)) {
-    chain.seenPayloadEnvelopeInputCache.add({
-      blockRootHex: rootHex,
-      block: blockInput.getBlock() as SignedBeaconBlock<ForkPostGloas>,
-      forkName: blockInput.forkName,
-      sampledColumns: chain.custodyConfig.sampledColumns,
-      custodyColumns: chain.custodyConfig.custodyColumns,
-      seenTimestampSec: Date.now() / 1000,
-      source: PayloadEnvelopeInputSource.byRoot,
-    });
+    chain.seenPayloadEnvelopeInputCache.add(
+      {
+        blockRootHex: rootHex,
+        block: blockInput.getBlock() as SignedBeaconBlock<ForkPostGloas>,
+        forkName: blockInput.forkName,
+        sampledColumns: chain.custodyConfig.sampledColumns,
+        custodyColumns: chain.custodyConfig.custodyColumns,
+        seenTimestampSec: Date.now() / 1000,
+        source: PayloadEnvelopeInputSource.byRoot,
+      },
+      {unvalidated: true}
+    );
   }
 
   // Like range sync, download every sampled column, half of them only counts as available for reconstruction
@@ -301,6 +312,21 @@ export async function fetchAndValidateBlock({
       proposerIndex,
     });
   }
+  const fork = config.getForkName(slot);
+  if (isForkPostDeneb(fork)) {
+    const count = getBlobKzgCommitments(fork, block as SignedBeaconBlock<ForkPostDeneb>).length;
+    const limit = config.getMaxBlobsPerBlock(computeEpochAtSlot(slot));
+    if (count > limit) {
+      throw new DownloadByRootError({
+        code: DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS,
+        peer: prettyPrintPeerIdStr(peerIdStr),
+        slot,
+        blockRoot: blockRootHex,
+        count,
+        limit,
+      });
+    }
+  }
   // Not marked as verified, the block has not passed proposer or ancestry checks yet
   if (!chain.seenBlockInputCache.isVerifiedProposerSignature(slot, blockRootHex, block.signature)) {
     const signatureSet = getBlockProposerSignatureSet(chain.config, block);
@@ -312,6 +338,19 @@ export async function fetchAndValidateBlock({
         blockRoot: blockRootHex,
       });
     }
+  }
+  // After the signature check, so a made-up root is not banned
+  if (
+    chain.opts.rejectAttesterSlashings !== false &&
+    block.message.body.attesterSlashings.length > 0 &&
+    attesterSlashingsDisabledAtSlot(config, slot)
+  ) {
+    throw new DownloadByRootError({
+      code: DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED,
+      peer: prettyPrintPeerIdStr(peerIdStr),
+      slot,
+      blockRoot: blockRootHex,
+    });
   }
   return block;
 }
@@ -420,8 +459,10 @@ export enum DownloadByRootErrorCode {
   MISSING_BLOCK_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_BLOCK_RESPONSE",
   MISSING_COLUMN_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_COLUMN_RESPONSE",
   BELOW_FINALIZED_SLOT = "DOWNLOAD_BY_ROOT_ERROR_BELOW_FINALIZED_SLOT",
+  ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_ROOT_ERROR_ATTESTER_SLASHINGS_DISABLED",
   UNKNOWN_PROPOSER = "DOWNLOAD_BY_ROOT_ERROR_UNKNOWN_PROPOSER",
   PROPOSAL_SIGNATURE_INVALID = "DOWNLOAD_BY_ROOT_ERROR_PROPOSAL_SIGNATURE_INVALID",
+  TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_ROOT_ERROR_TOO_MANY_KZG_COMMITMENTS",
   Z = "DOWNLOAD_BY_ROOT_ERROR_Z",
 }
 export type DownloadByRootErrorType =
@@ -491,6 +532,20 @@ export type DownloadByRootErrorType =
       peer: string;
       slot: Slot;
       blockRoot: string;
+    }
+  | {
+      code: DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED;
+      peer: string;
+      slot: Slot;
+      blockRoot: string;
+    }
+  | {
+      code: DownloadByRootErrorCode.TOO_MANY_KZG_COMMITMENTS;
+      peer: string;
+      slot: Slot;
+      blockRoot: string;
+      count: number;
+      limit: number;
     };
 
 export class DownloadByRootError extends LodestarError<DownloadByRootErrorType> {}

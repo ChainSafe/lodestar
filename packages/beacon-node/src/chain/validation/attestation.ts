@@ -261,10 +261,12 @@ async function validateAttestationNoSignatureCheck(
     const attSlot = attestationOrBytes.attSlot;
     attDataKey = getSeenAttDataKeyFromGossipAttestation(attestationOrBytes);
     const committeeIndexForLookup = isForkPostElectra(fork)
-      ? (getCommitteeIndexFromAttestationOrBytes(fork, attestationOrBytes) ?? 0)
+      ? getCommitteeIndexFromAttestationOrBytes(fork, attestationOrBytes)
       : PRE_ELECTRA_SINGLE_ATTESTATION_COMMITTEE_INDEX;
     const cachedAttData =
-      attDataKey !== null ? chain.seenAttestationDatas.get(attSlot, committeeIndexForLookup, attDataKey) : null;
+      attDataKey !== null && committeeIndexForLookup !== null
+        ? chain.seenAttestationDatas.get(attSlot, committeeIndexForLookup, attDataKey)
+        : null;
     if (cachedAttData === null) {
       const attestation = sszDeserializeSingleAttestation(fork, attestationOrBytes.serializedData);
       // only deserialize on the first AttestationData that's not cached

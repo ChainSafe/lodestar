@@ -102,7 +102,7 @@ export const getNethermindChainSpec = (options: ExecutionGenesisOptions): Record
   return {
     name: "simulation-dev",
     dataDir: "goerli",
-    engine: {clique: {params: genesis.config.clique}},
+    engine: {Ethash: {}},
     params: {
       accountStartNonce: "0x0",
       chainID: SIM_ENV_CHAIN_ID,

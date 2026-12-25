@@ -11,7 +11,6 @@ import {
   DOMAIN_BEACON_PROPOSER,
   DOMAIN_BUILDER_REQUEST_AUTH,
   DOMAIN_CONTRIBUTION_AND_PROOF,
-  DOMAIN_INCLUSION_LIST_COMMITTEE,
   DOMAIN_PROPOSER_PREFERENCES,
   DOMAIN_PTC_ATTESTER,
   DOMAIN_RANDAO,
@@ -37,27 +36,30 @@ import {
   BeaconBlock,
   BlindedBeaconBlock,
   Epoch,
+  ExecutionPayloadEnvelope,
   Root,
   SignedAggregateAndProof,
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
+  SignedExecutionPayloadEnvelope,
   SingleAttestation,
   Slot,
   ValidatorIndex,
   altair,
   bellatrix,
   gloas,
-  heze,
   phase0,
   ssz,
 } from "@lodestar/types";
 import {fromHex, isValidAsciiHttpUrl, toHex, toPubkeyHex, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {ISlashingProtection, InvalidBlockError, InvalidBlockErrorCode} from "../slashingProtection/index.js";
+import {assertValidAttestationEpochs} from "../slashingProtection/utils.js";
 import {PubkeyHex} from "../types.js";
 import {SignableMessage, SignableMessageType, externalSignerPostSignature} from "../util/externalSignerClient.js";
 import {isValidatePubkeyHex} from "../util/format.js";
 import {LoggerVc} from "../util/logger.js";
+import {getVoluntaryExitDomainSlot} from "../util/voluntaryExit.js";
 import {DoppelgangerService} from "./doppelgangerService.js";
 import {IndicesService} from "./indices.js";
 
@@ -83,7 +85,7 @@ export type SignerRemote = {
 type DefaultProposerConfig = {
   graffiti?: string;
   strictFeeRecipientCheck: boolean;
-  feeRecipient: ExecutionAddress;
+  feeRecipient?: ExecutionAddress;
   builder: {
     // Left undefined when not configured so the fork-appropriate default can be resolved per slot
     gasLimit?: number;
@@ -233,7 +235,7 @@ export class ValidatorStore {
     this.defaultProposerConfig = {
       graffiti: defaultConfig.graffiti,
       strictFeeRecipientCheck: defaultConfig.strictFeeRecipientCheck ?? false,
-      feeRecipient: defaultConfig.feeRecipient ?? defaultOptions.suggestedFeeRecipient,
+      feeRecipient: defaultConfig.feeRecipient,
       builder: {
         gasLimit: defaultConfig.builder?.gasLimit,
         selection: defaultConfig.builder?.selection,
@@ -285,12 +287,16 @@ export class ValidatorStore {
     if (validatorData === undefined) {
       throw Error(`Validator pubkey ${pubkeyHex} not known`);
     }
-    return validatorData.feeRecipient ?? this.defaultProposerConfig.feeRecipient;
+    return validatorData.feeRecipient ?? this.getDefaultFeeRecipient();
   }
 
   getFeeRecipientByIndex(index: ValidatorIndex): ExecutionAddress {
     const pubkey = this.indicesService.index2pubkey.get(index);
-    return pubkey ? this.getFeeRecipient(pubkey) : this.defaultProposerConfig.feeRecipient;
+    return pubkey ? this.getFeeRecipient(pubkey) : this.getDefaultFeeRecipient();
+  }
+
+  private getDefaultFeeRecipient(): ExecutionAddress {
+    return this.defaultProposerConfig.feeRecipient ?? defaultOptions.suggestedFeeRecipient;
   }
 
   setFeeRecipient(pubkeyHex: PubkeyHex, feeRecipient: ExecutionAddress): void {
@@ -379,6 +385,11 @@ export class ValidatorStore {
     return (
       this.validators.get(pubkeyHex)?.strictFeeRecipientCheck ?? this.defaultProposerConfig?.strictFeeRecipientCheck
     );
+  }
+
+  shouldCheckFeeRecipient(pubkeyHex: PubkeyHex): boolean {
+    const feeRecipient = this.validators.get(pubkeyHex)?.feeRecipient ?? this.defaultProposerConfig.feeRecipient;
+    return this.strictFeeRecipientCheck(pubkeyHex) || feeRecipient !== undefined;
   }
 
   getConfiguredDefaultGasLimit(): number | undefined {
@@ -707,10 +718,10 @@ export class ValidatorStore {
 
   async signExecutionPayloadEnvelope(
     pubkey: BLSPubkey,
-    envelope: gloas.ExecutionPayloadEnvelope,
+    envelope: ExecutionPayloadEnvelope,
     currentSlot: Slot,
     logger?: LoggerVc
-  ): Promise<gloas.SignedExecutionPayloadEnvelope> {
+  ): Promise<SignedExecutionPayloadEnvelope> {
     // Make sure the envelope slot is not higher than the current slot to avoid potential attacks.
     if (envelope.payload.slotNumber > currentSlot) {
       throw Error(
@@ -719,8 +730,9 @@ export class ValidatorStore {
     }
 
     const signingSlot = envelope.payload.slotNumber;
+    const envelopeType = this.config.getPostGloasForkTypes(signingSlot).ExecutionPayloadEnvelope;
     const domain = this.config.getDomain(signingSlot, DOMAIN_BEACON_BUILDER);
-    const signingRoot = computeSigningRoot(ssz.gloas.ExecutionPayloadEnvelope, envelope, domain);
+    const signingRoot = computeSigningRoot(envelopeType, envelope, domain);
 
     logger?.debug("Signing execution payload envelope", {
       slot: signingSlot,
@@ -957,38 +969,6 @@ export class ValidatorStore {
     };
   }
 
-  async signInclusionList(
-    duty: routes.validator.InclusionListDuty,
-    inclusionList: heze.InclusionList
-  ): Promise<heze.SignedInclusionList> {
-    if (duty.slot !== inclusionList.slot) {
-      throw Error(
-        `Inconsistent duties during signing: duty.slot ${duty.slot} != inclusionList.slot ${inclusionList.slot}`
-      );
-    }
-    if (duty.validatorIndex !== inclusionList.validatorIndex) {
-      throw Error(
-        `Inconsistent duties during signing: duty.validatorIndex ${duty.validatorIndex} != inclusionList.validatorIndex ${inclusionList.validatorIndex}`
-      );
-    }
-
-    this.assertDoppelgangerSafe(duty.pubkey);
-
-    const signingSlot = inclusionList.slot;
-    const domain = this.config.getDomain(signingSlot, DOMAIN_INCLUSION_LIST_COMMITTEE);
-    const signingRoot = computeSigningRoot(ssz.heze.InclusionList, inclusionList, domain);
-
-    const signableMessage: SignableMessage = {
-      type: SignableMessageType.INCLUSION_LIST,
-      data: inclusionList,
-    };
-
-    return {
-      message: inclusionList,
-      signature: await this.getSignature(duty.pubkey, signingRoot, signingSlot, signableMessage),
-    };
-  }
-
   async signAttestationSelectionProof(pubkey: BLSPubkeyMaybeHex, slot: Slot): Promise<BLSSignature> {
     const signingSlot = slot;
     const domain = this.config.getDomain(slot, DOMAIN_SELECTION_PROOF);
@@ -1027,9 +1007,10 @@ export class ValidatorStore {
   async signVoluntaryExit(
     pubkey: BLSPubkeyMaybeHex,
     validatorIndex: number,
-    exitEpoch: Epoch
+    exitEpoch: Epoch,
+    currentSlot: Slot
   ): Promise<phase0.SignedVoluntaryExit> {
-    const signingSlot = computeStartSlotAtEpoch(exitEpoch);
+    const signingSlot = getVoluntaryExitDomainSlot(this.config, exitEpoch, currentSlot);
     const domain = this.config.getDomainForVoluntaryExit(signingSlot);
 
     const voluntaryExit: phase0.VoluntaryExit = {epoch: exitEpoch, validatorIndex};
@@ -1218,6 +1199,7 @@ export class ValidatorStore {
     if (duty.slot !== data.slot) {
       throw Error(`Inconsistent duties during signing: duty.slot ${duty.slot} != att.slot ${data.slot}`);
     }
+    assertValidAttestationEpochs(data.source.epoch, data.target.epoch);
     if (data.target.epoch !== computeEpochAtSlot(data.slot)) {
       throw Error(
         `Inconsistent attestation data during signing: att.target.epoch ${data.target.epoch} != epoch of att.slot ${data.slot}`

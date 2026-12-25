@@ -6,6 +6,7 @@ import {toRootHex} from "@lodestar/utils";
 import {BlockInputColumns} from "../../../src/chain/blocks/blockInput/index.js";
 import {ColumnReconstructionTracker} from "../../../src/chain/ColumnReconstructionTracker.js";
 import {ChainEventEmitter} from "../../../src/chain/emitter.js";
+import {SeenDataColumnSidecars} from "../../../src/chain/seenCache/seenDataColumnSidecars.js";
 import {DataColumnReconstructionCode, recoverDataColumnSidecars} from "../../../src/util/dataColumns.js";
 import {getMockedLogger} from "../../mocks/loggerMock.js";
 
@@ -35,6 +36,7 @@ describe("ColumnReconstructionTracker", () => {
     tracker = new ColumnReconstructionTracker({
       logger: getMockedLogger(),
       emitter: new ChainEventEmitter(),
+      seenDataColumnSidecars: new SeenDataColumnSidecars(),
       metrics: null,
       config,
       signal: new AbortController().signal,
@@ -123,9 +125,11 @@ describe("ColumnReconstructionTracker", () => {
     const forkConfig = createChainForkConfig({FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 1});
     forkConfig.getSlotDurationMs = (fork) => (fork === ForkName.fulu ? 12000 : 6000);
     const emitter = new ChainEventEmitter();
+    const seenDataColumnSidecars = new SeenDataColumnSidecars();
     const forkTracker = new ColumnReconstructionTracker({
       config: forkConfig,
       emitter,
+      seenDataColumnSidecars,
       metrics: null,
       logger: getMockedLogger(),
       signal: new AbortController().signal,
@@ -141,7 +145,12 @@ describe("ColumnReconstructionTracker", () => {
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(recover, `before reconstruction in slot ${slot}`).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
-      expect(recover, `reconstruction in slot ${slot}`).toHaveBeenCalledExactlyOnceWith(input, emitter, null);
+      expect(recover, `reconstruction in slot ${slot}`).toHaveBeenCalledExactlyOnceWith(
+        input,
+        emitter,
+        seenDataColumnSidecars,
+        null
+      );
     }
   });
 });

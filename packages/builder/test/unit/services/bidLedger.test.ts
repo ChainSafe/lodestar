@@ -36,6 +36,19 @@ describe("BidLedger", () => {
     expect(ledger.getSignedBid(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBeNull();
   });
 
+  it("returns the signed bid as published once the beacon node accepted it", () => {
+    const ledger = new BidLedger();
+    const bid = submittedBid();
+    ledger.recordBid(bid);
+    expect(ledger.getPublishedSignedBid(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBeNull();
+
+    ledger.recordBidPublished(bid.slot, bid.parentBlockHash, root(9));
+    expect(ledger.getPublishedSignedBid(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBeNull();
+
+    ledger.recordBidPublished(bid.slot, bid.parentBlockHash, bid.parentBlockRoot);
+    expect(ledger.getPublishedSignedBid(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBe(bid.signedBid);
+  });
+
   it("rejects a second bid for the same tuple with a structured error", () => {
     const ledger = new BidLedger();
     const bid = submittedBid();
@@ -238,6 +251,17 @@ describe("BidLedger", () => {
     expect(ledger.hasSubmitted(bid.slot, bid.parentBlockHash, bid.parentBlockRoot)).toBe(false);
   });
 
+  it("prunes old winning bids without a payment to reserve", () => {
+    const ledger = new BidLedger();
+    const bid = submittedBid({valueGwei: 0});
+    ledger.recordBid(bid);
+    ledger.recordWin(bid, root(6));
+
+    expect(ledger.prune(bid.slot + 3 * SLOTS_PER_EPOCH)).toBe(0);
+    expect(ledger.prune(bid.slot + 3 * SLOTS_PER_EPOCH + 1)).toBe(1);
+    expect(ledger.getBidsForSlot(bid.slot)).toEqual([]);
+  });
+
   it("prunes old bids that never won", () => {
     const ledger = new BidLedger();
     const bid = submittedBid();
@@ -260,21 +284,58 @@ describe("BidLedger", () => {
     expect(ledger.recordBid(submittedBid({slot: bid.slot + 1})).slot).toBe(bid.slot + 1);
   });
 
-  it("settles payments of bids won before a slot", () => {
-    const ledger = new BidLedger();
-    const settled = submittedBid();
-    const unsettled = submittedBid({slot: settled.slot + 1});
-    const lost = submittedBid({slot: settled.slot - 1});
-    for (const bid of [settled, unsettled, lost]) ledger.recordBid(bid);
-    ledger.recordWin(settled, root(6));
-    ledger.recordWin(unsettled, root(7));
-    expect(ledger.getUnsettledValueGwei(0)).toBe(settled.signedBid.message.value + unsettled.signedBid.message.value);
+  describe("settlePayments", () => {
+    function wonBid(ledger: BidLedger, slot: number): number {
+      const bid = submittedBid({slot});
+      ledger.recordBid(bid);
+      ledger.recordWin(bid, root(slot));
+      return bid.signedBid.message.value;
+    }
 
-    ledger.settlePaymentsBefore(unsettled.slot);
+    it("settles the bids won up to the slot of the state", () => {
+      const ledger = new BidLedger();
+      const stateSlot = SLOTS_PER_EPOCH + 2;
+      ledger.recordBid(submittedBid({slot: stateSlot - 3}));
+      wonBid(ledger, stateSlot - 2);
+      wonBid(ledger, stateSlot);
+      const afterState = wonBid(ledger, stateSlot + 1);
 
-    expect(ledger.getUnsettledValueGwei(0)).toBe(unsettled.signedBid.message.value);
-    expect(ledger.prune(unsettled.slot + 3 * SLOTS_PER_EPOCH + 1)).toBe(2);
-    expect(ledger.getBidsForSlot(unsettled.slot)).toHaveLength(1);
+      ledger.settlePayments(stateSlot);
+
+      // The state does not account for the payment of a bid won after it
+      expect(ledger.getUnsettledValueGwei(0)).toBe(afterState);
+    });
+
+    it("settles a bid won up to the slot of the state if the block is observed after the poll", () => {
+      const ledger = new BidLedger();
+      const stateSlot = SLOTS_PER_EPOCH + 2;
+      ledger.settlePayments(stateSlot);
+
+      wonBid(ledger, stateSlot);
+      const afterState = wonBid(ledger, stateSlot + 1);
+
+      expect(ledger.getUnsettledValueGwei(0)).toBe(afterState);
+    });
+
+    it("reserves bids won before the first poll", () => {
+      const ledger = new BidLedger();
+
+      expect(ledger.getUnsettledValueGwei(0)).toBe(0);
+      const won = wonBid(ledger, 0);
+
+      expect(ledger.getUnsettledValueGwei(0)).toBe(won);
+    });
+
+    it("lets settled won bids be pruned", () => {
+      const ledger = new BidLedger();
+      wonBid(ledger, 1);
+      wonBid(ledger, 2);
+
+      ledger.settlePayments(1);
+
+      expect(ledger.prune(2 + 3 * SLOTS_PER_EPOCH + 1)).toBe(1);
+      expect(ledger.getBidsForSlot(2)).toHaveLength(1);
+    });
   });
 
   it("prunes reveal protection even when no winning bid record exists", () => {

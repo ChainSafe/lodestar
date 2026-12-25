@@ -5,6 +5,7 @@ import {
   ForkPostAltair,
   ForkPostBellatrix,
   ForkPostDeneb,
+  ForkPostGloas,
   ForkSeq,
   GENESIS_EPOCH,
   SLOTS_PER_EPOCH,
@@ -93,10 +94,18 @@ export function createForkConfig(config: ChainConfig): ForkConfig {
     prevVersion: config.GLOAS_FORK_VERSION,
     prevForkName: ForkName.gloas,
   };
+  const izar: ForkInfo = {
+    name: ForkName.izar,
+    seq: ForkSeq.izar,
+    epoch: config.IZAR_FORK_EPOCH,
+    version: config.IZAR_FORK_VERSION,
+    prevVersion: config.HEZE_FORK_VERSION,
+    prevForkName: ForkName.heze,
+  };
 
   /** Forks in order order of occurence, `phase0` first */
   // Note: Downstream code relies on proper ordering.
-  const forks = {phase0, altair, bellatrix, capella, deneb, electra, fulu, gloas, heze};
+  const forks = {phase0, altair, bellatrix, capella, deneb, electra, fulu, gloas, heze, izar};
 
   // Prevents allocating an array on every getForkInfo() call
   const forksAscendingEpochOrder = Object.values(forks);
@@ -181,6 +190,13 @@ export function createForkConfig(config: ChainConfig): ForkConfig {
       const forkName = this.getForkName(slot);
       if (!isForkPostDeneb(forkName)) {
         throw Error(`Invalid slot=${slot} fork=${forkName} for post-deneb fork types`);
+      }
+      return sszTypesFor(forkName);
+    },
+    getPostGloasForkTypes(slot: Slot): SSZTypesFor<ForkPostGloas> {
+      const forkName = this.getForkName(slot);
+      if (!isForkPostGloas(forkName)) {
+        throw Error(`Invalid slot=${slot} fork=${forkName} for post-gloas fork types`);
       }
       return sszTypesFor(forkName);
     },
@@ -270,10 +286,6 @@ export function createForkConfig(config: ChainConfig): ForkConfig {
     },
     getPayloadAttestationDueMs(fork: ForkName): number {
       return this.getSlotComponentDurationMs(fork, config.PAYLOAD_ATTESTATION_DUE_BPS);
-    },
-
-    getInclusionListDueMs(fork: ForkName): number {
-      return this.getSlotComponentDurationMs(fork, config.INCLUSION_LIST_DUE_BPS);
     },
 
     getSlotDurationMs(_fork: ForkName): number {

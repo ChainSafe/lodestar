@@ -4,6 +4,7 @@ import {JsonOnlyReq} from "../../../utils/codecs.js";
 import {Endpoint, RouteDefinitions, Schema} from "../../../utils/index.js";
 import {ExecutionOptimisticAndFinalizedCodec, ExecutionOptimisticAndFinalizedMeta} from "../../../utils/metadata.js";
 import {fromValidatorIdsStr, toValidatorIdsStr} from "../../../utils/serdes.js";
+import {WireFormat} from "../../../utils/wireFormat.js";
 import {BlockArgs} from "./block.js";
 import {ValidatorId} from "./state.js";
 
@@ -86,6 +87,7 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
         },
       }),
       resp: {
+        onlySupport: WireFormat.json,
         data: rewards.AttestationsRewardsType,
         meta: ExecutionOptimisticAndFinalizedCodec,
       },
@@ -108,6 +110,7 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
         },
       }),
       resp: {
+        onlySupport: WireFormat.json,
         data: rewards.SyncCommitteeRewardsType,
         meta: ExecutionOptimisticAndFinalizedCodec,
       },

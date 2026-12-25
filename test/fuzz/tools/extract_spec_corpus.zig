@@ -154,7 +154,7 @@ fn extractBasic(
         while (try iter.next(io)) |entry| {
             if (entry.kind != .directory) continue;
             if (entry.name[0] == '.') continue;
-            const snappy_path = try std.fmt.bufPrint(
+            const snappy_path = try std.mem.print(
                 name_buf,
                 "{s}/serialized.ssz_snappy",
                 .{entry.name},
@@ -166,7 +166,7 @@ fn extractBasic(
                 read_buf,
                 decompress_buf,
             ) catch continue;
-            const out_name = try std.fmt.bufPrint(
+            const out_name = try std.mem.print(
                 name_buf[snappy_path.len..],
                 "spec-bool-{s}",
                 .{entry.name},
@@ -201,7 +201,7 @@ fn extractBasic(
                 entry.name,
             ) orelse continue;
 
-            const snappy_path = try std.fmt.bufPrint(
+            const snappy_path = try std.mem.print(
                 name_buf,
                 "{s}/serialized.ssz_snappy",
                 .{entry.name},
@@ -213,7 +213,7 @@ fn extractBasic(
                 read_buf,
                 decompress_buf,
             ) catch continue;
-            const out_name = try std.fmt.bufPrint(
+            const out_name = try std.mem.print(
                 name_buf[snappy_path.len..],
                 "spec-{s}",
                 .{entry.name},
@@ -280,7 +280,7 @@ fn extractBitlist(
             &bitlist_selectors,
         ) orelse continue;
 
-        const snappy_path = try std.fmt.bufPrint(
+        const snappy_path = try std.mem.print(
             name_buf,
             "{s}/serialized.ssz_snappy",
             .{entry.name},
@@ -292,7 +292,7 @@ fn extractBitlist(
             read_buf,
             decompress_buf,
         ) catch continue;
-        const out_name = try std.fmt.bufPrint(
+        const out_name = try std.mem.print(
             name_buf[snappy_path.len..],
             "spec-{s}",
             .{entry.name},
@@ -334,7 +334,7 @@ fn extractBitvector(
             &bitvec_selectors,
         ) orelse continue;
 
-        const snappy_path = try std.fmt.bufPrint(
+        const snappy_path = try std.mem.print(
             name_buf,
             "{s}/serialized.ssz_snappy",
             .{entry.name},
@@ -346,7 +346,7 @@ fn extractBitvector(
             read_buf,
             decompress_buf,
         ) catch continue;
-        const out_name = try std.fmt.bufPrint(
+        const out_name = try std.mem.print(
             name_buf[snappy_path.len..],
             "spec-{s}",
             .{entry.name},
@@ -397,7 +397,7 @@ fn extractContainers(
                 if (cas.kind != .directory) continue;
                 if (cas.name[0] == '.') continue;
 
-                const snappy_path = try std.fmt.bufPrint(
+                const snappy_path = try std.mem.print(
                     name_buf,
                     "{s}/serialized.ssz_snappy",
                     .{cas.name},
@@ -409,7 +409,7 @@ fn extractContainers(
                     read_buf,
                     decompress_buf,
                 ) catch continue;
-                const out_name = try std.fmt.bufPrint(
+                const out_name = try std.mem.print(
                     name_buf[snappy_path.len..],
                     "spec-{s}-{s}-{s}",
                     .{ cs.name, cat.name, cas.name },
@@ -454,8 +454,8 @@ fn findPrefixSelector(
 }
 
 pub fn main(init: std.process.Init) !void {
-    var gpa: std.heap.DebugAllocator(.{}) = .init;
-    defer std.debug.assert(gpa.deinit() == .ok);
+    var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+    defer std.debug.assert(gpa.deinit() == 0);
     const allocator = gpa.allocator();
     const io = init.io;
 

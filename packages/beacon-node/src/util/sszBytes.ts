@@ -693,7 +693,7 @@ export function getLastProcessedSlotFromBeaconStateSerialized(data: Uint8Array):
 
 const SLOT_BYTES_POSITION_IN_BEACON_STATE = 8 + 32;
 export function getSlotFromBeaconStateSerialized(data: Uint8Array): Slot | null {
-  if (data.length < SLOT_BYTES_POSITION_IN_BEACON_STATE) {
+  if (data.length < SLOT_BYTES_POSITION_IN_BEACON_STATE + SLOT_SIZE) {
     return null;
   }
 
@@ -739,6 +739,78 @@ export function getBlockRootFromPayloadAttestationMessageSerialized(data: Uint8A
     data.subarray(
       PAYLOAD_ATTESTATION_MESSAGE_BEACON_BLOCK_ROOT_OFFSET,
       PAYLOAD_ATTESTATION_MESSAGE_BEACON_BLOCK_ROOT_OFFSET + ROOT_SIZE
+    )
+  );
+  return `0x${blockRootBuf.toString("hex")}`;
+}
+
+/**
+ * SyncCommitteeMessage: {
+ *   slot: Slot (8 bytes)               ← offset 0
+ *   beaconBlockRoot: Root (32 bytes)   ← offset 8
+ *   validatorIndex: ValidatorIndex (8 bytes)
+ *   signature: BLSSignature (96 bytes)
+ * }
+ * Fully fixed-size container, no offset table.
+ */
+const SYNC_COMMITTEE_MESSAGE_SLOT_OFFSET = 0;
+const SYNC_COMMITTEE_MESSAGE_BEACON_BLOCK_ROOT_OFFSET = SLOT_SIZE; // 8
+
+export function getSlotFromSyncCommitteeMessageSerialized(data: Uint8Array): Slot | null {
+  if (data.length < SYNC_COMMITTEE_MESSAGE_SLOT_OFFSET + SLOT_SIZE) {
+    return null;
+  }
+  return getSlotFromOffset(data, SYNC_COMMITTEE_MESSAGE_SLOT_OFFSET);
+}
+
+export function getBlockRootFromSyncCommitteeMessageSerialized(data: Uint8Array): RootHex | null {
+  if (data.length < SYNC_COMMITTEE_MESSAGE_BEACON_BLOCK_ROOT_OFFSET + ROOT_SIZE) {
+    return null;
+  }
+  blockRootBuf.set(
+    data.subarray(
+      SYNC_COMMITTEE_MESSAGE_BEACON_BLOCK_ROOT_OFFSET,
+      SYNC_COMMITTEE_MESSAGE_BEACON_BLOCK_ROOT_OFFSET + ROOT_SIZE
+    )
+  );
+  return `0x${blockRootBuf.toString("hex")}`;
+}
+
+/**
+ * SignedContributionAndProof: {
+ *   message: ContributionAndProof {
+ *     aggregatorIndex: ValidatorIndex (8 bytes)
+ *     contribution: SyncCommitteeContribution {
+ *       slot: Slot (8 bytes)               ← offset 8
+ *       beaconBlockRoot: Root (32 bytes)   ← offset 16
+ *       subcommitteeIndex: SubcommitteeIndex (8 bytes)
+ *       aggregationBits: BitVector[SYNC_COMMITTEE_SIZE / SYNC_COMMITTEE_SUBNET_COUNT]
+ *       signature: BLSSignature (96 bytes)
+ *     }
+ *     selectionProof: BLSSignature (96 bytes)
+ *   }
+ *   signature: BLSSignature (96 bytes)
+ * }
+ * Fully fixed-size container, no offset table.
+ */
+const SIGNED_CONTRIBUTION_AND_PROOF_SLOT_OFFSET = 8;
+const SIGNED_CONTRIBUTION_AND_PROOF_BEACON_BLOCK_ROOT_OFFSET = SIGNED_CONTRIBUTION_AND_PROOF_SLOT_OFFSET + SLOT_SIZE; // 16
+
+export function getSlotFromSignedContributionAndProofSerialized(data: Uint8Array): Slot | null {
+  if (data.length < SIGNED_CONTRIBUTION_AND_PROOF_SLOT_OFFSET + SLOT_SIZE) {
+    return null;
+  }
+  return getSlotFromOffset(data, SIGNED_CONTRIBUTION_AND_PROOF_SLOT_OFFSET);
+}
+
+export function getBlockRootFromSignedContributionAndProofSerialized(data: Uint8Array): RootHex | null {
+  if (data.length < SIGNED_CONTRIBUTION_AND_PROOF_BEACON_BLOCK_ROOT_OFFSET + ROOT_SIZE) {
+    return null;
+  }
+  blockRootBuf.set(
+    data.subarray(
+      SIGNED_CONTRIBUTION_AND_PROOF_BEACON_BLOCK_ROOT_OFFSET,
+      SIGNED_CONTRIBUTION_AND_PROOF_BEACON_BLOCK_ROOT_OFFSET + ROOT_SIZE
     )
   );
   return `0x${blockRootBuf.toString("hex")}`;
@@ -886,17 +958,16 @@ export function getBlobKzgCommitmentsCountFromSignedBeaconBlockSerialized(
   const bodyIndex = Object.keys(BeaconBlock.fields).indexOf("body");
   const bodyRange = blockFieldRanges[bodyIndex];
 
-  const bodyFieldRanges = BeaconBlockBody.getFieldRanges(
-    view,
-    messageRange.start + bodyRange.start,
-    messageRange.end + bodyRange.end
-  );
+  const bodyStart = messageRange.start + bodyRange.start;
+  const bodyEnd = messageRange.start + bodyRange.end;
+
+  const bodyFieldRanges = BeaconBlockBody.getFieldRanges(view, bodyStart, bodyEnd);
   const kzgCommitmentsIndex = Object.keys(BeaconBlockBody.fields).indexOf("blobKzgCommitments");
   const kzgCommitmentsRange = bodyFieldRanges[kzgCommitmentsIndex];
   const commitmentSize = KZGCommitment.fixedSize;
 
-  const end = messageRange.end + bodyRange.end + kzgCommitmentsRange.end;
-  const start = messageRange.start + bodyRange.start + kzgCommitmentsRange.start;
+  const end = bodyStart + kzgCommitmentsRange.end;
+  const start = bodyStart + kzgCommitmentsRange.start;
 
   return Math.round((Math.min(end, blockBytes.byteLength) - start) / commitmentSize);
 }

@@ -1,8 +1,9 @@
+const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const ForkSeq = @import("config").ForkSeq;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const BeaconState = @import("fork_types").BeaconState;
 
-pub fn getBeaconProposer(comptime fork: ForkSeq, epoch_cache: *const EpochCache, state: *BeaconState(fork), slot: u64) !u64 {
+pub fn getBeaconProposer(comptime fork: ForkSeq, epoch_cache: *const EpochCache, state: *BeaconState(fork), slot: u64, diag: ?*Diagnostics) !u64 {
     const preset_import = @import("preset").preset;
     const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 
@@ -16,7 +17,12 @@ pub fn getBeaconProposer(comptime fork: ForkSeq, epoch_cache: *const EpochCache,
         const lookahead_end_epoch = current_epoch + preset_import.MIN_SEED_LOOKAHEAD;
 
         if (slot_epoch < lookahead_start_epoch or slot_epoch > lookahead_end_epoch) {
-            return error.SlotOutsideProposerLookahead;
+            try Diagnostics.fail(
+                diag,
+                error.SlotOutsideProposerLookahead,
+                "slot={d} requested_epoch={d} first_epoch={d} last_epoch={d}",
+                .{ slot, slot_epoch, lookahead_start_epoch, lookahead_end_epoch },
+            );
         }
 
         var proposer_lookahead = try state.proposerLookahead();
@@ -26,5 +32,5 @@ pub fn getBeaconProposer(comptime fork: ForkSeq, epoch_cache: *const EpochCache,
 
         return try proposer_lookahead.get(index);
     }
-    return epoch_cache.getBeaconProposer(slot);
+    return epoch_cache.getBeaconProposer(slot, diag);
 }

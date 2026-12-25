@@ -56,6 +56,12 @@ export const chainConfig: ChainConfig = {
   // HEZE
   HEZE_FORK_VERSION: b("0x08000001"),
   HEZE_FORK_EPOCH: Infinity,
+  // IZAR
+  IZAR_FORK_VERSION: b("0x09000001"),
+  IZAR_FORK_EPOCH: Infinity,
+
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: Infinity,
 
   // Time parameters
   // ---------------------------------------------------------------
@@ -73,8 +79,6 @@ export const chainConfig: ChainConfig = {
   SHARD_COMMITTEE_PERIOD: 64,
   // [customized] process deposits more quickly, but insecure
   ETH1_FOLLOW_DISTANCE: 16,
-  // 75% of `SLOT_DURATION_MS`
-  INCLUSION_LIST_DUE_BPS: 7500,
   // 1667 basis points, ~17% of SLOT_DURATION_MS
   PROPOSER_REORG_CUTOFF_BPS: 1667,
   // 3333 basis points, ~33% of SLOT_DURATION_MS
@@ -203,14 +207,6 @@ export const chainConfig: ChainConfig = {
   // Gas Limit Scheduling
   // ---------------------------------------------------------------
   GAS_LIMIT_SCHEDULE: [],
-
-  // HEZE
-  // 2**4 (= 16)
-  MAX_REQUEST_INCLUSION_LIST: 16,
-  // 1 slots
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: 1,
-  // 2**13 (=8192)
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: 8192,
 
   // Fast Confirmation Rule
   // ---------------------------------------------------------------

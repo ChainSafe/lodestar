@@ -862,6 +862,69 @@ describe("sync / range / chain", () => {
     expect(reportPeerSpy).not.toHaveBeenCalledWith(peer, expect.anything(), expect.anything());
   });
 
+  it.each([RangeSyncType.Finalized, RangeSyncType.Head])(
+    "reports the peer for a block over the blob limit during %s sync",
+    async (syncType) => {
+      const reportPeerSpy = vi.fn();
+      const peers = [peer, await getRandPeerIdStr()];
+      let offender: string | undefined;
+
+      const downloadByRange: SyncChainFns["downloadByRange"] = async (peerMeta, request) => {
+        if (offender === undefined) {
+          offender = peerMeta.peerId;
+          throw new DownloadByRangeError({
+            code: DownloadByRangeErrorCode.TOO_MANY_KZG_COMMITMENTS,
+            slot: 0,
+            count: 2,
+            limit: 1,
+          });
+        }
+
+        const blocks: IBlockInput[] = [];
+        for (let i = request.startSlot; i < request.startSlot + request.count; i += 1) {
+          blocks.push(
+            BlockInputPreData.createFromBlock({
+              block: {message: generateEmptyBlock(i), signature: ACCEPT_BLOCK},
+              blockRootHex: "0x00",
+              forkName: config.getForkName(i),
+              seenTimestampSec: 0,
+              daOutOfRange: false,
+              source: BlockInputSource.byRange,
+            })
+          );
+        }
+        return {result: {blocks, payloadEnvelopes: null}, warnings: null};
+      };
+
+      const target: ChainTarget = {slot: computeStartSlotAtEpoch(2), root: ZERO_HASH};
+      await new Promise<void>((resolve, reject) => {
+        const onEnd: SyncChainFns["onEnd"] = (err) => (err ? reject(err) : resolve());
+        const clock = new Clock({config, genesisTime: 0, signal: new AbortController().signal});
+        const syncChain = new SyncChain(
+          0,
+          target,
+          syncType,
+          logSyncChainFns(logger, {
+            processChainSegment: async () => {},
+            downloadByRange,
+            getConnectedPeerSyncMeta,
+            reportPeer: reportPeerSpy,
+            pruneBlockInputs,
+            hasBlock,
+            onEnd,
+          }),
+          {config, logger, clock, custodyConfig, metrics: null},
+          undefined
+        );
+
+        for (const p of peers) syncChain.addPeer(p, target);
+        syncChain.startSyncing(0);
+      });
+
+      expect(reportPeerSpy).toHaveBeenCalledExactlyOnceWith(offender, PeerAction.LowToleranceError, expect.any(String));
+    }
+  );
+
   // The retry timer can fire before the backoff expires and the expiry can land between clock reads in its callback.
   // Try each crossing point so the test does not depend on how many times the callback reads the clock.
   it.each([0, 1, 2, 3, 4])(
@@ -1041,7 +1104,7 @@ describe("sync / range / chain", () => {
       expect(reportPeerSpy).not.toHaveBeenCalled();
     });
 
-    it("reports only the offending peers when teardown is caused by INVALID payloads", async () => {
+    it("does not report peers when teardown is caused by INVALID payloads", async () => {
       const processChainSegment: SyncChainFns["processChainSegment"] = async (blocks) => {
         throw new BlockError(blocks[0].getBlock(), {
           code: BlockErrorCode.EXECUTION_ENGINE_INVALID,
@@ -1053,15 +1116,7 @@ describe("sync / range / chain", () => {
       const {reportPeerSpy, err} = await runToTeardown(RangeSyncType.Finalized, processChainSegment);
 
       expect((err as BatchError).type.code).toBe(BatchErrorCode.MAX_EXECUTION_ENGINE_ERROR_ATTEMPTS);
-      expect(reportPeerSpy).toHaveBeenCalled();
-
-      const reportedPeers = reportPeerSpy.mock.calls.map(([peerId]) => peerId);
-      // only the peers that actually served an INVALID attempt, each reported once
-      expect(new Set(reportedPeers).size).toBe(reportedPeers.length);
-      expect(reportedPeers.length).toBeLessThan(6);
-      for (const call of reportPeerSpy.mock.calls) {
-        expect(call[2]).toBe("SyncChainMaxExecutionEngineErrorAttempts");
-      }
+      expect(reportPeerSpy).not.toHaveBeenCalled();
     });
 
     it("reports only the offending peers when teardown trips MAX_PROCESSING_ATTEMPTS", async () => {

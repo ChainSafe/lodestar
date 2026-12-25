@@ -10,6 +10,7 @@ const isBasicType = @import("../type/type_kind.zig").isBasicType;
 const progressive = @import("../type/progressive.zig");
 const TreeViewState = @import("utils/tree_view_state.zig").TreeViewState;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 
 /// Packed basic elements with deferred writes over progressive subtrees of 1, 4, 16, ... chunks.
@@ -39,8 +40,10 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
         const Self = @This();
         const items_per_chunk = 32 / ST.Element.fixed_size;
         const use_chunked_leaf = ST.opts.chunked_leaf;
-        const length_gindex: Gindex = @enumFromInt(3);
+        const length_gindex: Gindex = @fromBackingInt(3);
         pub const max_length: usize = ST.limit;
+
+        pub const fromBytes = Constructors(Self).fromBytes;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const len = try ST.tree.length(root, pool);
@@ -88,15 +91,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
 
         pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
             if (value.items.len > max_length) return error.LengthOverLimit;
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return Self.init(allocator, pool, root);
-        }
-
-        pub fn deserialize(allocator: Allocator, pool: *Node.Pool, bytes: []const u8) !*Self {
-            const root = try ST.tree.deserializeFromBytes(pool, bytes);
-            errdefer pool.unref(root);
-            return Self.init(allocator, pool, root);
+            return Constructors(Self).fromValue(allocator, pool, value);
         }
 
         pub fn getRoot(self: *const Self) Node.Id {
@@ -184,7 +179,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             // TODO: Share leaf copy-on-write logic with BasicPackedChunks.set via TreeViewState.editLeaf.
             if (state.isLeaf() and state.refCount() == 0) {
                 ST.Element.tree.fromValuePackedIntoChunk(
-                    &self.state.pool.nodes.items(.root)[@intFromEnum(node)],
+                    &self.state.pool.nodes.items(.root)[@backingInt(node)],
                     index % items_per_chunk,
                     &value,
                 );
@@ -451,7 +446,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             view: *const Self,
             index: usize,
             subtree_end: usize = 0,
-            gindex: Gindex = @enumFromInt(0),
+            gindex: Gindex = @fromBackingInt(0),
             folded_depth: Depth = 0,
             iterator: Node.DepthIterator = undefined,
 
@@ -470,7 +465,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
                     const root = if (subtree_index < progressive.subtreeCount(chunkCount(self.view._orig_len)))
                         try self.view.state.root.getNode(pool, progressive.subtreeGindex(subtree_index))
                     else
-                        @as(Node.Id, @enumFromInt(depth));
+                        @as(Node.Id, @fromBackingInt(depth));
                     self.iterator = Node.DepthIterator.init(
                         pool,
                         root,
@@ -493,7 +488,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
                     .folded_depth = self.folded_depth,
                 };
                 self.index += block.chunk_count;
-                self.gindex = @enumFromInt(@intFromEnum(self.gindex) + 1);
+                self.gindex = @fromBackingInt(@backingInt(self.gindex) + 1);
                 return block;
             }
         };
@@ -546,7 +541,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             defer pool.unref(trimmed);
 
             const sliced = blk: {
-                var contents = try pool.createBranch(trimmed, @enumFromInt(0));
+                var contents = try pool.createBranch(trimmed, @fromBackingInt(0));
                 errdefer pool.unref(contents);
 
                 var i = subtree_index;
@@ -586,9 +581,9 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             return self._len * ST.Element.fixed_size;
         }
 
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return ST.tree.serializeIntoBytes(self.state.root, self.state.pool, out);
+            return ST.tree.toBytes(self.state.root, self.state.pool, out);
         }
 
         inline fn getLeaf(self: *Self, position: Position) !Node.Id {
@@ -598,7 +593,7 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
             const gindex = position.gindex;
             const node = self.state.children_nodes.get(gindex) orelse
                 if (position.first_chunk >= chunkCount(self._orig_len))
-                    @as(Node.Id, @enumFromInt(position.folded_depth))
+                    @as(Node.Id, @fromBackingInt(position.folded_depth))
                 else
                     try self.state.getChildNode(gindex);
             self.cached_leaf = .{ .position = position, .node = node };
@@ -639,12 +634,12 @@ pub fn ProgressiveListBasicTreeView(comptime ST: type) type {
                 const start = progressive.subtreeStartChunk(subtree_index);
                 const folded_depth = foldedDepth(subtree_index);
                 const leaf_index = (chunk_index - start) >> folded_depth;
-                const prefix = @intFromEnum(progressive.subtreeGindex(subtree_index)) <<
+                const prefix = @backingInt(progressive.subtreeGindex(subtree_index)) <<
                     @intCast(2 * subtree_index - folded_depth);
                 return .{
                     .first_chunk = start + (leaf_index << folded_depth),
                     .folded_depth = folded_depth,
-                    .gindex = @enumFromInt(prefix + leaf_index),
+                    .gindex = @fromBackingInt(prefix + leaf_index),
                 };
             }
         };

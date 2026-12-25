@@ -22,6 +22,20 @@ describe("SeenBlockProposers", () => {
   const header2 = signedHeader(2);
   const header3 = signedHeader(3);
 
+  it("matches an observed block root only with the signature it was observed with", () => {
+    const cache = new SeenBlockProposers();
+    const header = signedHeader(1);
+    header.signature = Buffer.alloc(96, 1);
+    cache.observeBlockRoot(slot, proposerIndex, blockRoot, header);
+
+    expect(cache.hasBlockSignature(slot, proposerIndex, blockRoot, Buffer.alloc(96, 1)), "same signature").toBe(true);
+    expect(cache.hasBlockSignature(slot, proposerIndex, blockRoot, Buffer.alloc(96, 2)), "other signature").toBe(false);
+    expect(
+      cache.hasBlockSignature(slot, proposerIndex, conflictingBlockRoot, Buffer.alloc(96, 1)),
+      "other block root"
+    ).toBe(false);
+  });
+
   it("tracks observed block roots separately from known proposals", () => {
     const cache = new SeenBlockProposers();
 

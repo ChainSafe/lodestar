@@ -2,12 +2,18 @@ import {describe, expect, it} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
-import {ForkName, SLOTS_PER_EPOCH, ZERO_HASH} from "@lodestar/params";
+import {ForkName, MAX_COMMITTEES_PER_SLOT, SLOTS_PER_EPOCH, ZERO_HASH} from "@lodestar/params";
 import {generateTestCachedBeaconStateOnlyValidators} from "@lodestar/state-transition/test-utils";
-import {ssz} from "@lodestar/types";
+import {electra, ssz} from "@lodestar/types";
 import {LodestarError} from "@lodestar/utils";
-import {AttestationErrorCode, GossipErrorCode} from "../../../../../src/chain/errors/index.js";
+import {
+  AttestationErrorCode,
+  GossipAction,
+  GossipActionError,
+  GossipErrorCode,
+} from "../../../../../src/chain/errors/index.js";
 import {IBeaconChain} from "../../../../../src/chain/index.js";
+import {SeenAttestationDatas} from "../../../../../src/chain/seenCache/seenAttestationData.js";
 import {
   ApiAttestation,
   GossipAttestation,
@@ -16,7 +22,10 @@ import {
   validateApiAttestation,
   validateGossipAttestationsSameAttData,
 } from "../../../../../src/chain/validation/index.js";
-import {getAttDataFromAttestationSerialized} from "../../../../../src/util/sszBytes.js";
+import {
+  getAttDataFromAttestationSerialized,
+  getAttDataFromSingleAttestationSerialized,
+} from "../../../../../src/util/sszBytes.js";
 import {memoOnce} from "../../../../utils/cache.js";
 import {expectRejectedWithLodestarError} from "../../../../utils/errors.js";
 import {AttestationValidDataOpts, getAttestationValidData} from "../../../../utils/validationData/attestation.js";
@@ -330,6 +339,82 @@ describe("validateAttestation", () => {
     expect(results.length).toEqual(1);
     expect((results[0].err as LodestarError<{code: string}>).type.code).toEqual(errorCode);
   }
+});
+
+describe("validateGossipAttestationsSameAttData electra committee index", () => {
+  const vc = 8192;
+  const stateSlot = 400;
+  const KNOWN_TARGET_ROOT = Buffer.alloc(32, 0xd0);
+  const KNOWN_BEACON_BLOCK_ROOT = Buffer.alloc(32, 0xd1);
+
+  const getState = memoOnce(() => generateTestCachedBeaconStateOnlyValidators({vc, slot: stateSlot}));
+
+  function getGossipSingleAttestation(bitIndex: number): {chain: IBeaconChain; gossipAttestation: GossipAttestation} {
+    const {chain, attestation, subnet, validatorIndex} = getAttestationValidData({
+      currentSlot: stateSlot,
+      attSlot: stateSlot,
+      attIndex: 0,
+      bitIndex,
+      targetRoot: KNOWN_TARGET_ROOT,
+      beaconBlockRoot: KNOWN_BEACON_BLOCK_ROOT,
+      state: getState(),
+    });
+    const singleAttestation: electra.SingleAttestation = {
+      committeeIndex: 0,
+      attesterIndex: validatorIndex,
+      data: attestation.data,
+      signature: attestation.signature,
+    };
+    const serializedData = ssz.electra.SingleAttestation.serialize(singleAttestation);
+    return {
+      chain: {...chain, seenAttestationDatas: new SeenAttestationDatas(null)} as IBeaconChain,
+      gossipAttestation: {
+        attestation: null,
+        serializedData,
+        attSlot: stateSlot,
+        attDataBase64: getAttDataFromSingleAttestationSerialized(serializedData) as string,
+        subnet,
+      },
+    };
+  }
+
+  function withCommitteeIndex(gossipAttestation: GossipAttestation, committeeIndex: bigint): GossipAttestation {
+    const serializedData = Uint8Array.from(gossipAttestation.serializedData);
+    new DataView(serializedData.buffer).setBigUint64(0, committeeIndex, true);
+    return {...gossipAttestation, serializedData};
+  }
+
+  async function validate(chain: IBeaconChain, gossipAttestation: GossipAttestation): Promise<Error | null> {
+    const {results} = await validateGossipAttestationsSameAttData(ForkName.electra, chain, [gossipAttestation]);
+    expect(results.length).toEqual(1);
+    return results[0].err;
+  }
+
+  async function warmUpCache(chain: IBeaconChain, gossipAttestation: GossipAttestation): Promise<void> {
+    expect(await validate(chain, gossipAttestation)).toBeNull();
+    expect(chain.seenAttestationDatas.get(stateSlot, 0, gossipAttestation.attDataBase64)).not.toBeNull();
+  }
+
+  it("accepts a valid committee index with cached attestation data", async () => {
+    const {chain, gossipAttestation: cachedAttestation} = getGossipSingleAttestation(0);
+    const {gossipAttestation} = getGossipSingleAttestation(1);
+
+    await warmUpCache(chain, cachedAttestation);
+    expect(await validate(chain, gossipAttestation)).toBeNull();
+  });
+
+  it.each([2n ** 32n, 2n ** 32n + 1n, 2n ** 64n - 1n, BigInt(MAX_COMMITTEES_PER_SLOT)])(
+    "rejects committee index %s with cached attestation data",
+    async (committeeIndex) => {
+      const {chain, gossipAttestation: cachedAttestation} = getGossipSingleAttestation(0);
+      const {gossipAttestation} = getGossipSingleAttestation(1);
+
+      await warmUpCache(chain, cachedAttestation);
+      const err = await validate(chain, withCommitteeIndex(gossipAttestation, committeeIndex));
+      expect(err).toBeInstanceOf(GossipActionError);
+      expect((err as GossipActionError<{code: string}>).action).toEqual(GossipAction.REJECT);
+    }
+  );
 });
 
 describe("getSeenAttDataKey", () => {

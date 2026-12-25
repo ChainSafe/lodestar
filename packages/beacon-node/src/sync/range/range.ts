@@ -1,6 +1,7 @@
 import {EventEmitter} from "node:events";
 import {StrictEventEmitter} from "strict-event-emitter-types";
 import {BeaconConfig} from "@lodestar/config";
+import {isForkPostGloas} from "@lodestar/params";
 import {IBeaconStateViewGloas, computeStartSlotAtEpoch, isStatePostGloas} from "@lodestar/state-transition";
 import {Epoch, Status, fulu, ssz} from "@lodestar/types";
 import {Logger, byteArrayEquals, prettyPrintIndices, toHex, toRootHex} from "@lodestar/utils";
@@ -78,7 +79,8 @@ export type RangeSyncOpts = {
  * ### Finalized Chain Sync
  *
  * At least one peer's status finalized checkpoint is greater than ours. Then we'll form
- * a chain starting from our finalized epoch and sync up to their finalized checkpoint.
+ * a chain starting from our finalized epoch, or our anchor's epoch if the anchor is not finalized,
+ * and sync up to their finalized checkpoint.
  * - Only one finalized chain can sync at a time
  * - The finalized chain with the largest peer pool takes priority
  * - As peers' status progresses we will switch to a SyncChain with a better target
@@ -86,8 +88,8 @@ export type RangeSyncOpts = {
  * ### Head Chain Sync
  *
  * If no Finalized Chain Sync is active, and the peer's STATUS head is beyond
- * `SLOT_IMPORT_TOLERANCE`, then we'll form a chain starting from our finalized epoch and sync
- * up to their head.
+ * `SLOT_IMPORT_TOLERANCE`, then we'll form a chain starting from the peer's finalized epoch, or our
+ * anchor's epoch if the anchor is not finalized, and sync up to their head.
  * - More than one head chain can sync in parallel
  * - If there are many head chains the ones with more peers take priority
  */
@@ -289,6 +291,7 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
     const parentPayload = requests.parentPayloadRequest ? batch.getParentPayload() : undefined;
     const {result, warnings} = await downloadByRange({
       config: this.config,
+      rejectAttesterSlashings: this.chain.opts.rejectAttesterSlashings,
       network: this.network,
       logger: this.logger,
       peerIdStr: peer.peerId,
@@ -434,7 +437,12 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
       // the batch then downloads the head's payload as dangling parent and validates it against the bid
       const headState = this.chain.getHeadState();
       let parentPayload: ParentPayload | undefined;
-      if (isStatePostGloas(headState) && headState.latestBlockHeader.slot > 0) {
+      // A pre-Gloas head block in a state upgraded to Gloas carried its own payload, no envelope follows it
+      if (
+        isStatePostGloas(headState) &&
+        headState.latestBlockHeader.slot > 0 &&
+        isForkPostGloas(this.config.getForkName(headState.latestBlockHeader.slot))
+      ) {
         const header = ssz.phase0.BeaconBlockHeader.clone(headState.latestBlockHeader);
         if (byteArrayEquals(header.stateRoot, ssz.Root.defaultValue())) {
           header.stateRoot = headState.hashTreeRoot();

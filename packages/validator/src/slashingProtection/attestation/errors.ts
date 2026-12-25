@@ -3,6 +3,7 @@ import {LodestarError} from "@lodestar/utils";
 import {SlashingProtectionAttestation} from "../types.js";
 
 export enum InvalidAttestationErrorCode {
+  INVALID_CHECKPOINT_EPOCHS = "ERR_INVALID_ATTESTATION_CHECKPOINT_EPOCHS",
   /**
    * The attestation has the same target epoch as an attestation from the DB
    */
@@ -37,6 +38,7 @@ export enum InvalidAttestationErrorCode {
 }
 
 type InvalidAttestationErrorType =
+  | {code: InvalidAttestationErrorCode.INVALID_CHECKPOINT_EPOCHS; sourceEpoch: Epoch; targetEpoch: Epoch}
   | {
       code: InvalidAttestationErrorCode.DOUBLE_VOTE;
       attestation: SlashingProtectionAttestation;

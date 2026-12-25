@@ -1,5 +1,5 @@
 //! Execution block hash of a consensus `ExecutionPayload`: keccak256 of the
-//! RLP-encoded execution block header, bellatrix through heze.
+//! RLP-encoded execution block header, bellatrix through izar.
 //!
 //! Inputs are SSZ serializations, read in place at the field offsets of the
 //! consensus types. The header field order follows `class Header` in
@@ -8,6 +8,7 @@
 //! Nothing here allocates. Transactions are hashed in place.
 
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const ForkSeq = @import("config").ForkSeq;
 const ForkTypes = @import("fork_types").ForkTypes;
 const Withdrawal = @import("consensus_types").capella.Withdrawal;
@@ -61,8 +62,7 @@ const Layout = struct {
     fn init(comptime Payload: type) Layout {
         @setEvalBranchQuota(10_000);
         var layout: Layout = undefined;
-        for (std.meta.fields(Layout)) |layout_field| {
-            const name = layout_field.name;
+        for (@typeInfo(Layout).@"struct".field_names) |name| {
             @field(layout, name) = if (std.mem.eql(u8, name, "fixed_end"))
                 Payload.fixed_end
             else if (@hasField(Payload.Fields, name))
@@ -104,25 +104,20 @@ pub fn computeBlockHash(
     if (payload.len < layout.fixed_end) return error.InvalidPayload;
 
     // Variable fields in serialization order, each ending where the next begins
-    var bounds: [5]usize = undefined;
-    var bounds_len: usize = 0;
-    bounds[bounds_len] = readU32(payload, layout.extra_data);
-    bounds_len += 1;
-    bounds[bounds_len] = readU32(payload, layout.transactions);
-    bounds_len += 1;
+    var offsets: BoundedArray(usize, 5) = .{};
+    offsets.appendAssumeCapacity(readU32(payload, layout.extra_data));
+    offsets.appendAssumeCapacity(readU32(payload, layout.transactions));
     if (fork.gte(.capella)) {
-        bounds[bounds_len] = readU32(payload, layout.withdrawals.?);
-        bounds_len += 1;
+        offsets.appendAssumeCapacity(readU32(payload, layout.withdrawals.?));
     }
     if (fork.gte(.gloas)) {
-        bounds[bounds_len] = readU32(payload, layout.block_access_list.?);
-        bounds_len += 1;
+        offsets.appendAssumeCapacity(readU32(payload, layout.block_access_list.?));
     }
-    bounds[bounds_len] = payload.len;
-    bounds_len += 1;
+    offsets.appendAssumeCapacity(payload.len);
 
+    const bounds = offsets.constSlice();
     if (bounds[0] != layout.fixed_end) return error.InvalidPayload;
-    for (bounds[0 .. bounds_len - 1], bounds[1..bounds_len]) |start, end| {
+    for (bounds[0 .. bounds.len - 1], bounds[1..]) |start, end| {
         if (start > end) return error.InvalidPayload;
     }
 
@@ -149,7 +144,7 @@ pub fn computeBlockHash(
     // mix_hash
     header.string(payload[layout.prev_randao..][0..32]);
     // nonce
-    header.string(&([_]u8{0} ** 8));
+    header.string(&@as([8]u8, @splat(0)));
     header.uint(std.mem.readInt(u256, payload[layout.base_fee_per_gas..][0..32], .little));
 
     // EIP-4895 withdrawals_root
@@ -579,7 +574,7 @@ const Writer = struct {
         var encoded: [hex_prefix_bytes_max]u8 = undefined;
         const encoded_len = nibbles.len / 2 + 1;
         const is_odd = nibbles.len % 2 == 1;
-        encoded[0] = if (is_odd) (@intFromEnum(kind) + 1) << 4 | nibbles[0] else @intFromEnum(kind) << 4;
+        encoded[0] = if (is_odd) (@backingInt(kind) + 1) << 4 | nibbles[0] else @backingInt(kind) << 4;
         const paired = nibbles[@intFromBool(is_odd)..];
         for (encoded[1..encoded_len], 0..) |*byte, i| byte.* = paired[2 * i] << 4 | paired[2 * i + 1];
         self.string(encoded[0..encoded_len]);

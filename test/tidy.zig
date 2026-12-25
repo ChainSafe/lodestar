@@ -51,8 +51,6 @@ const inline_test_allowlist = [_][]const u8{
     "src/ssz/type/compatible_union.zig",
     // Private diff internals: findModifiedIndices, loadValidators.
     "src/state_transition/load_state.zig",
-    // Private helper: ComputeShuffledIndex.
-    "src/state_transition/utils/committee_indices.zig",
     // Private helpers: computeSyncCommitteeIndices, computeSyncCommitteeMap.
     "src/state_transition/cache/sync_committee_cache.zig",
     // Private helper: computeCommitteeCount.
@@ -97,7 +95,7 @@ const Errors = struct {
         comptime assert(fmt[fmt.len - 1] == '\n');
         errors.count += 1;
         if (errors.captured) |captured| {
-            const line = std.fmt.allocPrint(errors.gpa, fmt, args) catch @panic("OOM");
+            const line = errors.gpa.print(fmt, args) catch @panic("OOM");
             defer errors.gpa.free(line);
             captured.appendSlice(errors.gpa, line) catch @panic("OOM");
         } else {
@@ -226,7 +224,7 @@ const File = struct {
 
     fn importsBasename(file: File, basename: []const u8) bool {
         for (file.imports) |import| {
-            if (std.mem.eql(u8, std.fs.path.basenamePosix(import.path), basename)) return true;
+            if (std.mem.eql(u8, std.Io.Dir.path.basenamePosix(import.path), basename)) return true;
         }
         return false;
     }
@@ -246,7 +244,7 @@ const File = struct {
 
 /// Parses one file and extracts everything the rules need.
 fn analyze(gpa: Allocator, path: []const u8, text: [:0]const u8, errors: *Errors) !File {
-    var tree = try Ast.parse(gpa, text, .zig);
+    var tree = try Ast.parse(gpa, text, .{ .mode = .zig });
     defer tree.deinit(gpa);
 
     if (tree.errors.len > 0) {
@@ -361,8 +359,8 @@ fn analyze(gpa: Allocator, path: []const u8, text: [:0]const u8, errors: *Errors
 
     return .{
         .path = path,
-        .dir = std.fs.path.dirnamePosix(path) orelse "",
-        .basename = std.fs.path.basenamePosix(path),
+        .dir = std.Io.Dir.path.dirnamePosix(path) orelse "",
+        .basename = std.Io.Dir.path.basenamePosix(path),
         .imports = imports.items,
         .inline_tests = inline_tests,
         .error_set_names = error_set_names.items,
@@ -690,7 +688,7 @@ fn tidyAllowlists(files: []const File, errors: *Errors) void {
 fn tidyCiCoverage(gpa: Allocator, zon: []const u8, ci: []const u8, errors: *Errors) !void {
     const modules = try declaredTestModules(gpa, zon);
     for (modules) |module| {
-        const needle = try std.fmt.allocPrint(gpa, "zig build test:{s}", .{module});
+        const needle = try gpa.print("zig build test:{s}", .{module});
         if (!containsStep(ci, needle)) errors.addModuleNotInCi(module);
     }
 }

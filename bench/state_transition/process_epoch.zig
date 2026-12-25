@@ -1,7 +1,11 @@
 //! Benchmark for fork-specific epoch processing.
 //!
-//! Uses a mainnet state at slot 13180928.
-//! Run with: zig build run:bench_process_epoch -Doptimize=ReleaseSafe -Dcpu=baseline
+//! Uses the state of the first configured ERA file. The network comes from the file name, so a Hoodi
+//! file benches Gloas:
+//! zig build run:download_era_files -Ddownload_era_options.era_base_url=https://hoodi.era.nimbus.team \
+//!   -Ddownload_era_options.era_files=hoodi-00561-063e5bd6.era
+//! zig build run:bench_process_epoch -Doptimize=safe -Dcpu=baseline \
+//!   -Ddownload_era_options.era_files=hoodi-00561-063e5bd6.era
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -36,6 +40,7 @@ fn ProcessJustificationAndFinalizationBench(comptime fork: ForkSeq) type {
                 fork,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
         }
     };
@@ -97,6 +102,7 @@ fn ProcessRewardsAndPenaltiesBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
                 null,
+                null,
             ) catch unreachable;
         }
     };
@@ -116,6 +122,7 @@ fn ProcessRegistryUpdatesBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
         }
     };
@@ -173,6 +180,7 @@ fn ProcessPendingDepositsBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
         }
     };
@@ -300,6 +308,7 @@ fn ProcessSyncCommitteeUpdatesBench(comptime fork: ForkSeq) type {
                 self.io,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
+                null,
             ) catch unreachable;
         }
     };
@@ -323,6 +332,7 @@ fn ProcessSyncCommitteeRotationBench(comptime fork: ForkSeq) type {
                 self.io,
                 epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
+                null,
             ) catch unreachable;
         }
     };
@@ -343,17 +353,17 @@ fn ProcessProposerLookaheadBench(comptime fork: ForkSeq) type {
             BenchState.afterEach();
         }
 
-        pub fn run(self: *@This(), allocator: std.mem.Allocator) void {
+        pub fn run(self: *@This(), _: std.mem.Allocator) void {
             const cache = self.epoch_transition_cache;
             std.debug.assert(cache.next_shuffling == null);
 
             state_transition.processProposerLookahead(
                 fork,
-                allocator,
                 self.io,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 cache,
+                null,
             ) catch unreachable;
             cache_to_release = cache;
         }
@@ -372,6 +382,7 @@ const Step = enum {
     eth1_data_reset,
     pending_deposits,
     pending_consolidations,
+    builder_pending_payments,
     effective_balance_updates,
     slashings_reset,
     randao_mixes_reset,
@@ -381,12 +392,13 @@ const Step = enum {
     participation_record,
     sync_committee_updates,
     proposer_lookahead,
+    ptc_window,
     state_root,
 };
 
 const step_count = std.enums.values(Step).len;
-var step_durations_ns: [step_count]u128 = [_]u128{0} ** step_count;
-var step_run_counts: [step_count]u64 = [_]u64{0} ** step_count;
+var step_durations_ns: [step_count]u128 = @as([step_count]u128, @splat(0));
+var step_run_counts: [step_count]u64 = @as([step_count]u64, @splat(0));
 
 fn resetSegmentStats() void {
     for (&step_durations_ns) |*v| v.* = 0;
@@ -394,7 +406,7 @@ fn resetSegmentStats() void {
 }
 
 fn recordSegment(step: Step, duration_ns: u64) void {
-    const idx = @intFromEnum(step);
+    const idx = @backingInt(step);
     step_durations_ns[idx] += duration_ns;
     step_run_counts[idx] += 1;
 }
@@ -404,7 +416,7 @@ fn printSegmentStats(stdout: *std.Io.Writer) !void {
     try stdout.print("{s:<28} {s:<8} {s:<14} {s:<14}\n", .{ "step", "runs", "total time", "time/run (avg)" });
     try stdout.print("{s:-<66}\n", .{""});
     for (std.enums.values(Step)) |step| {
-        const idx = @intFromEnum(step);
+        const idx = @backingInt(step);
         const count = step_run_counts[idx];
         if (count == 0) continue;
         const total_ns = step_durations_ns[idx];
@@ -443,6 +455,7 @@ fn ProcessEpochBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 &cache,
+                null,
             ) catch unreachable;
             // hashTreeRoot, not commit: the re-merkleization runs here — the
             // real per-epoch cost (state_root is verified each epoch).
@@ -488,7 +501,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
             const epoch_cache = BenchState.cloned_cached_state.epoch_cache;
 
             const jf_start = time.start(io);
-            state_transition.processJustificationAndFinalization(fork, fork_state, cache) catch unreachable;
+            state_transition.processJustificationAndFinalization(fork, fork_state, cache, null) catch unreachable;
             recordSegment(.justification_finalization, @as(u64, @intCast(time.since(io, jf_start).nanoseconds)));
 
             if (comptime fork.gte(.altair)) {
@@ -511,6 +524,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 epoch_cache,
                 fork_state,
                 cache,
+                null,
             ) catch unreachable;
             recordSegment(.registry_updates, @as(u64, @intCast(time.since(io, registry_start).nanoseconds)));
 
@@ -533,6 +547,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 fork_state,
                 cache,
                 slashing_penalties,
+                null,
             ) catch unreachable;
             recordSegment(.rewards_and_penalties, @as(u64, @intCast(time.since(io, rewards_start).nanoseconds)));
 
@@ -552,6 +567,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                     epoch_cache,
                     fork_state,
                     cache,
+                    null,
                 ) catch unreachable;
                 recordSegment(.pending_deposits, @as(u64, @intCast(time.since(io, pending_deposits_start).nanoseconds)));
 
@@ -563,6 +579,12 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                     cache,
                 ) catch unreachable;
                 recordSegment(.pending_consolidations, @as(u64, @intCast(time.since(io, pending_consolidations_start).nanoseconds)));
+            }
+
+            if (comptime fork.gte(.gloas)) {
+                const builder_payments_start = time.start(io);
+                state_transition.processBuilderPendingPayments(fork, fork_state, epoch_cache) catch unreachable;
+                recordSegment(.builder_pending_payments, @as(u64, @intCast(time.since(io, builder_payments_start).nanoseconds)));
             }
 
             const eb_start = time.start(io);
@@ -617,6 +639,7 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                     io,
                     epoch_cache,
                     fork_state,
+                    null,
                 ) catch unreachable;
                 recordSegment(.sync_committee_updates, @as(u64, @intCast(time.since(io, sync_updates_start).nanoseconds)));
             }
@@ -625,13 +648,19 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 const lookahead_start = time.start(io);
                 state_transition.processProposerLookahead(
                     fork,
-                    allocator,
                     io,
                     epoch_cache,
                     fork_state,
                     cache,
+                    null,
                 ) catch unreachable;
                 recordSegment(.proposer_lookahead, @as(u64, @intCast(time.since(io, lookahead_start).nanoseconds)));
+            }
+
+            if (comptime fork.gte(.gloas)) {
+                const ptc_window_start = time.start(io);
+                state_transition.processPtcWindow(fork, allocator, io, epoch_cache, fork_state, cache) catch unreachable;
+                recordSegment(.ptc_window, @as(u64, @intCast(time.since(io, ptc_window_start).nanoseconds)));
             }
 
             const state_root_start = time.start(io);
@@ -643,19 +672,37 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
     };
 }
 
-fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer) ![]const u8 {
+const EraState = struct {
+    bytes: []const u8,
+    beacon_config: *const config.BeaconConfig,
+};
+
+fn loadStateFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io, stdout: *std.Io.Writer) !EraState {
     if (download_era_options.era_files.len == 0) return error.NoEraFilesConfigured;
 
     var last_err: ?anyerror = null;
 
     for (download_era_options.era_files) |era_file| {
-        const era_path = try std.fs.path.join(
+        const era_path = try std.Io.Dir.path.join(
             allocator,
             &[_][]const u8{ download_era_options.era_out_dir, era_file },
         );
         defer allocator.free(era_path);
 
-        var era_reader = era.Reader.open(allocator, io, config.mainnet.config, era_path) catch |err| {
+        const config_name = (era.era.EraFileName.parse(era_path) catch |err| {
+            last_err = err;
+            try stdout.print("Skipping ERA file {s}: {s}\n", .{ era_path, @errorName(err) });
+            continue;
+        }).config_name;
+        const beacon_config: *const config.BeaconConfig = inline for (.{ config.mainnet, config.hoodi }) |network| {
+            if (std.mem.eql(u8, network.chain_config.CONFIG_NAME, config_name)) break &network.config;
+        } else {
+            last_err = error.UnsupportedNetwork;
+            try stdout.print("Skipping ERA file {s}: network {s} is not supported\n", .{ era_path, config_name });
+            continue;
+        };
+
+        var era_reader = era.Reader.open(allocator, io, beacon_config.*, era_path) catch |err| {
             last_err = err;
             try stdout.print("Skipping ERA file {s}: {s}\n", .{ era_path, @errorName(err) });
             continue;
@@ -669,19 +716,26 @@ fn loadStateBytesFromConfiguredEraFiles(allocator: std.mem.Allocator, io: std.Io
         };
 
         try stdout.print("State file loaded from {s}: {} bytes\n", .{ era_path, state_bytes.len });
-        return state_bytes;
+        return .{ .bytes = state_bytes, .beacon_config = beacon_config };
     }
 
     if (last_err) |err| return err;
     return error.NoUsableEraStateFound;
 }
 
-var gpa: std.heap.DebugAllocator(.{}) = .init;
+var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+
+comptime {
+    const optimize = @import("builtin").optimize;
+    if (optimize == .fast or optimize == .small) {
+        @compileError("production builds use -Doptimize=safe: benchmark with it, not fast or small");
+    }
+}
 
 pub fn main(init: std.process.Init) !void {
-    defer if (builtin.mode == .Debug) std.debug.assert(gpa.deinit() == .ok);
+    defer if (builtin.optimize == .debug) std.debug.assert(gpa.deinit() == 0);
 
-    const allocator = if (builtin.mode == .Debug)
+    const allocator = if (builtin.optimize == .debug)
         gpa.allocator()
     else
         std.heap.c_allocator;
@@ -692,13 +746,14 @@ pub fn main(init: std.process.Init) !void {
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 10_000_000 });
     defer pool.deinit();
 
-    const state_bytes = try loadStateBytesFromConfiguredEraFiles(allocator, io, stdout);
+    const era_state = try loadStateFromConfiguredEraFiles(allocator, io, stdout);
+    const state_bytes = era_state.bytes;
     defer allocator.free(state_bytes);
 
     // Detect fork from state SSZ bytes
-    const chain_config = config.mainnet.chain_config;
+    const chain_config = era_state.beacon_config.chain;
     const slot = slotFromStateBytes(state_bytes);
-    const detected_fork = config.mainnet.config.forkSeq(slot);
+    const detected_fork = era_state.beacon_config.forkSeq(slot);
     try stdout.print("Benchmarking processEpoch with state at fork: {s} (slot {})\n", .{ @tagName(detected_fork), slot });
 
     // Dispatch to fork-specific loading

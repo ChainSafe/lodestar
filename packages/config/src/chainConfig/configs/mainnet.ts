@@ -58,11 +58,18 @@ export const chainConfig: ChainConfig = {
 
   // GLOAS
   GLOAS_FORK_VERSION: b("0x07000000"),
-  GLOAS_FORK_EPOCH: Infinity,
+  GLOAS_FORK_EPOCH: 505600, // January 26, 2027, 02:40:23pm UTC
 
   // HEZE
   HEZE_FORK_VERSION: b("0x08000000"),
   HEZE_FORK_EPOCH: Infinity,
+
+  // IZAR
+  IZAR_FORK_VERSION: b("0x09000000"),
+  IZAR_FORK_EPOCH: Infinity,
+
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: Infinity,
 
   // Time parameters
   // ---------------------------------------------------------------
@@ -81,8 +88,6 @@ export const chainConfig: ChainConfig = {
   // 2**11 (= 2,048) Eth1 blocks ~8 hours
   ETH1_FOLLOW_DISTANCE: 2048,
 
-  // 75% of `SLOT_DURATION_MS`
-  INCLUSION_LIST_DUE_BPS: 7500,
   // 1667 basis points, ~17% of SLOT_DURATION_MS
   PROPOSER_REORG_CUTOFF_BPS: 1667,
   // 3333 basis points, ~33% of SLOT_DURATION_MS
@@ -197,14 +202,6 @@ export const chainConfig: ChainConfig = {
   // `2**12` (= 4096 epochs, ~18 days)
   MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: 4096,
 
-  // HEZE
-  // 2**4 (= 16)
-  MAX_REQUEST_INCLUSION_LIST: 16,
-  // 1 slots
-  MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS: 1,
-  // 2**13 (=8192)
-  MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST: 8192,
-
   // Gloas
   // 2**7 (= 128) payloads
   MAX_REQUEST_PAYLOADS: 128,
@@ -226,7 +223,12 @@ export const chainConfig: ChainConfig = {
 
   // Gas Limit Scheduling
   // ---------------------------------------------------------------
-  GAS_LIMIT_SCHEDULE: [],
+  GAS_LIMIT_SCHEDULE: [
+    {
+      EPOCH: 505600, // January 26, 2027, 02:40:23pm UTC
+      GAS_LIMIT: 200000000,
+    },
+  ],
 
   // Fast Confirmation Rule
   // ---------------------------------------------------------------

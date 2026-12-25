@@ -20,15 +20,15 @@ function pullRequestPayload(options: {head: string; base?: string; fork: boolean
   };
 }
 
-test("missing token is tolerated for a confirmed fork pull_request_review event", () => {
+test.each(["pull_request", "pull_request_review"])("missing token is tolerated for a fork %s event", (eventName) => {
   const context = buildEventContext(
-    "pull_request_review",
+    eventName,
     "reviewer",
     "ChainSafe/lodestar",
     pullRequestPayload({head: "contributor/lodestar", fork: true}),
   );
 
-  assert.equal(missingTokenSkipReason(context), "fork_pull_request_review");
+  assert.equal(missingTokenSkipReason(context), "fork_pull_request");
   assert.deepEqual(context.pullRequest, {owner: "ChainSafe", repo: "lodestar", number: 9732});
 });
 
@@ -58,31 +58,37 @@ test("missing token fails for a fork pull_request_target event", () => {
   assert.equal(missingTokenSkipReason(context), null);
 });
 
-test("missing token fails for same-repository reviews", () => {
-  const context = buildEventContext(
-    "pull_request_review",
-    "reviewer",
-    "ChainSafe/lodestar",
-    pullRequestPayload({head: "ChainSafe/lodestar", fork: false}),
-  );
+test.each(["pull_request", "pull_request_review"])(
+  "missing token fails for a same-repository %s event even when the repository is a fork",
+  (eventName) => {
+    const context = buildEventContext(
+      eventName,
+      "reviewer",
+      "ChainSafe/lodestar",
+      pullRequestPayload({head: "ChainSafe/lodestar", fork: true}),
+    );
 
-  assert.equal(missingTokenSkipReason(context), null);
-});
+    assert.equal(missingTokenSkipReason(context), null);
+  },
+);
 
-test("missing token is tolerated for confirmed Dependabot events", () => {
-  const context = buildEventContext(
-    "pull_request_target",
-    "dependabot[bot]",
-    "ChainSafe/lodestar",
-    pullRequestPayload({head: "ChainSafe/lodestar", fork: false, author: "dependabot[bot]"}),
-  );
+test.each(["pull_request", "pull_request_target", "pull_request_review"])(
+  "missing token is tolerated for a Dependabot %s event",
+  (eventName) => {
+    const context = buildEventContext(
+      eventName,
+      "dependabot[bot]",
+      "ChainSafe/lodestar",
+      pullRequestPayload({head: "ChainSafe/lodestar", fork: false, author: "dependabot[bot]"}),
+    );
 
-  assert.equal(missingTokenSkipReason(context), "dependabot_event");
-});
+    assert.equal(missingTokenSkipReason(context), "dependabot_event");
+  },
+);
 
 test("Dependabot PR author alone does not hide a missing token", () => {
   const context = buildEventContext(
-    "pull_request_target",
+    "pull_request",
     "maintainer",
     "ChainSafe/lodestar",
     pullRequestPayload({head: "ChainSafe/lodestar", fork: false, author: "dependabot[bot]"}),

@@ -46,22 +46,6 @@ describe("BuilderSigner", () => {
     ).toEqual(true);
   });
 
-  it("signs Heze inclusion list bits", () => {
-    const hezeConfig = createBeaconConfig(getConfig(ForkName.heze), genesisValidatorsRoot);
-    const hezeSigner = new BuilderSigner(hezeConfig, {publicKey, secretKey});
-    const bid = ssz.heze.ExecutionPayloadBid.defaultValue();
-    bid.slot = 1;
-    bid.inclusionListBits.set(1, true);
-
-    const signedBid = hezeSigner.signExecutionPayloadBid(bid);
-
-    expect(signedBid.message.inclusionListBits.get(1)).toBe(true);
-    const signature = Signature.fromBytes(signedBid.signature, true);
-    expect(verify(getExecutionPayloadBidSigningRoot(hezeConfig, bid), publicKey, signature)).toBe(true);
-    bid.inclusionListBits.set(1, false);
-    expect(verify(getExecutionPayloadBidSigningRoot(hezeConfig, bid), publicKey, signature)).toBe(false);
-  });
-
   describe("negative tests - different network", () => {
     const genesisValidatorsRootOtherNetwork = Buffer.alloc(32, 8);
     const beaconConfigOtherNetwork = createBeaconConfig(chainConfig, genesisValidatorsRootOtherNetwork);
@@ -97,11 +81,11 @@ describe("BuilderSigner", () => {
   });
 
   describe("negative tests - different fork", () => {
-    const chainConfigOtherFork = getConfig(ForkName.gloas, 100);
+    const chainConfigOtherFork = getConfig(ForkName.heze);
     const beaconConfigOtherFork = createBeaconConfig(chainConfigOtherFork, genesisValidatorsRoot);
 
     it("does not verify envelope under a different fork", () => {
-      const envelope = ssz.gloas.ExecutionPayloadEnvelope.defaultValue();
+      const envelope = ssz.heze.ExecutionPayloadEnvelope.defaultValue();
 
       const signedEnvelope = builderSigner.signExecutionPayloadEnvelope(envelope);
 

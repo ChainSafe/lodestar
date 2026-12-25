@@ -35,6 +35,7 @@ import {MAX_PEERS_PER_ROOT} from "./constants.js";
 import {createExtractBlockSlotRootFns} from "./extractSlotRootFns.js";
 import {GossipHandlerOpts, ValidatorFnsModules, getGossipHandlers} from "./gossipHandlers.js";
 import {createGossipQueues} from "./gossipQueues/index.js";
+import {MINIMUM_WAIT_TIME_MS} from "./gossipQueues/indexed.js";
 import {
   ValidatorFnModules,
   getGossipValidatorBatchFn,
@@ -139,7 +140,6 @@ const executeGossipWorkOrderObj: Record<GossipType, WorkOpts> = {
   [GossipType.payload_attestation_message]: {},
   [GossipType.execution_payload_bid]: {},
   [GossipType.proposer_preferences]: {},
-  [GossipType.inclusion_list]: {},
 };
 const executeGossipWorkOrder = Object.keys(executeGossipWorkOrderObj) as (keyof typeof executeGossipWorkOrderObj)[];
 
@@ -230,6 +230,7 @@ type SearchUnknownRootTarget =
  *
  * - When work is submitted
  * - When downstream workers become available
+ * - When attestations are left in the queue and no work is submitted for MINIMUM_WAIT_TIME_MS
  *
  * ### PendingGossipsubMessage beacon_attestation example
  *
@@ -277,6 +278,7 @@ export class NetworkProcessor {
   private bufferedRootsBySlot = new MapDef<Slot, Set<RootHex>>(() => new Set());
   /** peer -> clock slot when it was Fatal'ed */
   private readonly fatalPeers = new Map<PeerIdStr, Slot>();
+  private attestationQueueTimer: NodeJS.Timeout | undefined;
 
   constructor(
     modules: NetworkProcessorModules,
@@ -351,6 +353,8 @@ export class NetworkProcessor {
 
   dropAllJobs(): void {
     this.jobGeneration = Symbol();
+    clearTimeout(this.attestationQueueTimer);
+    this.attestationQueueTimer = undefined;
     for (const topic of executeGossipWorkOrder) {
       this.gossipQueues[topic].clear();
     }
@@ -760,7 +764,9 @@ export class NetworkProcessor {
   tryReserveBufferedRoot(slot: Slot, root: RootHex): boolean {
     const roots = this.bufferedRootsBySlot.get(slot);
     if (roots?.has(root)) return true;
-    if ((roots?.size ?? 0) >= MAX_BUFFERED_ROOTS_PER_SLOT) return false;
+    // an imported block root cannot be chosen by peers, it skips the budget but is still tracked so its messages expire
+    const overBudget = (roots?.size ?? 0) >= MAX_BUFFERED_ROOTS_PER_SLOT;
+    if (overBudget && !this.chain.forkChoice.hasBlockHexUnsafe(root)) return false;
     this.bufferedRootsBySlot.getOrDefault(slot).add(root);
     return true;
   }
@@ -774,7 +780,14 @@ export class NetworkProcessor {
     peerId: PeerIdStr | undefined,
     search: SearchUnknownRootTarget
   ): void {
-    if (this.tooManySearchedRoots(slotRoot.slot, slotRoot.root)) return;
+    // The budget bounds roots chosen by peers, which an imported block root is not. A flood of random roots in the slot
+    // must not stop a PTC vote from triggering the lookup of the imported block's missing payload
+    if (
+      !this.chain.forkChoice.hasBlockHexUnsafe(slotRoot.root) &&
+      this.tooManySearchedRoots(slotRoot.slot, slotRoot.root)
+    ) {
+      return;
+    }
     switch (search.target) {
       case SearchTarget.Block:
         this.searchUnknownBlock(slotRoot, BlockInputSource.network_processor, peerId);
@@ -1009,6 +1022,15 @@ export class NetworkProcessor {
 
     if (jobsSubmitted > 0) {
       this.metrics?.networkProcessor.jobsSubmitted.observe(jobsSubmitted);
+    }
+
+    // The queue holds back keys with few attestations for MINIMUM_WAIT_TIME_MS, look again once that is over instead of
+    // relying on another message. Each call restarts the timer to not split batches while messages keep coming in.
+    // While bls or regen are busy this is one check per MINIMUM_WAIT_TIME_MS. A timer can fire up to 1ms early, the queue
+    // would then hold the key back once more.
+    if (this.gossipQueues.beacon_attestation.length > 0) {
+      this.attestationQueueTimer =
+        this.attestationQueueTimer?.refresh() ?? setTimeout(() => this.executeWork(), MINIMUM_WAIT_TIME_MS + 1);
     }
   }
 

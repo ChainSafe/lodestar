@@ -59,20 +59,20 @@ pub fn upgradeStateToCapella(
     try state.setFork(&new_fork);
 
     var new_latest_execution_payload_header = ct.capella.ExecutionPayloadHeader.default_value;
-    defer ct.capella.ExecutionPayloadHeader.deinit(allocator, &new_latest_execution_payload_header);
+    defer ct.capella.ExecutionPayloadHeader.value.deinit(allocator, &new_latest_execution_payload_header);
 
     var bellatrix_latest_execution_payload_header = ct.bellatrix.ExecutionPayloadHeader.default_value;
     try bellatrix_state.latestExecutionPayloadHeader(allocator, &bellatrix_latest_execution_payload_header);
-    defer ct.bellatrix.ExecutionPayloadHeader.deinit(allocator, &bellatrix_latest_execution_payload_header);
+    defer ct.bellatrix.ExecutionPayloadHeader.value.deinit(allocator, &bellatrix_latest_execution_payload_header);
 
-    try ct.bellatrix.ExecutionPayloadHeader.cloneInto(
+    try ct.bellatrix.ExecutionPayloadHeader.value.cloneInto(
         ct.capella.ExecutionPayloadHeader,
         allocator,
         &bellatrix_latest_execution_payload_header,
         &new_latest_execution_payload_header,
     );
     // new in capella
-    new_latest_execution_payload_header.withdrawals_root = [_]u8{0} ** 32;
+    new_latest_execution_payload_header.withdrawals_root = @as([32]u8, @splat(0));
 
     try state.setLatestExecutionPayloadHeader(&new_latest_execution_payload_header);
 

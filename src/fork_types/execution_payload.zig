@@ -11,14 +11,8 @@ pub fn ExecutionPayload(comptime f: ForkSeq) type {
 
         inner: ForkTypes(f).ExecutionPayload.Type,
 
-        pub const fork_seq = f;
-
         pub inline fn parentHash(self: *const Self) *const [32]u8 {
             return &self.inner.parent_hash;
-        }
-
-        pub inline fn blockHash(self: *const Self) *const [32]u8 {
-            return &self.inner.block_hash;
         }
 
         pub inline fn prevRandao(self: *const Self) *const [32]u8 {
@@ -46,9 +40,9 @@ pub fn ExecutionPayload(comptime f: ForkSeq) type {
             errdefer out.extra_data.deinit(allocator);
             out.base_fee_per_gas = self.inner.base_fee_per_gas;
             out.block_hash = self.inner.block_hash;
-            try ct.bellatrix.Transactions.hashTreeRoot(allocator, &self.inner.transactions, &out.transactions_root);
+            try ct.bellatrix.Transactions.value.hashTreeRoot(&self.inner.transactions, &out.transactions_root);
             if (comptime f.gte(.capella)) {
-                try ct.capella.Withdrawals.hashTreeRoot(allocator, &self.inner.withdrawals, &out.withdrawals_root);
+                try ct.capella.Withdrawals.value.hashTreeRoot(&self.inner.withdrawals, &out.withdrawals_root);
             }
             if (comptime f.gte(.deneb)) {
                 out.blob_gas_used = self.inner.blob_gas_used;
@@ -64,14 +58,8 @@ pub fn ExecutionPayloadHeader(comptime f: ForkSeq) type {
 
         inner: ForkTypes(f).ExecutionPayloadHeader.Type,
 
-        pub const fork_seq = f;
-
         pub inline fn parentHash(self: *const Self) *const [32]u8 {
             return &self.inner.parent_hash;
-        }
-
-        pub inline fn blockHash(self: *const Self) *const [32]u8 {
-            return &self.inner.block_hash;
         }
 
         pub inline fn prevRandao(self: *const Self) *const [32]u8 {

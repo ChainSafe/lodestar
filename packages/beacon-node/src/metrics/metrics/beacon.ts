@@ -1,6 +1,5 @@
 import {ProducedBlockSource} from "@lodestar/types";
 import {BlockSelectionResult} from "../../api/impl/validator/index.js";
-import {InclusionListSource} from "../../chain/blocks/types.js";
 import {PreparePayloadReason} from "../../chain/prepareNextSlot.js";
 import {BlockProductionStep, PayloadPreparationType} from "../../chain/produceBlock/index.js";
 import {RegistryMetricCreator} from "../utils/registryMetricCreator.js";
@@ -156,6 +155,25 @@ export function createBeaconMetrics(register: RegistryMetricCreator) {
       emptyBlocks: register.gauge({
         name: "beacon_builder_circuit_breaker_empty_blocks",
         help: "Count of canonical EMPTY blocks in the fault inspection window",
+      }),
+      bans: register.gauge<{reason: string}>({
+        name: "beacon_builder_circuit_breaker_bans_total",
+        help: "Total count of builders banned for not delivering a valid payload",
+        labelNames: ["reason"],
+      }),
+      bannedBuilders: register.gauge({
+        name: "beacon_builder_circuit_breaker_banned_builders",
+        help: "Count of builders currently banned",
+      }),
+      payloadChecks: register.gauge<{result: string}>({
+        name: "beacon_builder_circuit_breaker_payload_checks_total",
+        help: "Total count of checks whether the builder of the previous slot's block delivered its payload, by result",
+        labelNames: ["result"],
+      }),
+      filteredBids: register.gauge<{source: string}>({
+        name: "beacon_builder_circuit_breaker_filtered_bids_total",
+        help: "Total count of bids ignored because their builder is banned",
+        labelNames: ["source"],
       }),
     },
 
@@ -387,6 +405,19 @@ export function createBeaconMetrics(register: RegistryMetricCreator) {
         help: "Duration of engine_getBlobsV2 requests",
         buckets: [0.01, 0.05, 0.1, 0.5, 1, 2.5, 5, 7.5],
       }),
+      getBlobsV4Requests: register.counter({
+        name: "beacon_engine_getBlobsV4_requests_total",
+        help: "Total number of engine_getBlobsV4 requests sent",
+      }),
+      getBlobsV4Responses: register.counter({
+        name: "beacon_engine_getBlobsV4_responses_total",
+        help: "Total number of engine_getBlobsV4 responses with every requested cell",
+      }),
+      getBlobsV4RequestDuration: register.histogram({
+        name: "beacon_engine_getBlobsV4_request_duration_seconds",
+        help: "Duration of engine_getBlobsV4 requests",
+        buckets: [0.01, 0.05, 0.1, 0.5, 1, 2.5, 5, 7.5],
+      }),
       custodyGroupCount: register.gauge({
         name: "beacon_custody_groups",
         help: "Total number of custody groups within a node",
@@ -420,42 +451,6 @@ export function createBeaconMetrics(register: RegistryMetricCreator) {
     weakHeadDetected: register.gauge({
       name: "beacon_weak_head_detected_total",
       help: "Detected current head block is weak. May reorg it out when proposing next slot. See proposer boost reorg for more",
-    }),
-
-    // HEZE:EIP-7805
-    inclusionListsReceived: register.counter<{source: InclusionListSource}>({
-      name: "beacon_inclusion_lists_received_total",
-      help: "Total number of received inclusion lists",
-      labelNames: ["source"],
-    }),
-    inclusionListsValid: register.counter<{source: InclusionListSource}>({
-      name: "beacon_inclusion_lists_valid_total",
-      help: "Total number of valid inclusion lists",
-      labelNames: ["source"],
-    }),
-    inclusionListsValidSize: register.counter({
-      name: "beacon_inclusion_lists_valid_size_bytes_total",
-      help: "Total size of valid inclusion lists in bytes",
-    }),
-    inclusionListTransactionsReceived: register.counter<{source: InclusionListSource}>({
-      name: "beacon_inclusion_list_transactions_received_total",
-      help: "Total number of transactions in received inclusion lists",
-      labelNames: ["source"],
-    }),
-    inclusionListsPublished: register.counter({
-      name: "beacon_inclusion_lists_published_total",
-      help: "Total number of published inclusion lists",
-    }),
-    inclusionListsValidationTime: register.histogram<{source: InclusionListSource}>({
-      name: "beacon_inclusion_lists_validation_time_seconds",
-      help: "Time taken to validate inclusion lists",
-      buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5],
-      labelNames: ["source"],
-    }),
-    inclusionListArrivalTime: register.histogram({
-      name: "beacon_inclusion_lists_arrival_time_seconds",
-      help: "Inclusion list arrival time since the beginning of slot",
-      buckets: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     }),
   };
 }

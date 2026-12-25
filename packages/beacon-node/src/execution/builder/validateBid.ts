@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {MAX_EXECUTION_PAYMENT, PAYLOAD_BUILDER_VERSION, isForkPostHeze} from "@lodestar/params";
+import {ForkPostGloas, MAX_EXECUTION_PAYMENT, PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   createSingleSignatureSetFromComponents,
@@ -9,7 +9,7 @@ import {
   isGasLimitTargetCompatible,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {RootHex, Slot, gloas, heze} from "@lodestar/types";
+import {ExecutionRequests, RootHex, Slot, gloas} from "@lodestar/types";
 import {bigIntMin, byteArrayEquals, prettyGweiToEth, toHex, toRootHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../chain/index.js";
 import {RegenCaller} from "../../chain/regen/index.js";
@@ -37,11 +37,10 @@ export async function validateBuilderApiExecutionPayloadBid(
     parentBlockHash: RootHex;
     parentBlockRoot: RootHex;
     entry: routes.validator.BuilderEntry;
-    getParentExecutionRequests: () => Promise<gloas.ExecutionRequests>;
+    getParentExecutionRequests: () => Promise<ExecutionRequests<ForkPostGloas>>;
   }
 ): Promise<void> {
   const bid = signedExecutionPayloadBid.message;
-  const fork = chain.config.getForkName(bid.slot);
   const {slot, parentBlock, parentBlockHash, parentBlockRoot, entry, getParentExecutionRequests} = request;
 
   if (bid.slot !== slot) {
@@ -75,26 +74,6 @@ export async function validateBuilderApiExecutionPayloadBid(
         `executionPayment=${prettyGweiToEth(bid.executionPayment)}) ` +
         `is below minBid=${prettyGweiToEth(entry.minBid)}`
     );
-  }
-
-  // Same check as bid gossip (only_timely=True), not the proposer's full view from validator.md: a list released
-  // after the deadline would void every bid, and a high bid that went stale after gossip could crowd out the rest unpaid
-  if (isForkPostHeze(fork)) {
-    const {inclusionListBits} = bid as heze.ExecutionPayloadBid;
-    const inclusionListSlot = bid.slot - 1;
-    const dependentRoot = getShufflingDependentRoot(
-      chain.forkChoice,
-      computeEpochAtSlot(inclusionListSlot),
-      computeEpochAtSlot(parentBlock.slot),
-      parentBlock
-    );
-    if (!chain.inclusionListStore.isInclusionListBitsInclusive(inclusionListSlot, dependentRoot, inclusionListBits)) {
-      const expectedBits = chain.inclusionListStore.getInclusionListBits(inclusionListSlot, dependentRoot);
-      throw Error(
-        `Bid inclusionListBits=${toHex(inclusionListBits.uint8Array)} is not inclusive of ` +
-          `timely inclusion lists expected=${toHex(expectedBits.uint8Array)}`
-      );
-    }
   }
 
   const state = await chain.regen
@@ -136,6 +115,22 @@ export async function validateBuilderApiExecutionPayloadBid(
   if (bid.value > 0 && !state.canBuilderCoverBid(bid.builderIndex, bid.value)) {
     throw Error(
       `Builder cannot cover bid value=${prettyGweiToEth(bid.value)} ` + `balance=${prettyGweiToEth(builder.balance)}`
+    );
+  }
+
+  // The payment of a full parent older than the previous epoch has to be covered as well.
+  // Its payment entry was evicted, so the state does not count it until the parent payload is applied.
+  const parentBid = state.latestExecutionPayloadBid;
+  if (
+    bid.value > 0 &&
+    byteArrayEquals(bid.parentBlockHash, parentBid.blockHash) &&
+    bid.builderIndex === parentBid.builderIndex &&
+    computeEpochAtSlot(parentBlock.slot) < computeEpochAtSlot(slot) - 1 &&
+    !state.canBuilderCoverBid(bid.builderIndex, bid.value + parentBid.value)
+  ) {
+    throw Error(
+      `Builder cannot cover bid value=${prettyGweiToEth(bid.value)} and ` +
+        `parent payment=${prettyGweiToEth(parentBid.value)} balance=${prettyGweiToEth(builder.balance)}`
     );
   }
 

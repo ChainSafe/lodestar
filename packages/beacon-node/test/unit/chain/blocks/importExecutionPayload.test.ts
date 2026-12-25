@@ -15,6 +15,7 @@ import {RootHex, Slot} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
 import {PayloadErrorCode, importExecutionPayload} from "../../../../src/chain/blocks/importExecutionPayload.js";
 import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/index.js";
+import {BuilderBanReason} from "../../../../src/chain/builderCircuitBreaker.js";
 import {BeaconChain} from "../../../../src/chain/chain.js";
 import {ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {ExecutionInvalidSource, ForkchoiceCaller} from "../../../../src/chain/forkChoice/index.js";
@@ -42,9 +43,13 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
   const parentHashHex = toRootHex(parentHash);
   const ancestorHashHex = toRootHex(new Uint8Array(32).fill(0x91));
 
-  function setup(latestValidHash: string | null) {
+  const builderIndex = 7;
+
+  function setup(latestValidHash: string | null, executionStatus = ExecutionStatus.Syncing) {
     const invalidateExecutionPayloads = vi.fn();
+    const banBuilder = vi.fn();
     const chain = {
+      builderCircuitBreaker: {banBuilder},
       config: {getForkName: () => "gloas"},
       clock: {currentSlot: slot + 1000},
       logger: {debug: vi.fn()},
@@ -54,7 +59,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
           slot,
           blockRoot: blockRootHex,
           parentRoot,
-          executionStatus: ExecutionStatus.Syncing,
+          executionStatus,
         }),
       },
       regen: {getBlockSlotState: vi.fn().mockResolvedValue({})},
@@ -69,6 +74,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
     } as unknown as BeaconChain;
     const payloadInput = {
       blockRootHex,
+      getBuilderIndex: () => builderIndex,
       getBlockHashHex: () => blockHashHex,
       getVersionedHashes: () => [],
       getPayloadEnvelope: () => ({message: {payload: {slotNumber: slot, parentHash}}}),
@@ -76,7 +82,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
     const run = importExecutionPayload.call(chain, payloadInput, DataAvailabilityStatus.Available, {
       validSignature: true,
     });
-    return {run, invalidateExecutionPayloads};
+    return {run, invalidateExecutionPayloads, banBuilder};
   }
 
   afterEach(() => {
@@ -99,6 +105,42 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
       {slot, root: blockRootHex, payloadBlockHash: blockHashHex}
     );
   });
+
+  it("bans the builder of an invalid payload when the latest valid hash equals the parent hash", async () => {
+    const {run, banBuilder} = setup(parentHashHex);
+
+    await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});
+    expect(banBuilder).toHaveBeenCalledExactlyOnceWith(
+      builderIndex,
+      slot,
+      blockRootHex,
+      BuilderBanReason.invalidPayload
+    );
+  });
+
+  it("bans the builder of an invalid payload without a latest valid hash when the parent payload is valid", async () => {
+    const {run, banBuilder} = setup(null, ExecutionStatus.Valid);
+
+    await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});
+    expect(banBuilder).toHaveBeenCalledExactlyOnceWith(
+      builderIndex,
+      slot,
+      blockRootHex,
+      BuilderBanReason.invalidPayload
+    );
+  });
+
+  for (const [name, latestValidHash] of [
+    ["is above the parent", ancestorHashHex],
+    ["is null", null],
+  ] as const) {
+    it(`does not ban the builder of an invalid payload when the latest valid hash ${name}`, async () => {
+      const {run, banBuilder} = setup(latestValidHash);
+
+      await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});
+      expect(banBuilder).not.toHaveBeenCalled();
+    });
+  }
 
   for (const [name, latestValidHash] of [
     ["equals the parent hash", parentHashHex],
@@ -164,6 +206,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
       currentSlot,
       checkpoint,
       checkpoint,
+      null,
       balances,
       () => balances,
       () => null
@@ -177,8 +220,8 @@ describe("chain / blocks / importExecutionPayload head", () => {
       headEvents.push(`head_v2 ${data.block} ${data.payloadStatus}`)
     );
     const notifyForkchoiceUpdate = vi.fn().mockResolvedValue(null);
-    const onHeadChanged = vi.fn();
-    const chain = {
+    const updateHeadState = vi.fn();
+    const chain: BeaconChain = Object.assign(Object.create(BeaconChain.prototype), {
       config,
       opts: {},
       clock: {currentSlot, secFromSlot: () => 0},
@@ -186,7 +229,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
       logger: getMockedLogger(),
       metrics: null,
       forkChoice,
-      regen: {getBlockSlotState: vi.fn().mockResolvedValue({})},
+      regen: {getBlockSlotState: vi.fn().mockResolvedValue({}), updateHeadState},
       executionEngine: {
         notifyNewPayload: vi.fn().mockResolvedValue({
           status: ExecutionPayloadStatus.VALID,
@@ -199,10 +242,8 @@ describe("chain / blocks / importExecutionPayload head", () => {
         waitForSpace: vi.fn().mockResolvedValue(undefined),
         push: vi.fn().mockResolvedValue(undefined),
       },
-      emitHeadEvents: BeaconChain.prototype.emitHeadEvents,
-      recomputeForkChoiceHead: BeaconChain.prototype.recomputeForkChoiceHead,
-      onHeadChanged,
-    } as unknown as BeaconChain;
+      onNewHead: vi.fn(),
+    });
     const payloadInput = {
       blockRootHex: bRoot,
       getBlockHashHex: () => bHash,
@@ -217,11 +258,11 @@ describe("chain / blocks / importExecutionPayload head", () => {
       getSampledColumnsWithSource: () => [],
     } as unknown as PayloadEnvelopeInput;
 
-    return {chain, forkChoice, payloadInput, headEvents, notifyForkchoiceUpdate, onHeadChanged};
+    return {chain, forkChoice, payloadInput, headEvents, notifyForkchoiceUpdate, updateHeadState};
   }
 
   it("emits head_v2 when the head moves to the FULL variant of the same block", async () => {
-    const {chain, forkChoice, payloadInput, headEvents, notifyForkchoiceUpdate, onHeadChanged} = setup(bSlot, false);
+    const {chain, forkChoice, payloadInput, headEvents, notifyForkchoiceUpdate, updateHeadState} = setup(bSlot, false);
     const prevHead = forkChoice.getHead();
     expect(prevHead.payloadStatus).toBe(PayloadStatus.EMPTY);
 
@@ -229,7 +270,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
 
     expect(forkChoice.getHead()).toMatchObject({blockRoot: bRoot, payloadStatus: PayloadStatus.FULL});
     expect(headEvents).toEqual([`head_v2 ${bRoot} full`]);
-    expect(onHeadChanged).not.toHaveBeenCalled();
+    expect(updateHeadState).not.toHaveBeenCalled();
     expect(notifyForkchoiceUpdate).toHaveBeenCalledExactlyOnceWith(
       "gloas",
       bRoot,
@@ -243,7 +284,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
   });
 
   it("applies a head change off a child built on the EMPTY variant", async () => {
-    const {chain, forkChoice, payloadInput, headEvents, notifyForkchoiceUpdate, onHeadChanged} = setup(cSlot, true);
+    const {chain, forkChoice, payloadInput, headEvents, notifyForkchoiceUpdate, updateHeadState} = setup(cSlot, true);
     const prevHead = forkChoice.getHead();
     expect(prevHead.blockRoot).toBe(cRoot);
 
@@ -252,7 +293,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
     const head = forkChoice.getHead();
     expect(head).toMatchObject({blockRoot: bRoot, payloadStatus: PayloadStatus.FULL});
     expect(headEvents).toEqual([`head ${bRoot}`, `head_v2 ${bRoot} full`]);
-    expect(onHeadChanged).toHaveBeenCalledExactlyOnceWith(prevHead, head);
+    expect(updateHeadState).toHaveBeenCalledExactlyOnceWith(head, undefined);
     expect(notifyForkchoiceUpdate).toHaveBeenCalledExactlyOnceWith(
       "gloas",
       bRoot,
@@ -263,5 +304,6 @@ describe("chain / blocks / importExecutionPayload head", () => {
 
     chain.recomputeForkChoiceHead(ForkchoiceCaller.importBlock);
     expect(headEvents).toHaveLength(2);
+    expect(updateHeadState).toHaveBeenCalledOnce();
   });
 });

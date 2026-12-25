@@ -28,6 +28,8 @@ import {parseFeeRecipient} from "../../../util/index.js";
 import {DecryptKeystoresThreadPool} from "./decryptKeystores/index.js";
 import {IPersistedKeysBackend} from "./interface.js";
 
+const ZERO_ADDRESS = "0x" + "0".repeat(40);
+
 export class KeymanagerApi implements Api {
   constructor(
     private readonly validator: Validator,
@@ -51,7 +53,11 @@ export class KeymanagerApi implements Api {
   async setFeeRecipient({pubkey, ethaddress}: FeeRecipientData): ReturnType<Api["setFeeRecipient"]> {
     this.checkIfProposerWriteEnabled();
     this.assertValidKnownPubkey(pubkey);
-    this.validator.validatorStore.setFeeRecipient(pubkey, parseFeeRecipient(ethaddress));
+    const feeRecipient = parseFeeRecipient(ethaddress);
+    if (feeRecipient === ZERO_ADDRESS) {
+      throw new ApiError(400, "Cannot specify the 0x00 fee recipient address");
+    }
+    this.validator.validatorStore.setFeeRecipient(pubkey, feeRecipient);
     this.persistedKeysBackend.writeProposerConfig(pubkey, this.validator.validatorStore.getProposerConfig(pubkey));
     return {status: 202};
   }
@@ -238,14 +244,22 @@ export class KeymanagerApi implements Api {
       }
     }
 
-    const pubkeysBytes = pubkeys.map((pubkeyHex) => fromHex(pubkeyHex));
+    // Slashing protection data must only be returned for keys with a `deleted` or `not_active` status
+    const pubkeysBytes = pubkeys
+      .filter((_, i) => statuses[i]?.status !== DeletionStatus.error)
+      .map((pubkeyHex) => fromHex(pubkeyHex));
 
     const interchangeV5 = await this.validator.exportInterchange(pubkeysBytes, {
       version: "5",
     });
 
     // After exporting slashing protection data in bulk, render the status
-    const pubkeysWithSlashingProtectionData = new Set(interchangeV5.data.map((data) => data.pubkey));
+    const pubkeysWithSlashingProtectionData = new Set(
+      interchangeV5.data
+        .filter((data) => data.signed_blocks.length > 0 || data.signed_attestations.length > 0)
+        .map((data) => data.pubkey)
+    );
+    const notFoundPubkeys = new Set<string>();
     for (let i = 0; i < pubkeys.length; i++) {
       if (statuses[i]?.status === DeletionStatus.error) {
         continue;
@@ -256,12 +270,18 @@ export class KeymanagerApi implements Api {
           ? DeletionStatus.not_active
           : DeletionStatus.not_found;
       statuses[i] = {status};
+      if (status === DeletionStatus.not_found) {
+        notFoundPubkeys.add(pubkeys[i]);
+      }
     }
 
     return {
       data: {
         statuses,
-        slashingProtection: JSON.stringify(interchangeV5),
+        slashingProtection: JSON.stringify({
+          ...interchangeV5,
+          data: interchangeV5.data.filter((data) => !notFoundPubkeys.has(data.pubkey)),
+        }),
       },
     };
   }
@@ -286,6 +306,9 @@ export class KeymanagerApi implements Api {
   }: {
     remoteSigners: RemoteSignerDefinition[];
   }): ReturnType<Api["importRemoteKeys"]> {
+    // Entries that repeat a key run one after another, so each sees whether the previous import succeeded
+    const importsInRequest = new Map<PubkeyHex, Promise<void>>();
+
     const importPromises = remoteSigners.map(async ({pubkey, url}): Promise<ResponseStatus<ImportRemoteKeyStatus>> => {
       try {
         if (!isValidatePubkeyHex(pubkey)) {
@@ -295,24 +318,37 @@ export class KeymanagerApi implements Api {
           throw new ApiError(400, `Invalid URL ${url}`);
         }
 
-        // Check if key exists
-        if (this.validator.validatorStore.hasVotingPubkey(pubkey)) {
-          return {status: ImportRemoteKeyStatus.duplicate};
-        }
-
-        // Else try to add it
-
-        await this.validator.validatorStore.addSigner({type: SignerType.Remote, pubkey, url});
-
-        this.persistedKeysBackend.writeRemoteKey({
-          pubkey,
-          url,
-          // Always write, even if it's already persisted for consistency.
-          // The in-memory validatorStore is the ground truth to decide duplicates
-          persistIfDuplicate: true,
+        const previousImport = importsInRequest.get(pubkey) ?? Promise.resolve();
+        let settle = (): void => {};
+        const thisImport = new Promise<void>((resolve) => {
+          settle = resolve;
         });
+        importsInRequest.set(pubkey, thisImport);
 
-        return {status: ImportRemoteKeyStatus.imported};
+        try {
+          await previousImport;
+
+          // Check if key exists, including a key that an earlier entry of this request imported
+          if (this.validator.validatorStore.hasVotingPubkey(pubkey)) {
+            return {status: ImportRemoteKeyStatus.duplicate};
+          }
+
+          // Else try to add it
+
+          await this.validator.validatorStore.addSigner({type: SignerType.Remote, pubkey, url});
+
+          this.persistedKeysBackend.writeRemoteKey({
+            pubkey,
+            url,
+            // Always write, even if it's already persisted for consistency.
+            // The in-memory validatorStore is the ground truth to decide duplicates
+            persistIfDuplicate: true,
+          });
+
+          return {status: ImportRemoteKeyStatus.imported};
+        } finally {
+          settle();
+        }
       } catch (e) {
         return {status: ImportRemoteKeyStatus.error, message: (e as Error).message};
       }
