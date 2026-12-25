@@ -3,10 +3,8 @@ import {ChainForkConfig} from "@lodestar/config";
 import {EPOCHS_PER_SYNC_COMMITTEE_PERIOD, SYNC_COMMITTEE_SUBNET_SIZE} from "@lodestar/params";
 import {
   IClock,
-  computeEpochAtSlot,
   computeSyncPeriodAtEpoch,
   computeSyncPeriodAtSlot,
-  isStartSlotOfEpoch,
   isSyncCommitteeAggregator,
 } from "@lodestar/state-transition";
 import {BLSSignature, Epoch, Slot, SyncPeriod, ValidatorIndex} from "@lodestar/types";
@@ -14,6 +12,7 @@ import {toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
+import {scheduleDutiesTasks} from "./dutiesTasks.js";
 import {SyncingStatusTracker} from "./syncingStatusTracker.js";
 import {syncCommitteeIndicesToSubnets} from "./utils.js";
 import {ValidatorStore} from "./validatorStore.js";
@@ -94,13 +93,7 @@ export class SyncCommitteeDutiesService {
   ) {
     // Running this task every epoch is safe since a re-org of many epochs is very unlikely
     // TODO: If the re-org event is reliable consider re-running then
-    clock.runEveryEpoch(this.runDutiesTasks);
-    syncingStatusTracker.runOnResynced(async (slot) => {
-      // Skip on first slot of epoch since tasks are already scheduled
-      if (!isStartSlotOfEpoch(slot)) {
-        return this.runDutiesTasks(computeEpochAtSlot(slot));
-      }
-    });
+    scheduleDutiesTasks(clock, syncingStatusTracker, this.runDutiesTasks);
 
     if (metrics) {
       metrics.syncCommitteeDutiesCount.addCollect(() => {
@@ -173,16 +166,17 @@ export class SyncCommitteeDutiesService {
     }
   }
 
-  private runDutiesTasks = async (currentEpoch: Epoch): Promise<void> => {
+  private runDutiesTasks = async (currentEpoch: Epoch): Promise<boolean> => {
     // Before altair fork (+ lookahead) no need to check duties
     if (currentEpoch < this.config.ALTAIR_FORK_EPOCH - ALTAIR_FORK_LOOKAHEAD_EPOCHS) {
-      return;
+      return true;
     }
 
-    await Promise.all([
+    const results = await Promise.all([
       // Run pollSyncCommittees immediately for all known local indices
       this.pollSyncCommittees(currentEpoch, this.validatorStore.getAllLocalIndices()).catch((e: Error) => {
         this.logger.error("Error on poll SyncDuties", {epoch: currentEpoch}, e);
+        return false;
       }),
 
       // At the same time fetch any remaining unknown validator indices, then poll duties for those newIndices only
@@ -191,11 +185,14 @@ export class SyncCommitteeDutiesService {
         .then((newIndices) => this.pollSyncCommittees(currentEpoch, newIndices))
         .catch((e: Error) => {
           this.logger.error("Error on poll indices and SyncDuties", {epoch: currentEpoch}, e);
+          return false;
         }),
     ]);
 
     // After both, prune
     this.pruneOldDuties(currentEpoch);
+
+    return !results.includes(false);
   };
 
   /**
@@ -207,18 +204,22 @@ export class SyncCommitteeDutiesService {
    * 2. As above, but for the next-period.
    * 3. Push out any Sync subnet subscriptions to the BN.
    * 4. Prune old entries from duties.
+   *
+   * Returns false if the duties of a period could not be downloaded.
    */
-  private async pollSyncCommittees(currentEpoch: Epoch, indexArr: ValidatorIndex[]): Promise<void> {
+  private async pollSyncCommittees(currentEpoch: Epoch, indexArr: ValidatorIndex[]): Promise<boolean> {
     // No need to bother the BN if we don't have any validators.
     if (indexArr.length === 0) {
-      return;
+      return true;
     }
 
+    let success = true;
     const nextPeriodEpoch = currentEpoch + EPOCHS_PER_SYNC_COMMITTEE_PERIOD;
     for (const epoch of [currentEpoch, nextPeriodEpoch]) {
       // Download the duties and update the duties for the current and next period.
       await this.pollSyncCommitteesForEpoch(epoch, indexArr).catch((e: Error) => {
         this.logger.error("Failed to download SyncDuties", {epoch}, e);
+        success = false;
       });
     }
 
@@ -256,9 +257,14 @@ export class SyncCommitteeDutiesService {
 
     // If there are any subscriptions, push them out to the beacon node.
     if (syncCommitteeSubscriptions.length > 0) {
-      // TODO: Should log or throw?
-      (await this.api.validator.prepareSyncCommitteeSubnets({subscriptions: syncCommitteeSubscriptions})).assertOk();
+      try {
+        (await this.api.validator.prepareSyncCommitteeSubnets({subscriptions: syncCommitteeSubscriptions})).assertOk();
+      } catch (e) {
+        this.logger.error("Failed to subscribe to sync committee subnets", {epoch: currentEpoch}, e as Error);
+      }
     }
+
+    return success;
   }
 
   /**

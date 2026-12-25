@@ -36,6 +36,17 @@ export class SyncingStatusTracker {
   }
 
   /**
+   * Whether the node was reachable and not syncing at the last syncing status check.
+   */
+  isNodeSynced(): boolean {
+    return (
+      this.prevSyncingStatus !== undefined &&
+      !(this.prevSyncingStatus instanceof Error) &&
+      !this.prevSyncingStatus.isSyncing
+    );
+  }
+
+  /**
    * Whether the node is currently optimistic (i.e. the head block's execution payload
    * has not yet been validated) based on the last successful syncing status check.
    *

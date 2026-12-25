@@ -1,13 +1,14 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
-import {IClock, computeEpochAtSlot, isStartSlotOfEpoch} from "@lodestar/state-transition";
+import {IClock, computeEpochAtSlot} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
 import {ChainHeaderTracker, HeadEventData} from "./chainHeaderTracker.js";
+import {scheduleDutiesTasks} from "./dutiesTasks.js";
 import {SyncingStatusTracker} from "./syncingStatusTracker.js";
 import {ValidatorStore} from "./validatorStore.js";
 
@@ -30,14 +31,8 @@ export class PtcDutiesService {
     syncingStatusTracker: SyncingStatusTracker,
     private readonly metrics: Metrics | null
   ) {
-    clock.runEveryEpoch(this.runDutiesTasks);
+    scheduleDutiesTasks(clock, syncingStatusTracker, this.runDutiesTasks);
     chainHeadTracker.runOnNewHead(this.onNewHead);
-    syncingStatusTracker.runOnResynced(async (slot) => {
-      // Skip on first slot of epoch since tasks are already scheduled.
-      if (!isStartSlotOfEpoch(slot)) {
-        return this.runDutiesTasks(computeEpochAtSlot(slot));
-      }
-    });
 
     if (metrics) {
       metrics.ptcDutiesCount.addCollect(() => {
@@ -94,15 +89,16 @@ export class PtcDutiesService {
     return duties;
   }
 
-  private runDutiesTasks = async (epoch: Epoch): Promise<void> => {
+  private runDutiesTasks = async (epoch: Epoch): Promise<boolean> => {
     // PTC duties of the first Gloas epoch only exist after the fork upgrade, they can't be polled one epoch ahead
     if (!isForkPostGloas(this.config.getForkName(epoch * SLOTS_PER_EPOCH))) {
-      return;
+      return true;
     }
 
-    await Promise.all([
+    const results = await Promise.all([
       this.pollPtcDuties(epoch, this.validatorStore.getAllLocalIndices()).catch((e: Error) => {
         this.logger.error("Error on poll PTC duties", {epoch}, e);
+        return false;
       }),
 
       this.validatorStore
@@ -110,24 +106,31 @@ export class PtcDutiesService {
         .then((newIndices) => this.pollPtcDuties(epoch, newIndices))
         .catch((e: Error) => {
           this.logger.error("Error on poll indices and PTC duties", {epoch}, e);
+          return false;
         }),
     ]);
 
     this.pruneOldDuties(epoch);
+
+    return !results.includes(false);
   };
 
-  private async pollPtcDuties(currentEpoch: Epoch, indexArr: ValidatorIndex[]): Promise<void> {
+  /** Returns false if the duties of an epoch could not be downloaded */
+  private async pollPtcDuties(currentEpoch: Epoch, indexArr: ValidatorIndex[]): Promise<boolean> {
     const nextEpoch = currentEpoch + 1;
 
     if (indexArr.length === 0) {
-      return;
+      return true;
     }
 
+    let success = true;
     for (const epoch of [currentEpoch, nextEpoch]) {
       await this.pollPtcDutiesForEpoch(epoch, indexArr).catch((e: Error) => {
         this.logger.error("Failed to download PTC duties", {epoch}, e);
+        success = false;
       });
     }
+    return success;
   }
 
   private async pollPtcDutiesForEpoch(epoch: Epoch, indexArr: ValidatorIndex[]): Promise<void> {
