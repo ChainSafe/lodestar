@@ -13,7 +13,7 @@ import {
   getValidatorStatus,
   phase0,
 } from "@lodestar/types";
-import {fromHex, isRootHex, toHex} from "@lodestar/utils";
+import {byteArrayEquals, fromHex, isRootHex, toHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../chain/index.js";
 import {GENESIS_EPOCH} from "../../../../constants/index.js";
 import {IBeaconSync} from "../../../../sync/index.js";
@@ -227,7 +227,11 @@ export function getStateValidatorIndex(
   }
 
   // typeof id === Uint8Array
-  const validatorIndex = pubkeyCache.getIndex(id);
+  let validatorIndex = pubkeyCache.getIndex(id);
+  // The cache does not have the last validators of the state if they are not activated
+  for (let i = pubkeyCache.size; validatorIndex === null && i < state.validatorCount; i++) {
+    if (byteArrayEquals(state.getValidator(i).pubkey, id)) validatorIndex = i;
+  }
   if (validatorIndex === null) {
     return {valid: false, code: 404, reason: "Validator pubkey not found in state"};
   }

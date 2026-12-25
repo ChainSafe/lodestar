@@ -86,6 +86,9 @@ pub const max_capacity: usize = @min(
 
 /// Append-only pubkey cache.
 ///
+/// Shared by all states, so it only holds validators that have the same index on every branch.
+/// Look up validators that may not be activated yet through `EpochCache`, which reads the state.
+///
 /// ArrayHashMap storage may move when it grows, so every access is protected by
 /// the cache-owned read/write lock. Readers copy values out before releasing
 /// the shared lock; no pointer into the map escapes. Production mutations only

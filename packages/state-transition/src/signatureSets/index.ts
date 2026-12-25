@@ -55,7 +55,7 @@ export function getBlockSignatureSets(
   const signatureSets = [
     getRandaoRevealSignatureSet(config, signedBlock.message),
     ...getProposerSlashingsSignatureSets(config, signedBlock),
-    ...getAttesterSlashingsSignatureSets(config, signedBlock),
+    ...getAttesterSlashingsSignatureSets(config, signedBlock, state),
     ...getAttestationsSignatureSets(config, signedBlock, indexedAttestations, opts?.attestationShufflings),
     ...signedBlock.message.body.voluntaryExits.map((voluntaryExit) =>
       getVoluntaryExitSignatureSet(config, state.slot, voluntaryExit)

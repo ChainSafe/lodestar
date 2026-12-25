@@ -87,6 +87,14 @@ describe("beacon state api utils", () => {
         expect.fail("validator index should be found - Uint8Array input");
       }
     });
+
+    it("should find a validator that is not in the pubkey cache", () => {
+      const index = state.validatorCount - 1;
+      const {pubkey} = state.getValidator(index);
+      const smallerCache = {size: index - 1, getIndex: () => null} as unknown as typeof pubkeyCache;
+      expect(getStateValidatorIndex(pubkey, state, smallerCache)).toEqual({valid: true, validatorIndex: index});
+      expect(getStateValidatorIndex(new Uint8Array(48), state, smallerCache).valid).toBe(false);
+    });
   });
 
   describe("getStateBuilderIndex", () => {

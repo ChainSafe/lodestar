@@ -108,7 +108,9 @@ export class OpPool {
       }
       const verifiedDomains = getAttesterSlashingSignatureDomains(this.config, currentSlot, attesterSlashing);
       if (
-        !(await bls.verifySignatureSets(getAttesterSlashingSignatureSets(this.config, currentSlot, attesterSlashing)))
+        !(await bls.verifySignatureSets(
+          getAttesterSlashingSignatureSets(this.config, currentSlot, attesterSlashing, state)
+        ))
       ) {
         continue;
       }

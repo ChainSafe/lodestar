@@ -522,6 +522,53 @@ pub const EpochCache = struct {
         self.allocator.destroy(self);
     }
 
+    /// Index of the validator with `pubkey` in `state`, null if there is none.
+    pub fn getValidatorIndex(self: *const EpochCache, io: std.Io, state: anytype, pubkey: *const [48]u8) !?ValidatorIndex {
+        const validator_count = try state.validatorsCount();
+        // Read before the lookup, the cache can grow in between
+        const cached_count = self.pubkey_cache.count(io);
+        if (self.pubkey_cache.get(io, pubkey.*)) |index| return if (index < validator_count) index else null;
+
+        var validators = try state.validators();
+        var index: usize = cached_count;
+        while (index < validator_count) : (index += 1) {
+            var validator: types.phase0.Validator.Type = undefined;
+            try validators.getValue(index, &validator);
+            if (std.mem.eql(u8, &validator.pubkey, pubkey)) return index;
+        }
+        return null;
+    }
+
+    /// Add the validators of `state` up to the last activated one to the shared pubkey cache.
+    ///
+    /// Branches can disagree on the index of a new validator: a pending deposit that is applied before a fork on one
+    /// branch and after it on the other can create a validator only on the first one. An activated validator was created
+    /// in finalized history and so were all validators before it, their indices are the same on every branch.
+    pub fn addActivatedPubkeys(self: *const EpochCache, io: std.Io, state: *AnyBeaconState, diag: ?*Diagnostics) !void {
+        var validators = try state.validators();
+        const cached_count: usize = self.pubkey_cache.count(io);
+        var validator: types.phase0.Validator.Type = undefined;
+
+        var end = try state.validatorsCount();
+        // The cache must match every state, a wrong key is worse than an error
+        const last_shared = @min(cached_count, end);
+        if (last_shared > 0) {
+            try validators.getValue(last_shared - 1, &validator);
+            try self.pubkey_cache.appendWithDiagnostics(io, validator.pubkey, last_shared - 1, diag);
+        }
+
+        while (end > cached_count) : (end -= 1) {
+            // Before Electra validators are created in the order of the deposit contract
+            if (state.forkSeq().lt(.electra)) break;
+            try validators.getValue(end - 1, &validator);
+            if (validator.activation_epoch != c.FAR_FUTURE_EPOCH) break;
+        }
+        for (cached_count..@max(cached_count, end)) |index| {
+            try validators.getValue(index, &validator);
+            try self.pubkey_cache.appendWithDiagnostics(io, validator.pubkey, index, diag);
+        }
+    }
+
     pub fn clone(self: *const EpochCache, allocator: Allocator) !*EpochCache {
         const epoch_cache_ptr = try allocator.create(EpochCache);
 
@@ -646,6 +693,7 @@ pub const EpochCache = struct {
         self.current_target_unslashed_balance_increments = 0;
         self.epoch = computeEpochAtSlot(slot);
         self.sync_period = computeSyncPeriodAtEpoch(self.epoch);
+        try self.addActivatedPubkeys(io, state, null);
     }
 
     /// At fork boundary, this runs post-fork logic and after `upgradeState*`.
