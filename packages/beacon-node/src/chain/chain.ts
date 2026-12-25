@@ -1055,13 +1055,14 @@ export class BeaconChain implements IBeaconChain {
         continue;
       }
 
-      const hot = await this.db.executionPayloadEnvelope.getBinary(fromHex(blockRootHex));
+      const blockRoot = fromHex(blockRootHex);
+      const hot = await this.db.executionPayloadEnvelope.getBinary(blockRoot);
       if (hot !== null) {
         out[i] = hot;
         continue;
       }
 
-      const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(blockSlot);
+      const archivedBytes = await readArchivedEnvelopeOfCanonicalBlock(this.db, blockSlot, blockRoot);
       if (archivedBytes === null) continue;
 
       const archived = decodeArchivedEnvelope(
@@ -1115,10 +1116,11 @@ export class BeaconChain implements IBeaconChain {
       return payloadInput.getPayloadEnvelope();
     }
 
-    const hot = await this.db.executionPayloadEnvelope.get(fromHex(blockRootHex));
+    const blockRoot = fromHex(blockRootHex);
+    const hot = await this.db.executionPayloadEnvelope.get(blockRoot);
     if (hot !== null) return hot;
 
-    const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(blockSlot);
+    const archivedBytes = await readArchivedEnvelopeOfCanonicalBlock(this.db, blockSlot, blockRoot);
     if (archivedBytes === null) return null;
     const sszTypes = this.config.getPostGloasForkTypes(blockSlot);
     const archived = decodeArchivedEnvelope(archivedBytes, sszTypes.SignedExecutionPayloadHeaderEnvelope);
@@ -1151,11 +1153,12 @@ export class BeaconChain implements IBeaconChain {
     if (payloadInput?.hasPayloadEnvelope()) {
       parentRequests = payloadInput.getPayloadEnvelope().message.executionRequests;
     } else {
-      const hot = await this.db.executionPayloadEnvelope.get(fromHex(parentBlockRootHex));
+      const parentBlockRoot = fromHex(parentBlockRootHex);
+      const hot = await this.db.executionPayloadEnvelope.get(parentBlockRoot);
       if (hot !== null) {
         parentRequests = hot.message.executionRequests;
       } else {
-        const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(parentBlockSlot);
+        const archivedBytes = await readArchivedEnvelopeOfCanonicalBlock(this.db, parentBlockSlot, parentBlockRoot);
         if (archivedBytes === null) {
           throw Error(
             `Parent execution payload envelope not found slot=${parentBlockSlot}, root=${parentBlockRootHex}`
@@ -2358,4 +2361,14 @@ export class BeaconChain implements IBeaconChain {
 
     return preState.computeSyncCommitteeRewards(block, validatorIds ?? []);
   }
+}
+
+async function readArchivedEnvelopeOfCanonicalBlock(
+  db: IBeaconDb,
+  slot: Slot,
+  blockRoot: Uint8Array
+): Promise<Uint8Array | null> {
+  const archivedBytes = await db.executionPayloadEnvelopeArchive.getBinary(slot);
+  if (archivedBytes === null || (await db.blockArchive.getSlotByRoot(blockRoot)) !== slot) return null;
+  return archivedBytes;
 }

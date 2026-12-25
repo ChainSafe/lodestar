@@ -38,9 +38,11 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
   let closeDb: () => Promise<void>;
   let getPayloadBodiesByHashV2: ReturnType<typeof vi.fn>;
   let chain: IBeaconChain;
+  let seededSlotByRoot: Map<string, number>;
 
   beforeEach(async () => {
     ({db, close: closeDb} = await startIsolatedTmpBeaconDb(config, "lodestar-envelope-handlers-"));
+    seededSlotByRoot = new Map();
     getPayloadBodiesByHashV2 = vi.fn();
     const executionEngine = {getPayloadBodiesByHashV2} as unknown as IExecutionEngine;
     // A real chain's getters over a stubbed fork choice: finalized at 20, no non-finalized blocks in range
@@ -77,6 +79,11 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
       slot,
       ssz.gloas.SignedBeaconBlock.serialize(ssz.gloas.SignedBeaconBlock.defaultValue())
     );
+    // The archived block is a placeholder, so map the envelope's root to its slot in the root index
+    seededSlotByRoot.set(toRootHex(full.message.beaconBlockRoot), slot);
+    vi.spyOn(db.blockArchive, "getSlotByRoot").mockImplementation(
+      async (root) => seededSlotByRoot.get(toRootHex(root)) ?? null
+    );
     return full;
   }
 
@@ -98,11 +105,6 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
   async function seedSlots(fromSlot: number, count: number): Promise<gloas.SignedExecutionPayloadEnvelope[]> {
     const fulls: gloas.SignedExecutionPayloadEnvelope[] = [];
     for (let slot = fromSlot; slot < fromSlot + count; slot++) fulls.push(await seed(slot));
-    // Roots resolve through blockArchive.getSlotByRoot; map the seeded roots to their slots
-    const slotByRoot = new Map(fulls.map((f) => [toRootHex(f.message.beaconBlockRoot), f.message.payload.slotNumber]));
-    vi.spyOn(db.blockArchive, "getSlotByRoot").mockImplementation(
-      async (root) => slotByRoot.get(toRootHex(root)) ?? null
-    );
     return fulls;
   }
 
@@ -160,11 +162,7 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
       const bad = payloadBodiesOf(fulls[0]);
       bad.transactions = SerializedList.fromArray([Uint8Array.from([0xff])]);
       getPayloadBodiesByHashV2.mockResolvedValue([bad, payloadBodiesOf(fulls[1])]);
-      // Roots resolve through blockArchive.getSlotByRoot; stub it to map our two roots to their slots
       const roots = fulls.map((f) => f.message.beaconBlockRoot);
-      vi.spyOn(db.blockArchive, "getSlotByRoot").mockImplementation(async (root) =>
-        toRootHex(root) === toRootHex(roots[0]) ? 10 : toRootHex(root) === toRootHex(roots[1]) ? 11 : null
-      );
 
       const slots: number[] = [];
       for await (const {data} of onExecutionPayloadEnvelopesByRoot(roots, chain, db, peerId, "test")) {
