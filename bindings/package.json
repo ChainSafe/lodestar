@@ -1,6 +1,6 @@
 {
   "name": "@lodestar/native",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Native consensus modules for Lodestar",
   "files": [
     "src/"
