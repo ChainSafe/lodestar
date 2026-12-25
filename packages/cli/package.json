@@ -1,6 +1,6 @@
 {
   "name": "@chainsafe/lodestar",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Command line interface for lodestar",
   "author": "ChainSafe Systems",
   "license": "Apache-2.0",
