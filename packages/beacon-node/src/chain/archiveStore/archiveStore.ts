@@ -182,6 +182,11 @@ export class ArchiveStore {
    * Archive latest finalized state
    * */
   async persistToDisk(): Promise<void> {
+    // A node started from an unfinalized state never had the states of finalized checkpoints before it
+    if (this.chain.forkChoice.getFinalizedBlock().slot < this.chain.anchorStateLatestBlockSlot) {
+      this.logger.verbose("Skip archiving finalized state from before the anchor state");
+      return;
+    }
     return this.statesArchiverStrategy.archiveState(this.chain.forkChoice.getFinalizedCheckpoint());
   }
 

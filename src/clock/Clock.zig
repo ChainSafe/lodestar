@@ -168,12 +168,11 @@ pub fn onSlot(
     callback: *const fn (ctx: ?*anyopaque, slot: Slot) void,
     ctx: ?*anyopaque,
 ) Error!ListenerId {
-    if (self.slot_listeners.full()) return error.ListenerLimitReached;
-    self.slot_listeners.push(.{
+    self.slot_listeners.append(.{
         .id = self.next_listener_id,
         .callback = callback,
         .ctx = ctx,
-    });
+    }) catch return error.ListenerLimitReached;
     const id = self.next_listener_id;
     self.next_listener_id += 1;
     return id;
@@ -197,12 +196,11 @@ pub fn onEpoch(
     callback: *const fn (ctx: ?*anyopaque, epoch: Epoch) void,
     ctx: ?*anyopaque,
 ) Error!ListenerId {
-    if (self.epoch_listeners.full()) return error.ListenerLimitReached;
-    self.epoch_listeners.push(.{
+    self.epoch_listeners.append(.{
         .id = self.next_listener_id,
         .callback = callback,
         .ctx = ctx,
-    });
+    }) catch return error.ListenerLimitReached;
     const id = self.next_listener_id;
     self.next_listener_id += 1;
     return id;

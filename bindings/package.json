@@ -1,6 +1,6 @@
 {
   "name": "@lodestar/native",
-  "version": "2.0.0",
+  "version": "2.1.1",
   "description": "Native consensus modules for Lodestar",
   "files": [
     "src/"
@@ -98,7 +98,7 @@
     }
   },
   "dependencies": {
-    "@chainsafe/zapi": "5.0.1"
+    "@chainsafe/zapi": "5.1.0"
   },
   "devDependencies": {
     "@chainsafe/benchmark": "2.1.0",

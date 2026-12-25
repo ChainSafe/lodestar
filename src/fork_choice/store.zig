@@ -40,6 +40,7 @@
 //!   fail.
 
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const Allocator = std.mem.Allocator;
 const ct = @import("consensus_types");
 const BeaconConfig = @import("config").BeaconConfig;
@@ -235,14 +236,7 @@ const PtcMessage = struct {
     blob_data_available: bool,
 };
 
-const PtcMessages = struct {
-    items: [preset.MAX_PAYLOAD_ATTESTATIONS]PtcMessage = undefined,
-    len: usize = 0,
-
-    fn slice(self: *const PtcMessages) []const PtcMessage {
-        return self.items[0..self.len];
-    }
-};
+const PtcMessages = BoundedArray(PtcMessage, preset.MAX_PAYLOAD_ATTESTATIONS);
 
 pub const Block = struct {
     root: Root,
@@ -352,9 +346,10 @@ pub const AnchorAncestor = struct {
     slot: Slot,
 };
 
-/// The finalized block, the justified block and the anchor's parent, plus the checkpoint
-/// block and the block before it for the anchor's epoch and the previous epoch.
-pub const MAX_ANCHOR_ANCESTORS = 7;
+/// The finalized block, the justified block and every block from the previous dependent root of
+/// the earliest checkpoint the chain can finalize next, at most 3 epochs before the anchor state's
+/// epoch, to the anchor's parent: at most 6 epochs of blocks.
+pub const MAX_ANCHOR_ANCESTORS = 6 * preset.SLOTS_PER_EPOCH + 2;
 
 /// Balances of the justified checkpoint state (spec `store.checkpoint_states[store.justified_checkpoint]`).
 /// Owned by the store once returned from `StateProvider`.
@@ -1123,7 +1118,7 @@ pub const Store = struct {
         const summary = try BlockSummary.fromBlock(self.allocator, io, block, block_root, post_state, execution_status);
         var ptc_messages: PtcMessages = .{};
         if (block.forkSeq().gte(.gloas)) try self.indexPtcMessages(block, post_state, &ptc_messages);
-        try self.importBlock(&summary, ptc_messages.slice());
+        try self.importBlock(&summary, ptc_messages.constSlice());
     }
 
     /// Spec `on_block` from a `BlockSummary`. The block's payload attestations are not applied;
@@ -1251,8 +1246,8 @@ pub const Store = struct {
                 const typed = block.castToFork(.full, fork);
                 const state = post_state.state.castToFork(fork);
                 const payload_attestations = typed.body().inner.payload_attestations.items;
-                std.debug.assert(out.len == 0);
-                std.debug.assert(payload_attestations.len <= out.items.len);
+                std.debug.assert(out.empty());
+                std.debug.assert(payload_attestations.len <= PtcMessages.capacity);
                 for (payload_attestations) |*payload_attestation| {
                     const data = &payload_attestation.data;
                     var ptc: ForkTypes(fork).PayloadTimelinessCommittee.Type = undefined;
@@ -1273,8 +1268,7 @@ pub const Store = struct {
                     }
                     if (message.positions.count() == 0) continue;
                     message.block = self.blockIndex(data.beacon_block_root).?;
-                    out.items[out.len] = message;
-                    out.len += 1;
+                    out.appendAssumeCapacity(message);
                 }
             },
             else => unreachable,

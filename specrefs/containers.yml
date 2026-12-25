@@ -110,6 +110,20 @@
         committee_bits: CommitteeBits
     </spec>
 
+- name: Attestation#izar
+  sources: []
+  spec: |
+    <spec container="Attestation" fork="izar" hash="b7cbec9d">
+    class Attestation(ProgressiveContainer):
+        ACTIVE_FIELDS = active_fields(width=4)
+
+        aggregation_bits: AggregationBits
+        data: AttestationData
+        # [Modified in Izar:EIP8530:EIP8558]
+        signature: XMSSSignatures
+        committee_bits: CommitteeBits
+    </spec>
+
 - name: AttestationData#phase0
   sources:
     - file: packages/types/src/phase0/sszTypes.ts
@@ -164,6 +178,19 @@
         """
 
         LIMIT = MAX_ATTESTATIONS_ELECTRA
+    </spec>
+
+- name: Attestations#izar
+  sources: []
+  spec: |
+    <spec container="Attestations" fork="izar" hash="d106ffd0">
+    class Attestations(ProgressiveList[Attestation]):
+        """
+        The attestations included in a beacon block.
+        """
+
+        # [Modified in Izar:EIP8558]
+        LIMIT = MAX_ATTESTATIONS_IZAR
     </spec>
 
 - name: AttesterSlashing#phase0
@@ -232,6 +259,19 @@
         LIMIT = MAX_ATTESTER_SLASHINGS_ELECTRA
     </spec>
 
+- name: AttesterSlashings#izar
+  sources: []
+  spec: |
+    <spec container="AttesterSlashings" fork="izar" hash="aaf52940">
+    class AttesterSlashings(ProgressiveList[AttesterSlashing]):
+        """
+        The attester slashings included in a beacon block.
+        """
+
+        # [Modified in Izar:EIP8558]
+        LIMIT = MAX_ATTESTER_SLASHINGS_IZAR
+    </spec>
+
 - name: AttestingIndices#phase0
   sources:
     - file: packages/types/src/phase0/sszTypes.ts
@@ -272,6 +312,42 @@
         """
 
         LIMIT = MAX_VALIDATORS_PER_COMMITTEE * MAX_COMMITTEES_PER_SLOT
+    </spec>
+
+- name: AttestingSet#izar
+  sources: []
+  spec: |
+    <spec container="AttestingSet" fork="izar" hash="e5a82ee3">
+    class AttestingSet(Container):
+        epoch: Epoch
+        core: AttestingSetIndices
+        orbit: AttestingSetIndices
+        orbit_candidate_count: Uint64
+    </spec>
+
+- name: AttestingSetIndices#izar
+  sources: []
+  spec: |
+    <spec container="AttestingSetIndices" fork="izar" hash="1e265309">
+    class AttestingSetIndices(ProgressiveList[ValidatorIndex]):
+        """
+        Validator indices of a core or an orbit.
+        """
+
+        LIMIT = ATTESTING_SET_LIMIT
+    </spec>
+
+- name: AttestingSets#izar
+  sources: []
+  spec: |
+    <spec container="AttestingSets" fork="izar" hash="010f4a19">
+    class AttestingSets(Vector[AttestingSet]):
+        """
+        The attesting sets of the previous, current and next epochs, indexed by
+        epoch modulo ``ATTESTING_SET_EPOCHS``.
+        """
+
+        LENGTH = ATTESTING_SET_EPOCHS
     </spec>
 
 - name: Attnets#phase0
@@ -560,6 +636,31 @@
         bls_to_execution_changes: BLSToExecutionChanges
         signed_execution_payload_bid: SignedExecutionPayloadBid
         payload_attestations: PayloadAttestations
+        parent_execution_requests: ExecutionRequests
+    </spec>
+
+- name: BeaconBlockBody#izar
+  sources: []
+  spec: |
+    <spec container="BeaconBlockBody" fork="izar" hash="7bb8e703">
+    class BeaconBlockBody(ProgressiveContainer):
+        ACTIVE_FIELDS = active_fields(width=13, gaps=(1, 6, 7, 8, 9, 11))
+
+        # [Modified in Izar:EIP8530]
+        randao_reveal: VRFProof
+        graffiti: Bytes32
+        proposer_slashings: ProposerSlashings
+        attester_slashings: AttesterSlashings
+        attestations: Attestations
+        # [Modified in Izar]
+        # Removed `voluntary_exits`
+        # [Modified in Izar:EIP8390]
+        # Removed `sync_aggregate`
+        # [Modified in Izar:EIP8530]
+        # Removed `bls_to_execution_changes`
+        signed_execution_payload_bid: SignedExecutionPayloadBid
+        # [Modified in Izar:EIP8530]
+        # Removed `payload_attestations`
         parent_execution_requests: ExecutionRequests
     </spec>
 
@@ -1031,6 +1132,67 @@
         builder_pq_registrations: BuilderPQRegistrations
     </spec>
 
+- name: BeaconState#izar
+  sources: []
+  spec: |
+    <spec container="BeaconState" fork="izar" hash="477a1597">
+    class BeaconState(ProgressiveContainer):
+        ACTIVE_FIELDS = active_fields(width=50, gaps=(8, 9, 10, 22, 23, 28, 46, 47))
+
+        genesis_time: Uint64
+        genesis_validators_root: Root
+        slot: Slot
+        fork: Fork
+        latest_block_header: BeaconBlockHeader
+        block_roots: BlockRoots
+        state_roots: StateRoots
+        historical_roots: HistoricalRoots
+        validators: Validators
+        balances: Balances
+        randao_mixes: RandaoMixes
+        slashings: Slashings
+        previous_epoch_participation: EpochParticipation
+        current_epoch_participation: EpochParticipation
+        justification_bits: JustificationBits
+        previous_justified_checkpoint: Checkpoint
+        current_justified_checkpoint: Checkpoint
+        finalized_checkpoint: Checkpoint
+        inactivity_scores: InactivityScores
+        # [Modified in Izar:EIP8390]
+        # Removed `current_sync_committee`
+        # [Modified in Izar:EIP8390]
+        # Removed `next_sync_committee`
+        latest_block_hash: Hash32
+        next_withdrawal_index: WithdrawalIndex
+        next_withdrawal_validator_index: ValidatorIndex
+        historical_summaries: HistoricalSummaries
+        deposit_balance_to_consume: Gwei
+        exit_balance_to_consume: Gwei
+        earliest_exit_epoch: Epoch
+        consolidation_balance_to_consume: Gwei
+        earliest_consolidation_epoch: Epoch
+        pending_deposits: PendingDeposits
+        pending_partial_withdrawals: PendingPartialWithdrawals
+        pending_consolidations: PendingConsolidations
+        proposer_lookahead: ProposerLookahead
+        builders: Builders
+        next_withdrawal_builder_index: BuilderIndex
+        execution_payload_availability: ExecutionPayloadAvailability
+        builder_pending_payments: BuilderPendingPayments
+        builder_pending_withdrawals: BuilderPendingWithdrawals
+        latest_execution_payload_bid: ExecutionPayloadBid
+        payload_expected_withdrawals: Withdrawals
+        ptc_window: PayloadTimelinessCommitteeWindow
+        # [Modified in Izar:EIP8530]
+        # Removed `validator_pq_registrations`
+        # [Modified in Izar:EIP8530]
+        # Removed `builder_pq_registrations`
+        # [New in Izar:EIP8558]
+        attesting_sets: AttestingSets
+        # [New in Izar:EIP8558]
+        core_entry_balance: Gwei
+    </spec>
+
 - name: Blob#deneb
   sources:
     - file: packages/types/src/deneb/sszTypes.ts
@@ -1157,6 +1319,20 @@
         withdrawable_epoch: Epoch
     </spec>
 
+- name: Builder#izar
+  sources: []
+  spec: |
+    <spec container="Builder" fork="izar" hash="2ebf6509">
+    class Builder(Container):
+        # [Modified in Izar:EIP8530]
+        pubkey: XMSSPubkey
+        version: Uint8
+        execution_address: ExecutionAddress
+        balance: Gwei
+        deposit_epoch: Epoch
+        withdrawable_epoch: Epoch
+    </spec>
+
 - name: BuilderDepositRequest#gloas
   sources:
     - file: packages/types/src/gloas/sszTypes.ts
@@ -1168,6 +1344,19 @@
         withdrawal_credentials: Bytes32
         amount: Gwei
         signature: BLSSignature
+    </spec>
+
+- name: BuilderDepositRequest#izar
+  sources: []
+  spec: |
+    <spec container="BuilderDepositRequest" fork="izar" hash="a910d409">
+    class BuilderDepositRequest(Container):
+        # [Modified in Izar:EIP8530]
+        pubkey: Bytes48
+        withdrawal_credentials: Bytes32
+        amount: Gwei
+        # [Modified in Izar:EIP8530]
+        signature: Bytes96
     </spec>
 
 - name: BuilderDepositRequests#gloas
@@ -1195,6 +1384,16 @@
         pubkey: BLSPubkey
     </spec>
 
+- name: BuilderExitRequest#izar
+  sources: []
+  spec: |
+    <spec container="BuilderExitRequest" fork="izar" hash="8204e022">
+    class BuilderExitRequest(Container):
+        source_address: ExecutionAddress
+        # [Modified in Izar:EIP8530]
+        pubkey: Bytes48
+    </spec>
+
 - name: BuilderExitRequests#gloas
   sources:
     - file: packages/types/src/gloas/sszTypes.ts
@@ -1214,10 +1413,11 @@
     - file: packages/types/src/heze/sszTypes.ts
       search: export const BuilderPQRegistration =
   spec: |
-    <spec container="BuilderPQRegistration" fork="heze" hash="5e6dcea5">
+    <spec container="BuilderPQRegistration" fork="heze" hash="1fb66f74">
     class BuilderPQRegistration(Container):
         builder_pubkey: BLSPubkey
-        pq_data: Bytes36
+        pq_data: Bytes40
+        slot: Slot
     </spec>
 
 - name: BuilderPQRegistrationRequest#heze
@@ -1225,11 +1425,11 @@
     - file: packages/types/src/heze/sszTypes.ts
       search: export const BuilderPQRegistrationRequest =
   spec: |
-    <spec container="BuilderPQRegistrationRequest" fork="heze" hash="e765e96e">
+    <spec container="BuilderPQRegistrationRequest" fork="heze" hash="6443bc08">
     class BuilderPQRegistrationRequest(Container):
         source_address: ExecutionAddress
         builder_pubkey: BLSPubkey
-        pq_data: Bytes36
+        pq_data: Bytes40
     </spec>
 
 - name: BuilderPQRegistrationRequests#heze
@@ -1427,6 +1627,18 @@
         source_address: ExecutionAddress
         source_pubkey: BLSPubkey
         target_pubkey: BLSPubkey
+    </spec>
+
+- name: ConsolidationRequest#izar
+  sources: []
+  spec: |
+    <spec container="ConsolidationRequest" fork="izar" hash="e96d0ce8">
+    class ConsolidationRequest(Container):
+        source_address: ExecutionAddress
+        # [Modified in Izar:EIP8530]
+        source_pubkey: Bytes48
+        # [Modified in Izar:EIP8530]
+        target_pubkey: Bytes48
     </spec>
 
 - name: ConsolidationRequests#electra
@@ -1709,6 +1921,20 @@
         index: Uint64
     </spec>
 
+- name: DepositRequest#izar
+  sources: []
+  spec: |
+    <spec container="DepositRequest" fork="izar" hash="a0ae383c">
+    class DepositRequest(Container):
+        # [Modified in Izar:EIP8530]
+        pubkey: Bytes48
+        withdrawal_credentials: Bytes32
+        amount: Gwei
+        # [Modified in Izar:EIP8530]
+        signature: Bytes96
+        index: Uint64
+    </spec>
+
 - name: DepositRequests#electra
   sources:
     - file: packages/types/src/electra/sszTypes.ts
@@ -1815,11 +2041,12 @@
     - file: packages/types/src/phase0/sszTypes.ts
       search: export const Eth1Block =
   spec: |
-    <spec container="Eth1Block" fork="phase0" hash="587ddda8">
+    <spec container="Eth1Block" fork="phase0" hash="73a478ff">
     class Eth1Block(Container):
         timestamp: Uint64
         deposit_root: Root
         deposit_count: Uint64
+        # All other eth1 block fields
     </spec>
 
 - name: Eth1Data#phase0
@@ -2385,6 +2612,19 @@
         signature: BLSSignature
     </spec>
 
+- name: IndexedAttestation#izar
+  sources: []
+  spec: |
+    <spec container="IndexedAttestation" fork="izar" hash="98789249">
+    class IndexedAttestation(ProgressiveContainer):
+        ACTIVE_FIELDS = active_fields(width=3)
+
+        attesting_indices: AttestingIndices
+        data: AttestationData
+        # [Modified in Izar:EIP8530:EIP8558]
+        signature: XMSSSignatures
+    </spec>
+
 - name: IndexedPayloadAttestation#gloas
   sources:
     - file: packages/types/src/gloas/sszTypes.ts
@@ -2826,11 +3066,13 @@
 - name: PartialDataColumnSidecar#gloas
   sources: []
   spec: |
-    <spec container="PartialDataColumnSidecar" fork="gloas" hash="b7052f45">
+    <spec container="PartialDataColumnSidecar" fork="gloas" hash="ba4f134e">
     class PartialDataColumnSidecar(Container):
         cells_present_bitmap: CellsBitList
         partial_column: DataColumn
         kzg_proofs: KZGProofs
+        # [Modified in Gloas:EIP7732]
+        # Removed `header`
     </spec>
 
 - name: PayloadAttestation#gloas
@@ -2872,6 +3114,17 @@
         signature: BLSSignature
     </spec>
 
+- name: PayloadAttestationMessage#izar
+  sources: []
+  spec: |
+    <spec container="PayloadAttestationMessage" fork="izar" hash="1e175ef4">
+    class PayloadAttestationMessage(Container):
+        validator_index: ValidatorIndex
+        data: PayloadAttestationData
+        # [Modified in Izar:EIP8530]
+        signature: XMSSSignature
+    </spec>
+
 - name: PayloadAttestations#gloas
   sources:
     - file: packages/types/src/gloas/sszTypes.ts
@@ -2898,6 +3151,19 @@
         """
 
         LENGTH = PTC_SIZE
+    </spec>
+
+- name: PayloadTimelinessCommittee#izar
+  sources: []
+  spec: |
+    <spec container="PayloadTimelinessCommittee" fork="izar" hash="dab7c678">
+    class PayloadTimelinessCommittee(Vector[ValidatorIndex]):
+        """
+        The payload timeliness committee of a slot.
+        """
+
+        # [Modified in Izar]
+        LENGTH = PTC_SIZE_IZAR
     </spec>
 
 - name: PayloadTimelinessCommitteeBits#gloas
@@ -3023,6 +3289,20 @@
         withdrawal_credentials: Bytes32
         amount: Gwei
         signature: BLSSignature
+        slot: Slot
+    </spec>
+
+- name: PendingDeposit#izar
+  sources: []
+  spec: |
+    <spec container="PendingDeposit" fork="izar" hash="06ca58d6">
+    class PendingDeposit(Container):
+        # [Modified in Izar:EIP8530]
+        pubkey: Bytes48
+        withdrawal_credentials: Bytes32
+        amount: Gwei
+        # [Modified in Izar:EIP8530]
+        signature: Bytes96
         slot: Slot
     </spec>
 
@@ -3264,6 +3544,16 @@
         signature: BLSSignature
     </spec>
 
+- name: SignedBeaconBlock#izar
+  sources: []
+  spec: |
+    <spec container="SignedBeaconBlock" fork="izar" hash="95147058">
+    class SignedBeaconBlock(Container):
+        message: BeaconBlock
+        # [Modified in Izar:EIP8530]
+        signature: XMSSSignature
+    </spec>
+
 - name: SignedBeaconBlockHeader#phase0
   sources:
     - file: packages/types/src/phase0/sszTypes.ts
@@ -3273,6 +3563,16 @@
     class SignedBeaconBlockHeader(Container):
         message: BeaconBlockHeader
         signature: BLSSignature
+    </spec>
+
+- name: SignedBeaconBlockHeader#izar
+  sources: []
+  spec: |
+    <spec container="SignedBeaconBlockHeader" fork="izar" hash="cfcabf54">
+    class SignedBeaconBlockHeader(Container):
+        message: BeaconBlockHeader
+        # [Modified in Izar:EIP8530]
+        signature: XMSSSignature
     </spec>
 
 - name: SignedBeaconBlocks#phase0
@@ -3331,6 +3631,16 @@
         signature: BLSSignature
     </spec>
 
+- name: SignedExecutionPayloadBid#izar
+  sources: []
+  spec: |
+    <spec container="SignedExecutionPayloadBid" fork="izar" hash="1c26191c">
+    class SignedExecutionPayloadBid(Container):
+        message: ExecutionPayloadBid
+        # [Modified in Izar:EIP8530]
+        signature: XMSSSignature
+    </spec>
+
 - name: SignedExecutionPayloadEnvelope#gloas
   sources:
     - file: packages/types/src/gloas/sszTypes.ts
@@ -3340,6 +3650,16 @@
     class SignedExecutionPayloadEnvelope(Container):
         message: ExecutionPayloadEnvelope
         signature: BLSSignature
+    </spec>
+
+- name: SignedExecutionPayloadEnvelope#izar
+  sources: []
+  spec: |
+    <spec container="SignedExecutionPayloadEnvelope" fork="izar" hash="6f61eb8f">
+    class SignedExecutionPayloadEnvelope(Container):
+        message: ExecutionPayloadEnvelope
+        # [Modified in Izar:EIP8530]
+        signature: XMSSSignature
     </spec>
 
 - name: SignedExecutionPayloadEnvelopes#gloas
@@ -3369,6 +3689,16 @@
     class SignedProposerPreferences(Container):
         message: ProposerPreferences
         signature: BLSSignature
+    </spec>
+
+- name: SignedProposerPreferences#izar
+  sources: []
+  spec: |
+    <spec container="SignedProposerPreferences" fork="izar" hash="eb2a45d8">
+    class SignedProposerPreferences(Container):
+        message: ProposerPreferences
+        # [Modified in Izar:EIP8530]
+        signature: XMSSSignature
     </spec>
 
 - name: SignedVoluntaryExit#phase0
@@ -3404,6 +3734,18 @@
         attester_index: ValidatorIndex
         data: AttestationData
         signature: BLSSignature
+    </spec>
+
+- name: SingleAttestation#izar
+  sources: []
+  spec: |
+    <spec container="SingleAttestation" fork="izar" hash="b491c22a">
+    class SingleAttestation(Container):
+        committee_index: CommitteeIndex
+        attester_index: ValidatorIndex
+        data: AttestationData
+        # [Modified in Izar:EIP8530]
+        signature: XMSSSignature
     </spec>
 
 - name: Slashings#phase0
@@ -3613,6 +3955,19 @@
         LIMIT = MAX_TRANSACTIONS_PER_PAYLOAD
     </spec>
 
+- name: VRFProof#izar
+  sources: []
+  spec: |
+    <spec container="VRFProof" fork="izar" hash="87dab0f4">
+    class VRFProof(Vector[Bytes40]):
+        """
+        A secret committed to by a leaf of the tree under a validator's VRF root,
+        followed by the leaf's Merkle branch.
+        """
+
+        LENGTH = VRF_TREE_DEPTH + 1
+    </spec>
+
 - name: Validator#phase0
   sources:
     - file: packages/types/src/phase0/sszTypes.ts
@@ -3630,15 +3985,45 @@
         withdrawable_epoch: Epoch
     </spec>
 
+- name: Validator#izar
+  sources: []
+  spec: |
+    <spec container="Validator" fork="izar" hash="dacb6960">
+    class Validator(ProgressiveContainer):
+        ACTIVE_FIELDS = active_fields(width=11)
+
+        # [New in Izar]
+        version: Uint8
+        # [Modified in Izar:EIP8530]
+        pubkey: XMSSPubkey
+        # [New in Izar:EIP8530]
+        vrf_root: VRFRoot
+        # [New in Izar]
+        execution_address: ExecutionAddress
+        # [New in Izar:EIP8148]
+        max_effective_balance: Gwei
+        # [Modified in Izar]
+        # Removed `withdrawal_credentials`
+        effective_balance: Gwei
+        slashed: Boolean
+        activation_eligibility_epoch: Epoch
+        activation_epoch: Epoch
+        exit_epoch: Epoch
+        withdrawable_epoch: Epoch
+    </spec>
+
 - name: ValidatorPQRegistration#heze
   sources:
     - file: packages/types/src/heze/sszTypes.ts
       search: export const ValidatorPQRegistration =
   spec: |
-    <spec container="ValidatorPQRegistration" fork="heze" hash="ff611239">
+    <spec container="ValidatorPQRegistration" fork="heze" hash="a71799cb">
     class ValidatorPQRegistration(Container):
         validator_index: ValidatorIndex
-        pq_data: Bytes72
+        pq_data: Bytes80
+        target_index: ValidatorIndex
+        sweep_threshold: Uint16
+        slot: Slot
     </spec>
 
 - name: ValidatorPQRegistrationRequest#heze
@@ -3646,11 +4031,12 @@
     - file: packages/types/src/heze/sszTypes.ts
       search: export const ValidatorPQRegistrationRequest =
   spec: |
-    <spec container="ValidatorPQRegistrationRequest" fork="heze" hash="7413dc6a">
+    <spec container="ValidatorPQRegistrationRequest" fork="heze" hash="ccc39efc">
     class ValidatorPQRegistrationRequest(Container):
         source_address: ExecutionAddress
         validator_pubkey: BLSPubkey
-        pq_data: Bytes72
+        pq_data: Bytes80
+        sweep_threshold: Uint16
     </spec>
 
 - name: ValidatorPQRegistrationRequests#heze
@@ -3788,6 +4174,17 @@
         amount: Gwei
     </spec>
 
+- name: WithdrawalRequest#izar
+  sources: []
+  spec: |
+    <spec container="WithdrawalRequest" fork="izar" hash="026c53a1">
+    class WithdrawalRequest(Container):
+        source_address: ExecutionAddress
+        # [Modified in Izar:EIP8530]
+        validator_pubkey: Bytes48
+        amount: Gwei
+    </spec>
+
 - name: WithdrawalRequests#electra
   sources:
     - file: packages/types/src/electra/sszTypes.ts
@@ -3842,4 +4239,29 @@
         """
 
         LIMIT = MAX_WITHDRAWALS_PER_PAYLOAD
+    </spec>
+
+- name: XMSSSignature#izar
+  sources: []
+  spec: |
+    <spec container="XMSSSignature" fork="izar" hash="5041a592">
+    class XMSSSignature(ByteVector):
+        """
+        A leanXMSS signature: the leaf index, the randomizer, the chain values, then
+        the authentication path.
+        """
+
+        LENGTH = XMSS_SIGNATURE_SIZE
+    </spec>
+
+- name: XMSSSignatures#izar
+  sources: []
+  spec: |
+    <spec container="XMSSSignatures" fork="izar" hash="1dabf2c2">
+    class XMSSSignatures(ProgressiveList[XMSSSignature]):
+        """
+        The XMSS signatures of the participants of an attestation.
+        """
+
+        LIMIT = MAX_VALIDATORS_PER_COMMITTEE * MAX_COMMITTEES_PER_SLOT
     </spec>

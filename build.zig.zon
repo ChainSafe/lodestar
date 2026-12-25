@@ -28,20 +28,20 @@
             },
         },
         .hashtree = .{
-            .url = "git+https://github.com/ChainSafe/hashtree-z.git#03081415880c8e74e1c47394ebd03d8b27527acf",
-            .hash = "hashtree-0.1.0-sBOovoUYAADmT-zt6r5C1PTVh7lYMkfcfB82Wr60ggzG",
+            .url = "git+https://github.com/ChainSafe/hashtree-z.git#3aa38deffa34db68b4ed3f54ad1cf29a83e686cc",
+            .hash = "hashtree-0.1.0-sBOovt4aAAA1Xe_zTNu8nGlcR3rLFYgsVbFzRnIAJbAp",
         },
         .snappy = .{
-            .url = "git+https://github.com/ChainSafe/snappy.zig.git#80dba14e1516a1b03b14afd2b7d78fbe8d58f601",
-            .hash = "snappy-0.1.0-n4Aaqv5AAACQ-OyXh3AzlXl7tmok_w7QQT4Qme9O8UyB",
+            .url = "git+https://github.com/ChainSafe/snappy.zig.git#5ef3981b282383f3187c16598cd952ed8627d3d8",
+            .hash = "snappy-0.1.0-n4AaqrVFAACQtb4-qRJXz4NlXywakMK00-zHww1tyLGG",
         },
         .yaml = .{
             .url = "git+https://github.com/ChainSafe/zig-yaml.git#9e3ddb1db1049f800be4b61afe30011ffa26282b",
             .hash = "zig_yaml-0.1.0-C1161hNUAwCH7fuqpc-mOZhSC8bjWO3zbj-BxSy2-wam",
         },
         .zapi = .{
-            .url = "git+https://github.com/ChainSafe/zapi.git#a6488d7c970f49d94cd027585825dc3261c7adf6",
-            .hash = "zapi-5.0.1-rIqzUQg_BQBAh7iTwOJzknj2_teoX65tui0WjrI31PtO",
+            .url = "git+https://github.com/ChainSafe/zapi.git#f7b654028c765ca8155fa11e90aa456f4db13d00",
+            .hash = "zapi-5.1.0-rIqzUUJDBQBLEy2pyU0VXb2F4nI0zyP6wEDh2Ip0QfLF",
         },
         .zbench = .{
             .url = "git+https://github.com/hendriknielaender/zBench#f12a2262bcd9d300207890555c577da5e29de453",
@@ -123,7 +123,7 @@
             },
             .spec_test_version = .{
                 .type = .string,
-                .default = "v1.7.0-beta.6",
+                .default = "v1.7.3",
                 .description = "Consensus spec tests version tag.",
             },
             .spec_test_general_sha256 = .{
@@ -133,17 +133,17 @@
             },
             .spec_test_minimal_sha256 = .{
                 .type = .string,
-                .default = "bce53ba3eba3d15594b15bcb35b1cf7ae2b0650c8f9611e7aca2efd0ce5080f9",
+                .default = "4da82b30acaa225f373b708976fdbb46da23ddc09680fee8217c3ac3aabd764b",
                 .description = "SHA-256 of the pinned minimal.tar.gz.",
             },
             .spec_test_mainnet_sha256 = .{
                 .type = .string,
-                .default = "196223aae66b96c35869c71e9f2d50c6c51e78777ad1bfc420ac0d54f3444ba3",
+                .default = "b9e54e55b136396bdc756a0f032384a362378903ad970b15cc89893fc2bd4b54",
                 .description = "SHA-256 of the pinned mainnet.tar.gz.",
             },
             .spec_test_comptests_sha256 = .{
                 .type = .string,
-                .default = "f0a7e419ab524092b3d4734c79213f4dad8cb7c7e399c1086fba48d6360e2496",
+                .default = "b1f238b8d72b19aa8482be478845e1017061ab3e0f36ab94b67427ad1cf57e66",
                 .description = "SHA-256 of the pinned comptests.tar.gz.",
             },
             // Keep the existing YAML corpus for invalid-encoding coverage alongside the JSON fixtures.
@@ -260,11 +260,11 @@
         },
         .persistent_merkle_tree = .{
             .root_source_file = "src/persistent_merkle_tree/root.zig",
-            .imports = .{ .build_options, .hex, .hashing },
+            .imports = .{ .bounded_array, .build_options, .hex, .hashing },
         },
         .ssz = .{
             .root_source_file = "src/ssz/root.zig",
-            .imports = .{ .bit_array, .hex, .hashing, .persistent_merkle_tree, .testing_allocators },
+            .imports = .{ .bounded_array, .bit_array, .hex, .hashing, .persistent_merkle_tree, .testing_allocators },
         },
         .consensus_types = .{
             .root_source_file = "src/consensus_types/root.zig",
@@ -280,7 +280,7 @@
         },
         .bls = .{
             .root_source_file = "src/bls/root.zig",
-            .imports = .{.blst},
+            .imports = .{ .bounded_array, .blst },
         },
         .swap_or_not_shuffle = .{
             .root_source_file = "src/swap_or_not_shuffle/root.zig",
@@ -288,7 +288,7 @@
         },
         .execution_block_hash = .{
             .root_source_file = "src/execution_block_hash/root.zig",
-            .imports = .{ .config, .consensus_types, .fork_types },
+            .imports = .{ .bounded_array, .config, .consensus_types, .fork_types },
         },
         .state_transition = .{
             .root_source_file = "src/state_transition/root.zig",
@@ -317,7 +317,7 @@
         },
         .fork_choice = .{
             .root_source_file = "src/fork_choice/root.zig",
-            .imports = .{ .consensus_types, .config, .preset, .constants, .state_transition, .fork_types, .persistent_merkle_tree, .clock },
+            .imports = .{ .bounded_array, .consensus_types, .config, .preset, .constants, .state_transition, .fork_types, .persistent_merkle_tree, .clock },
         },
         .beacon_node = .{
             .root_source_file = "src/beacon_node/root.zig",
@@ -426,7 +426,7 @@
         .bench_merkle_node = .{
             .root_module = .{
                 .root_source_file = "src/persistent_merkle_tree/node_bench.zig",
-                .imports = .{ .build_options, .hashing, .zbench },
+                .imports = .{ .bounded_array, .build_options, .hashing, .zbench },
             },
         },
         .bench_hashing = .{

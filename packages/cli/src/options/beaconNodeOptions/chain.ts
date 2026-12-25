@@ -1,6 +1,7 @@
 import {ArchiveMode, DEFAULT_ARCHIVE_MODE, IBeaconNodeOptions, defaultOptions} from "@lodestar/beacon-node";
 import {CliCommandOptions} from "@lodestar/utils";
 import {ensure0xPrefix} from "../../util/format.js";
+import {YargsError} from "../../util/index.js";
 import {CircuitBreakerArgs} from "./builder.js";
 
 export type ChainArgs = {
@@ -28,6 +29,7 @@ export type ChainArgs = {
   "chain.fastConfirmation"?: boolean;
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
+  "chain.rejectAttesterSlashings"?: boolean;
   emitPayloadAttributes?: boolean;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
@@ -45,6 +47,15 @@ export type ChainArgs = {
 };
 
 export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOptions["chain"] {
+  const builderBanSlots = args["builder.banSlots"];
+  // A missed payload is detected in the next slot, a shorter ban would already be over
+  if (
+    builderBanSlots !== undefined &&
+    (!Number.isInteger(builderBanSlots) || builderBanSlots < 0 || builderBanSlots === 1)
+  ) {
+    throw new YargsError("builder.banSlots must be 0 or an integer of at least 2");
+  }
+
   return {
     suggestedFeeRecipient: args.suggestedFeeRecipient,
     graffitiAppend: args.graffitiAppend,
@@ -71,6 +82,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     fastConfirmation: args["chain.fastConfirmation"],
     maxSkipSlots: args["chain.maxSkipSlots"],
     disableProposerSlashings: args["chain.disableProposerSlashings"],
+    rejectAttesterSlashings: args["chain.rejectAttesterSlashings"],
     emitPayloadAttributes: args.emitPayloadAttributes,
     minSameMessageSignatureSetsToBatch:
       args["chain.minSameMessageSignatureSetsToBatch"] ?? defaultOptions.chain.minSameMessageSignatureSetsToBatch,
@@ -88,6 +100,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     // Circuit breaker thresholds are shared with the pre-gloas builder flow
     faultInspectionWindow: args["builder.faultInspectionWindow"],
     allowedFaults: args["builder.allowedFaults"],
+    builderBanSlots,
     pruneHistory: args["chain.pruneHistory"] ?? !args.serveHistoricalState,
   };
 }
@@ -269,6 +282,15 @@ Will double processing times. Use only for debugging purposes.",
     description:
       "Do not produce proposer slashings from observed equivocations and do not include proposer slashings in produced blocks",
     defaultDescription: String(defaultOptions.chain.disableProposerSlashings),
+    group: "chain",
+  },
+
+  "chain.rejectAttesterSlashings": {
+    hidden: true,
+    type: "boolean",
+    description:
+      "From ATTESTER_SLASHINGS_DISABLED_EPOCH until Izar, reject blocks that contain attester slashings and ignore attester slashings received outside of blocks (EIP-8560)",
+    defaultDescription: String(defaultOptions.chain.rejectAttesterSlashings),
     group: "chain",
   },
 

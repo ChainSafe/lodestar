@@ -201,7 +201,7 @@ test "proposer selection reports the first failed slot after joining workers" {
     try std.testing.expectError(error.EmptyActiveIndices, computeProposers(.phase0, std.testing.io, @splat(0), 2, &.{}, .empty, &out, &diag));
 
     var expected_buf: [128]u8 = undefined;
-    const expected = try std.fmt.bufPrint(&expected_buf, "EmptyActiveIndices operation=select_proposer slot={d} active_validators=0 rounds={d}", .{ 2 * preset.SLOTS_PER_EPOCH, preset.SHUFFLE_ROUND_COUNT });
+    const expected = try std.mem.print(&expected_buf, "EmptyActiveIndices operation=select_proposer slot={d} active_validators=0 rounds={d}", .{ 2 * preset.SLOTS_PER_EPOCH, preset.SHUFFLE_ROUND_COUNT });
     var actual_buf: [128]u8 = undefined;
     var actual = std.Io.Writer.fixed(&actual_buf);
     try diag.write(error.EmptyActiveIndices, &actual);

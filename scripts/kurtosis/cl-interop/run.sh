@@ -12,6 +12,8 @@
 #   EL_IMAGE         geth image behind every beacon node (default ethpandaops/geth:master)
 #   OUT_DIR          where logs, metrics and the verdict are written (default ./temp/cl-interop/<client>-<scenario>)
 #   KEEP=1           keep the enclave running after the checks
+#   PORT_BASE        first published host port, el/cl/vc get PORT_BASE, +1000, +2000 (default 20000), set it apart
+#                    for every pair that runs side by side on one host
 #
 # fulu: electra and fulu at genesis, finality 4.
 # gloas: fulu at genesis and gloas at epoch 2, finality 5.
@@ -28,6 +30,7 @@ ENCLAVE=${ENCLAVE:-cl-interop-$CLIENT-$SCENARIO}
 # we want the latest ethereum-package, last verified against 98f1dfbe11fc0fac630bf9cf1ac3a9951abce809
 ETHEREUM_PACKAGE=${ETHEREUM_PACKAGE:-github.com/ethpandaops/ethereum-package}
 SPAMOOR_IMAGE=${SPAMOOR_IMAGE:-ethpandaops/spamoor:master}
+PORT_BASE=${PORT_BASE:-20000}
 # funded by the ethereum-package genesis
 SPAMOOR_PRIVKEY=bcdf20249abf0ed6d944c0288fad489e33f66b3960d9e6229c1cd214ed3bbe31
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -184,13 +187,13 @@ additional_services: []
 port_publisher:
   el:
     enabled: true
-    public_port_start: 20000
+    public_port_start: $PORT_BASE
   cl:
     enabled: true
-    public_port_start: 21000
+    public_port_start: $((PORT_BASE + 1000))
   vc:
     enabled: true
-    public_port_start: 22000
+    public_port_start: $((PORT_BASE + 2000))
 snooper_params:
   enabled: false
 persistent: true

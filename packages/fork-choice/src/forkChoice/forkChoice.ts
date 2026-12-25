@@ -724,6 +724,10 @@ export class ForkChoice implements IForkChoice {
     return this.fcStore.justified.checkpoint;
   }
 
+  getJustifiedTotalBalanceIncrements(): number {
+    return this.fcStore.justified.totalBalance;
+  }
+
   /**
    * Add `block` to the fork choice DAG.
    *
@@ -1705,8 +1709,6 @@ export class ForkChoice implements IForkChoice {
     throw Error(`Not found dependent root for block slot ${block.slot}, epoch difference ${epochDifference}`);
   }
 
-  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot, see
-  // https://github.com/ChainSafe/lodestar/issues/11110
   private computeFinalizedBlockDependentRoots(rootHex: RootHex): FinalizedBlockDependentRoots | null {
     const block = this.getBlockHexDefaultStatus(rootHex);
     if (block === null) return null;
@@ -2195,18 +2197,19 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
-    if (isGloasBlock(block)) {
-      // For Gloas blocks, attestation index must be 0 or 1
-      if (attestationData.index !== 0 && attestationData.index !== 1) {
-        throw new ForkChoiceError({
-          code: ForkChoiceErrorCode.INVALID_ATTESTATION,
-          err: {
-            code: InvalidAttestationCode.INVALID_DATA_INDEX,
-            index: attestationData.index,
-          },
-        });
-      }
+    // For Gloas blocks, attestation index must be 0 or 1
+    // Checked by the attestation slot, which also covers a Gloas attestation to a pre-Gloas block
+    if (isForkPostGloas(this.config.getForkName(slot)) && attestationData.index !== 0 && attestationData.index !== 1) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {
+          code: InvalidAttestationCode.INVALID_DATA_INDEX,
+          index: attestationData.index,
+        },
+      });
+    }
 
+    if (isGloasBlock(block)) {
       // Same-slot attestations can only vote for the PENDING variant
       if (block.slot === slot && attestationData.index !== 0) {
         throw new ForkChoiceError({

@@ -32,7 +32,7 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
-import {byteArrayEquals, fromHex, toHex, toRootHex} from "@lodestar/utils";
+import {byteArrayEquals, fromHex, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {SignedBLSToExecutionChangeVersioned} from "../../util/types.js";
@@ -40,6 +40,7 @@ import {IBlsVerifier} from "../bls/interface.js";
 import {BlockType} from "../interface.js";
 import {BlockProductionStep} from "../produceBlock/produceBlockBody.js";
 import {
+  attesterSlashingsDisabledAtSlot,
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
   isValidBlsToExecutionChangeForBlockInclusion,
@@ -69,7 +70,10 @@ export class OpPool {
   /** Map of validator index -> SignedBLSToExecutionChange */
   private readonly blsToExecutionChanges = new Map<ValidatorIndex, SignedBLSToExecutionChangeVersioned>();
 
-  constructor(private readonly config: BeaconConfig) {}
+  constructor(
+    private readonly config: BeaconConfig,
+    private readonly rejectAttesterSlashings = true
+  ) {}
 
   // Getters for metrics
 
@@ -146,13 +150,11 @@ export class OpPool {
         Array.from(this.attesterSlashings.entries()).map(([key, value]) => ({
           key: fromHex(key),
           value: value.attesterSlashing,
-        })),
-        toHex
+        }))
       ),
       persistDiff(
         db.proposerSlashing,
         Array.from(this.proposerSlashings.entries()).map(([key, value]) => ({key, value: value.proposerSlashing})),
-        (index) => index,
         // A slashing invalidated by a fork may remain on disk after eviction from the pool.
         // A new valid slashing for that validator has the same database key, so comparing
         // keys alone would retain the invalid slashing and lose the replacement on restart.
@@ -160,13 +162,13 @@ export class OpPool {
       ),
       persistDiff(
         db.voluntaryExit,
-        Array.from(this.voluntaryExits.entries()).map(([key, value]) => ({key, value})),
-        (index) => index
+        Array.from(this.voluntaryExits.entries()).map(([key, value]) => ({key, value}))
       ),
       persistDiff(
         db.blsToExecutionChange,
         Array.from(this.blsToExecutionChanges.entries()).map(([key, value]) => ({key, value})),
-        (index) => index
+        // The API accepts a new change for a validator that already has one, it must replace the persisted change
+        {updateExisting: true}
       ),
     ]);
   }
@@ -292,10 +294,15 @@ export class OpPool {
     const endAttesterSlashings = stepsMetrics?.startTimer();
     const attesterSlashings: AttesterSlashing[] = [];
     const maxAttesterSlashings = stateFork >= ForkSeq.electra ? MAX_ATTESTER_SLASHINGS_ELECTRA : MAX_ATTESTER_SLASHINGS;
+    const skipAttesterSlashings =
+      this.rejectAttesterSlashings && attesterSlashingsDisabledAtSlot(this.config, state.slot);
     for (const [key, attesterSlashing] of this.attesterSlashings) {
       const domains = getAttesterSlashingSignatureDomains(this.config, state.slot, attesterSlashing.attesterSlashing);
       if (!attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))) {
         this.attesterSlashings.delete(key);
+        continue;
+      }
+      if (skipAttesterSlashings) {
         continue;
       }
       /** Indices slashable in this attester slashing */

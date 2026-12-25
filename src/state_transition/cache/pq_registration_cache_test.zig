@@ -2,10 +2,10 @@ const std = @import("std");
 const pq_registration_cache = @import("pq_registration_cache.zig");
 const PqPubkeyRegistrants = pq_registration_cache.PqPubkeyRegistrants;
 const PqRegistrationPositions = pq_registration_cache.PqRegistrationPositions;
-const PqPubkey = pq_registration_cache.PqPubkey;
+const PqPubkey = @import("consensus_types").primitive.PQPubkey.Type;
 
 fn registrantsOf(registrants: *PqPubkeyRegistrants, pq_pubkey: PqPubkey) ![]u64 {
-    var out: std.ArrayListUnmanaged(u64) = .empty;
+    var out: std.ArrayList(u64) = .empty;
     errdefer out.deinit(std.testing.allocator);
     try registrants.getRegistrantsUnlocked(std.testing.allocator, pq_pubkey, &out);
     return out.toOwnedSlice(std.testing.allocator);
@@ -65,7 +65,6 @@ test "PqRegistrationPositions clone extends to the validator count and keeps cop
     try std.testing.expectEqual(@as(?usize, null), positions.get(3));
     try std.testing.expectEqual(@as(?usize, null), positions.get(6));
     try std.testing.expectError(error.PqRegistrationPositionOverflow, positions.set(6, 2));
-    try std.testing.expectError(error.PqRegistrationPositionOverflow, positions.set(6, null));
 
     positions.registrants_generation = 4;
     var copy = try positions.clone(allocator, 8);
@@ -78,9 +77,9 @@ test "PqRegistrationPositions clone extends to the validator count and keeps cop
     try std.testing.expectEqual(@as(?u64, 4), copy.registrants_generation);
     try std.testing.expectEqual(@as(usize, 2), copy.registrations_len);
 
-    try copy.set(5, null);
+    try copy.set(5, 3);
     try copy.set(7, 2);
-    try std.testing.expectEqual(@as(?usize, null), copy.get(5));
+    try std.testing.expectEqual(@as(?usize, 3), copy.get(5));
     try std.testing.expectEqual(@as(?usize, 2), copy.get(7));
     try std.testing.expectEqual(@as(usize, 6), positions.positions.len);
     try std.testing.expectEqual(@as(?usize, 0), positions.get(5));

@@ -59,6 +59,7 @@ import {
   PayloadAttestationError,
   PayloadAttestationErrorCode,
   SyncCommitteeError,
+  SyncCommitteeErrorCode,
 } from "../../chain/errors/index.js";
 import {IBeaconChain} from "../../chain/interface.js";
 import {
@@ -695,8 +696,8 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
               logLevel = LogLevel.error;
               break;
             case BlockErrorCode.EXECUTION_ENGINE_INVALID:
-              // the peer served a bad block
-              core.reportPeer(peerIdStr, PeerAction.LowToleranceError, "ExecutionEngineInvalid");
+              // Honest peers forward blocks before their EL verified the payload, they must not be downscored for it
+              // https://github.com/ethereum/consensus-specs/blob/v1.7.2/specs/bellatrix/p2p-interface.md#why-allow-invalid-payloads-on-the-p2p-network
               logLevel = LogLevel.warn;
               break;
             default:
@@ -1303,8 +1304,9 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
                 case PayloadErrorCode.INVALID_SIGNATURE:
                 case PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR:
                 case PayloadErrorCode.EXECUTION_ENGINE_INVALID:
-                  // Penalize only when the stored envelope is the one this peer sent, not one added by another source
-                  if (validSignature) {
+                  // Penalize only when the stored envelope is the one this peer sent, not one added by another source.
+                  // Honest peers forward payloads before their EL verified them, same as for blocks above
+                  if (validSignature && e.type.code !== PayloadErrorCode.EXECUTION_ENGINE_INVALID) {
                     core.reportPeer(peerIdStr, PeerAction.LowToleranceError, "BadGossipPayload");
                   }
                   // The builder may have signed another envelope that is valid, keeping this one would make
@@ -1403,15 +1405,15 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       const executionPayloadBid = sszDeserialize(topic, serializedData);
       const {proposerIndex} = await validateGossipExecutionPayloadBid(chain, executionPayloadBid);
 
+      // negative for a bid of the next slot
+      const elapsedSec = chain.clock.secFromSlot(executionPayloadBid.message.slot, seenTimestampSec);
+      // Pool the bid before yielding, a builder ban in between would not find it to lower the highest value
+      const insertOutcome = chain.executionPayloadBidPool.add(executionPayloadBid, Math.floor(elapsedSec * 1000));
+
       // Handler - deferred to next event loop so the validation result propagates first
       callInNextEventLoop(() => {
         try {
-          // this could be negative, because it's most likely the bid of next slot comes at this clock slot
-          const elapsedSec = chain.clock.secFromSlot(executionPayloadBid.message.slot, seenTimestampSec);
           metrics?.gossipExecutionPayloadBid.elapsedTimeTillReceived.observe({source: OpSource.gossip}, elapsedSec);
-
-          // Handle valid payload bid by storing in a bid pool
-          const insertOutcome = chain.executionPayloadBidPool.add(executionPayloadBid, Math.floor(elapsedSec * 1000));
           metrics?.opPool.executionPayloadBidPool.gossipInsertOutcome.inc({insertOutcome});
 
           chain.validatorMonitor?.registerExecutionPayloadBid(
@@ -1601,7 +1603,7 @@ function getBatchHandlers(modules: ValidatorFnsModules, options: GossipHandlerOp
 }
 
 /**
- * Retry a function if it throws error code UNKNOWN_OR_PREFINALIZED_BEACON_BLOCK_ROOT
+ * Retry validation if the referenced block is imported in time.
  */
 export async function validateGossipFnRetryUnknownRoot<T>(
   fn: () => Promise<T>,
@@ -1619,8 +1621,13 @@ export async function validateGossipFnRetryUnknownRoot<T>(
         e instanceof AttestationError && e.type.code === AttestationErrorCode.UNKNOWN_OR_PREFINALIZED_BEACON_BLOCK_ROOT;
       const isUnknownPayloadAttestationRoot =
         e instanceof PayloadAttestationError && e.type.code === PayloadAttestationErrorCode.UNKNOWN_BLOCK_ROOT;
+      // Contributions check the block root before the slot. Only wait for a contribution that can still be valid.
+      const isUnknownSyncCommitteeRoot =
+        e instanceof SyncCommitteeError &&
+        e.type.code === SyncCommitteeErrorCode.UNKNOWN_BEACON_BLOCK_ROOT &&
+        chain.clock.isCurrentSlotGivenGossipDisparity(slot);
 
-      if (isUnknownAttestationRoot || isUnknownPayloadAttestationRoot) {
+      if (isUnknownAttestationRoot || isUnknownPayloadAttestationRoot || isUnknownSyncCommitteeRoot) {
         if (unknownBlockRootRetries === 0) {
           // Trigger unknown block root search here
           const rootHex = toRootHex(blockRoot);

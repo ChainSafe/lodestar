@@ -1,10 +1,11 @@
 import {Mock, Mocked, beforeEach, describe, expect, it, vi} from "vitest";
-import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
+import {BeaconConfig, createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ProtoBlock} from "@lodestar/fork-choice";
+import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, ForkPostDeneb, ForkPreFulu, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {BeaconStateView, signedBlockToSignedHeader} from "@lodestar/state-transition";
-import {SignedBeaconBlock, ssz} from "@lodestar/types";
+import {BeaconStateView, createCachedBeaconState, signedBlockToSignedHeader} from "@lodestar/state-transition";
+import {SignedBeaconBlock, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../../../../src/chain/errors/index.js";
 import {QueuedStateRegenerator} from "../../../../src/chain/regen/index.js";
@@ -13,7 +14,7 @@ import {validateGossipBlock} from "../../../../src/chain/validation/index.js";
 import {EMPTY_SIGNATURE, ZERO_HASH} from "../../../../src/constants/index.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {expectRejectedWithLodestarError} from "../../../utils/errors.js";
-import {generateCachedState} from "../../../utils/state.js";
+import {generateCachedState, generateState} from "../../../utils/state.js";
 
 describe("gossip block validation", () => {
   let chain: MockedBeaconChain;
@@ -44,6 +45,7 @@ describe("gossip block validation", () => {
       ELECTRA_FORK_EPOCH: 0,
       FULU_FORK_EPOCH: 0,
       GLOAS_FORK_EPOCH: 0,
+      ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
     },
     Buffer.alloc(32, 0xaa)
   );
@@ -78,6 +80,19 @@ describe("gossip block validation", () => {
 
   beforeEach(() => {
     setupChain();
+  });
+
+  it("rejects a Gloas block containing an attester slashing", async () => {
+    setupChain(gloasConfig);
+    chain.opts.rejectAttesterSlashings = true;
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    block.message.slot = clockSlot;
+    block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+
+    await expect(validateGossipBlock(gloasConfig, chain, block, ForkName.gloas)).rejects.toMatchObject({
+      action: GossipAction.REJECT,
+      type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED},
+    });
   });
 
   it("FUTURE_SLOT", async () => {
@@ -350,6 +365,82 @@ describe("gossip block validation", () => {
     await expect(promise).rejects.toMatchObject({
       action: GossipAction.REJECT,
       type: {code: BlockErrorCode.NOT_FINALIZED_DESCENDANT, parentRoot: toRootHex(job.message.parentRoot)},
+    });
+  });
+
+  describe("parent payload not in fork choice", () => {
+    const bidBlockHash = Buffer.alloc(32, 1);
+    const bidParentBlockHash = Buffer.alloc(32, 2);
+    const otherBlockHash = Buffer.alloc(32, 3);
+    const forkBlockConfig = createBeaconConfig(
+      {...gloasConfig, GLOAS_FORK_EPOCH: clockSlot / SLOTS_PER_EPOCH},
+      Buffer.alloc(32, 0xaa)
+    );
+
+    function getParentState(stateConfig: BeaconConfig, opts?: Partial<gloas.BeaconState>): BeaconStateView {
+      const state = generateState({slot: clockSlot - 1, ...opts}, stateConfig, true);
+      return new BeaconStateView(createCachedBeaconState(state, {config: stateConfig, pubkeyCache}));
+    }
+
+    function getGloasParentState(): BeaconStateView {
+      return getParentState(gloasConfig, {
+        latestBlockHash: bidParentBlockHash,
+        latestExecutionPayloadBid: {
+          ...ssz.gloas.ExecutionPayloadBid.defaultValue(),
+          parentBlockHash: bidParentBlockHash,
+          blockHash: bidBlockHash,
+        },
+      });
+    }
+
+    function validateBlockWithParentHash(chainConfig: BeaconConfig, parentBlockHash: Uint8Array): Promise<unknown> {
+      const signedBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = clockSlot;
+      signedBlock.message.body.signedExecutionPayloadBid.message.parentBlockHash = parentBlockHash;
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce({slot: clockSlot - 1} as ProtoBlock);
+      forkChoice.getBlockHexAndBlockHash.mockReturnValue(null);
+      return validateGossipBlock(chainConfig, chain, signedBlock, ForkName.gloas);
+    }
+
+    it("rejects a bid that builds on neither the parent's payload nor its execution head", async () => {
+      setupChain(gloasConfig);
+      regen.getState.mockResolvedValue(getGloasParentState());
+
+      await expect(validateBlockWithParentHash(gloasConfig, otherBlockHash)).rejects.toMatchObject({
+        action: GossipAction.REJECT,
+        type: {code: BlockErrorCode.BID_PARENT_BLOCK_HASH_MISMATCH, parentBlockHash: toRootHex(otherBlockHash)},
+      });
+    });
+
+    it("ignores a bid that builds on the parent's payload while it has not been seen", async () => {
+      setupChain(gloasConfig);
+      regen.getState.mockResolvedValue(getGloasParentState());
+
+      await expect(validateBlockWithParentHash(gloasConfig, bidBlockHash)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN, parentBlockHash: toRootHex(bidBlockHash)},
+      });
+    });
+
+    it("rejects a bid that does not build on the payload of a pre-Gloas parent", async () => {
+      setupChain(forkBlockConfig);
+      regen.getState.mockResolvedValue(getParentState(forkBlockConfig));
+
+      await expect(validateBlockWithParentHash(forkBlockConfig, otherBlockHash)).rejects.toMatchObject({
+        action: GossipAction.REJECT,
+        type: {code: BlockErrorCode.BID_PARENT_BLOCK_HASH_MISMATCH},
+      });
+    });
+
+    it("ignores the block if the parent state is not available", async () => {
+      setupChain(gloasConfig);
+      regen.getState.mockRejectedValue(Error("state not available"));
+
+      await expect(validateBlockWithParentHash(gloasConfig, otherBlockHash)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN},
+      });
     });
   });
 

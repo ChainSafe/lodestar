@@ -440,6 +440,44 @@ describe("downloadByRange request errors", () => {
   });
 });
 
+describe("attester slashings", () => {
+  const gloasConfig = createChainForkConfig({
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+    ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
+  });
+
+  it.each([
+    {gloas: true, count: 0, enabled: true, accepted: true},
+    {gloas: true, count: 1, enabled: true, accepted: false},
+    {gloas: true, count: 1, enabled: false, accepted: true},
+    {gloas: false, count: 1, enabled: true, accepted: true},
+  ])(
+    "range response with $count attester slashings, gloas=$gloas, flag=$enabled, accepted=$accepted",
+    async ({gloas, count, enabled, accepted}) => {
+      const block = (gloas ? ssz.gloas : ssz.phase0).SignedBeaconBlock.defaultValue();
+      block.message.body.attesterSlashings = Array.from({length: count}, () =>
+        ssz.gloas.AttesterSlashing.defaultValue()
+      );
+      const result = downloadByRange({
+        config: gloas ? gloasConfig : config,
+        rejectAttesterSlashings: enabled,
+        network: {sendBeaconBlocksByRange: async () => [block]} as Partial<INetwork> as INetwork,
+        logger: testLogger(),
+        peerIdStr: "peer",
+        blocksRequest: {startSlot: 0, count: 1, step: 1},
+      });
+      if (accepted) {
+        expect((await result).result.responses.validatedBlocks?.[0].block).toBe(block);
+      } else {
+        await expect(result).rejects.toMatchObject({
+          type: {code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED, slot: 0},
+        });
+      }
+    }
+  );
+});
+
 describe("block commitment limit", () => {
   const forkConfig = createChainForkConfig({
     FULU_FORK_EPOCH: 0,
