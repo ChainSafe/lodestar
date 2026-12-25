@@ -5,11 +5,11 @@ import {ForkSeq} from "@lodestar/params";
 import {fetch, retry, withTimeout} from "@lodestar/utils";
 import {runDockerContainer} from "./dockercontainer.js";
 
-const web3signerVersion = "25.11.0";
+const web3signerVersion = "26.12.0";
 const web3signerImage = `consensys/web3signer:${web3signerVersion}`;
 
 /** Till what version is the web3signer image updated for signature verification */
-const supportedForkSeq = ForkSeq.fulu;
+const supportedForkSeq = ForkSeq.gloas;
 
 export type StartedExternalSigner = {
   stop: () => void;
@@ -20,9 +20,11 @@ export type StartedExternalSigner = {
 export async function startExternalSigner({
   keystoreStrings,
   password,
+  gloasForkEpoch,
 }: {
   keystoreStrings: string[];
   password: string;
+  gloasForkEpoch?: number;
 }): Promise<StartedExternalSigner> {
   // path to store configuration
   const tmpDir = tmpDirSync({
@@ -62,6 +64,7 @@ export async function startExternalSigner({
       // Don't use path.join here, the container is running on unix filesystem
       `--keystores-password-file=${configDirPathContainer}/${passwordFilename}`,
       "--slashing-protection-enabled=false",
+      ...(gloasForkEpoch !== undefined ? [`--Xnetwork-gloas-fork-epoch=${gloasForkEpoch}`] : []),
     ],
     {pipeToProcess: true}
   );
