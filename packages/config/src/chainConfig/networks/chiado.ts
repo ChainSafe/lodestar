@@ -46,6 +46,12 @@ export const chiadoChainConfig: ChainConfig = {
   // Gloas
   GLOAS_FORK_VERSION: b("0x0700006f"),
   GLOAS_FORK_EPOCH: Infinity,
+  // Heze
+  HEZE_FORK_VERSION: b("0x0800006f"),
+  HEZE_FORK_EPOCH: Infinity,
+  // Izar
+  IZAR_FORK_VERSION: b("0x0900006f"),
+  IZAR_FORK_EPOCH: Infinity,
 
   // Blob Scheduling
   BLOB_SCHEDULE: [],
