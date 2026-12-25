@@ -22,6 +22,7 @@ type EpochLivenessData = {
 export type DoppelgangerState = {
   nextEpochToCheck: Epoch;
   remainingEpochs: Epoch;
+  endEpoch: Epoch;
 };
 
 export enum DoppelgangerStatus {
@@ -56,11 +57,16 @@ export class DoppelgangerService {
     this.logger.info("Doppelganger protection enabled", {detectionEpochs: DEFAULT_REMAINING_DETECTION_EPOCHS});
   }
 
-  async registerValidator(pubkeyHex: PubkeyHex): Promise<void> {
+  /**
+   * The key can sign from `firstEpoch` until before `endEpoch`. From then on another key of the same validator can be
+   * live, and liveness is only known by index.
+   */
+  async registerValidator(pubkeyHex: PubkeyHex, firstEpoch: Epoch, endEpoch: Epoch): Promise<void> {
     const {currentEpoch} = this.clock;
-    // Disable doppelganger protection when the validator was initialized before genesis.
-    // There's no activity before genesis, so doppelganger is pointless.
-    let remainingEpochs = currentEpoch <= 0 ? REMAINING_EPOCHS_IF_SKIPPED : DEFAULT_REMAINING_DETECTION_EPOCHS;
+    // Disable doppelganger protection when the validator was initialized before genesis or before its key can sign.
+    // There's no activity before that, so doppelganger is pointless.
+    let remainingEpochs =
+      currentEpoch <= 0 || currentEpoch < firstEpoch ? REMAINING_EPOCHS_IF_SKIPPED : DEFAULT_REMAINING_DETECTION_EPOCHS;
     const nextEpochToCheck = currentEpoch + 1;
 
     // Log here to alert that validation won't be active until remainingEpochs == 0
@@ -87,7 +93,7 @@ export class DoppelgangerService {
         });
       }
     } else {
-      this.logger.info("Doppelganger detection skipped for validator initialized before genesis", {
+      this.logger.info("Doppelganger detection skipped for validator initialized before its key can sign", {
         pubkey: truncBytes(pubkeyHex),
         currentEpoch,
       });
@@ -96,6 +102,7 @@ export class DoppelgangerService {
     this.doppelgangerStateByPubkey.set(pubkeyHex, {
       nextEpochToCheck,
       remainingEpochs,
+      endEpoch,
     });
   }
 
@@ -127,7 +134,7 @@ export class DoppelgangerService {
     const indicesToCheckMap = new Map<ValidatorIndex, PubkeyHex>();
 
     for (const [pubkeyHex, state] of this.doppelgangerStateByPubkey.entries()) {
-      if (state.remainingEpochs > 0 && state.nextEpochToCheck <= currentEpoch) {
+      if (state.remainingEpochs > 0 && state.nextEpochToCheck <= currentEpoch && currentEpoch < state.endEpoch) {
         const index = this.indicesService.pubkey2index.get(pubkeyHex);
         if (index !== undefined) {
           indicesToCheckMap.set(index, pubkeyHex);

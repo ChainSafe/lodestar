@@ -1,4 +1,4 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {ApiClient} from "@lodestar/api";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {Epoch, Slot, ValidatorIndex} from "@lodestar/types";
@@ -129,7 +129,7 @@ describe("doppelganger service", () => {
       );
 
       // Add validator to doppelganger
-      await doppelganger.registerValidator(pubkeyHex);
+      await doppelganger.registerValidator(pubkeyHex, 0, Infinity);
 
       // Go step by step
       for (const [step, [isLivePrev, isLiveCurr, expectedStatus]] of testCase.entries()) {
@@ -187,11 +187,50 @@ describe("doppelganger service", () => {
     );
 
     // Add validator to doppelganger
-    await doppelganger.registerValidator(pubkeyHex);
+    await doppelganger.registerValidator(pubkeyHex, 0, Infinity);
 
     // Assert doppelganger status right away
     const status = doppelganger.getStatus(pubkeyHex);
     expect(status).toBe(DoppelgangerStatus.VerifiedSafe);
+  });
+
+  it.each([5, 8])("own votes with a key that is replaced at a fork, started at epoch %i", async (initialEpoch) => {
+    const index = 0;
+    const forkEpoch = 10;
+    const oldKey = "0x" + "aa".repeat(48);
+    const newKey = "0x" + "bb".repeat(48);
+
+    const livenessMap: LivenessMap = new Map();
+    const logger = testLogger();
+    const indicesService = new IndicesService(logger, getMockBeaconApi(livenessMap), null);
+    // The new key is not known before the fork
+    indicesService.pollValidatorIndices = async () => [];
+    const clock = new ClockMockMsToSlot(initialEpoch);
+    const onShutdown = vi.fn();
+    const doppelganger = new DoppelgangerService(
+      logger,
+      clock,
+      getMockBeaconApi(livenessMap),
+      indicesService,
+      new SlashingProtectionMock(),
+      onShutdown,
+      null
+    );
+    await doppelganger.registerValidator(oldKey, 0, forkEpoch);
+    await doppelganger.registerValidator(newKey, forkEpoch, Infinity);
+
+    livenessMap.set(initialEpoch - 1, new Map([[index, false]]));
+    for (let epoch = initialEpoch; epoch <= forkEpoch + 2; epoch++) {
+      const key = epoch < forkEpoch ? oldKey : newKey;
+      indicesService.index2pubkey.set(index, key);
+      indicesService.pubkey2index.set(key, index);
+      // The validator votes as soon as its key is safe
+      livenessMap.set(epoch, new Map([[index, doppelganger.isDoppelgangerSafe(key)]]));
+      await clock.tickEpoch(epoch, new AbortController().signal);
+    }
+
+    expect(livenessMap.get(forkEpoch)?.get(index)).toBe(true);
+    expect(onShutdown).not.toHaveBeenCalled();
   });
 });
 
