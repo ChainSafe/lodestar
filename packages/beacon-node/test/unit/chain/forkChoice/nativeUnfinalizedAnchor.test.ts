@@ -109,6 +109,7 @@ describe("native fork choice from an unfinalized state", () => {
       {nativeForkChoice: true},
       () => getEffectiveBalanceIncrementsZeroed(0),
       () => null,
+      () => null,
       null
     );
 
