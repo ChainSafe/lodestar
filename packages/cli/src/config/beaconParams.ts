@@ -16,6 +16,21 @@ type BeaconParamsArgs = {
   additionalParamsCli: IBeaconParamsUnparsed;
 };
 
+/** Anything a custom network does not schedule in its params file must never activate */
+const unscheduledParams: Partial<ChainConfig> = {
+  ALTAIR_FORK_EPOCH: Infinity,
+  BELLATRIX_FORK_EPOCH: Infinity,
+  CAPELLA_FORK_EPOCH: Infinity,
+  DENEB_FORK_EPOCH: Infinity,
+  ELECTRA_FORK_EPOCH: Infinity,
+  FULU_FORK_EPOCH: Infinity,
+  GLOAS_FORK_EPOCH: Infinity,
+  HEZE_FORK_EPOCH: Infinity,
+  IZAR_FORK_EPOCH: Infinity,
+  BLOB_SCHEDULE: [],
+  GAS_LIMIT_SCHEDULE: [],
+};
+
 /**
  * Convenience method to parse yargs CLI args and call getBeaconParams
  * @see getBeaconConfig
@@ -63,9 +78,13 @@ export function getBeaconParams({network, paramsFile, additionalParamsCli}: Beac
   const fileParams: Partial<ChainConfig> = paramsFile ? parsePartialChainConfigJson(readBeaconParams(paramsFile)) : {};
   // Params from CLI flags
   const cliParams: Partial<ChainConfig> = parsePartialChainConfigJson(additionalParamsCli);
+  // A params file without config name only overrides mainnet params
+  const configName = cliParams.CONFIG_NAME ?? fileParams.CONFIG_NAME ?? defaultNetwork;
+  const isCustomNetwork = !network && paramsFile && configName !== defaultNetwork;
 
   return createChainConfig({
     ...networkParams,
+    ...(isCustomNetwork ? unscheduledParams : {}),
     ...fileParams,
     ...cliParams,
   });
