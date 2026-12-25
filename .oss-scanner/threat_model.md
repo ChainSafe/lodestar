@@ -48,6 +48,12 @@ When one key matches the legacy derivation, duty lookups prefer the other
 key and both keys resolve to the same candidate index. Check the exact key
 and index against the queried state. For slashings, pass the state's explicit key.
 
+The [beacon node verifier](../packages/beacon-node/src/chain/xmss/verifier.ts)
+copies signature and key views before queueing work. Workers resolve indices
+at verification time. A queue rejection, missing key or worker failure says
+nothing about signature validity. Only a completed verification can return
+an invalid signature result.
+
 The persistent signer must durably reserve a leaf before signing with it.
 A crash can waste leaves. It must never make them available again. The
 directory lock coordinates callers using that directory. Restoring an old

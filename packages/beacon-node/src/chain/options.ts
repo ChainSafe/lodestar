@@ -26,6 +26,8 @@ export type IChainOptions = BlockProcessOpts &
   LightClientServerOpts & {
     blsVerifyAllMainThread?: boolean;
     blsVerifyAllMultiThread?: boolean;
+    /** Maximum lazy XMSS workers. Zero runs verification on the main thread. */
+    xmssWorkerCount?: number;
     blacklistedBlocks?: string[];
     persistProducedBlocks?: boolean;
     persistProducedPayloadEnvelopes?: boolean;

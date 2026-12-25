@@ -22,6 +22,7 @@ import {QueuedStateRegenerator} from "../../src/chain/regen/index.js";
 import {SeenExecutionPayloadBids} from "../../src/chain/seenCache/seenExecutionPayloadBids.js";
 import {SeenBlockInput} from "../../src/chain/seenCache/seenGossipBlockInput.js";
 import {ShufflingCache} from "../../src/chain/shufflingCache.js";
+import type {IXmssVerifier} from "../../src/chain/xmss/index.js";
 import {BuilderApiClient, DEFAULT_BUILDER_BID_DEADLINE_MS} from "../../src/execution/builder/apiClient.js";
 import {ExecutionBuilderHttp} from "../../src/execution/builder/http.js";
 import {Clock} from "../../src/util/clock.js";
@@ -43,6 +44,7 @@ export type MockedBeaconChain = Mocked<BeaconChain> & {
   seenBlockInputCache: Mocked<SeenBlockInput>;
   shufflingCache: Mocked<ShufflingCache>;
   regen: Mocked<QueuedStateRegenerator>;
+  xmss: Mocked<IXmssVerifier>;
   bls: {
     verifySignatureSets: Mock<() => boolean>;
     verifySignatureSetsSameMessage: Mock<() => boolean>;
@@ -239,6 +241,11 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
         verifySignatureSets: vi.fn().mockResolvedValue(true),
         verifySignatureSetsSameMessage: vi.fn().mockResolvedValue([true]),
         close: vi.fn().mockResolvedValue(true),
+        canAcceptWork: vi.fn().mockReturnValue(true),
+      },
+      xmss: {
+        verifyMany: vi.fn<IXmssVerifier["verifyMany"]>(async (sets) => sets.map(() => true)),
+        close: vi.fn().mockResolvedValue(undefined),
         canAcceptWork: vi.fn().mockReturnValue(true),
       },
       emitter: new ChainEventEmitter(),

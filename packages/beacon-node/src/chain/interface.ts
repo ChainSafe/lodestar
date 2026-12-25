@@ -79,6 +79,7 @@ import {SeenBlockInput} from "./seenCache/seenGossipBlockInput.js";
 import {PayloadEnvelopeInput, SeenPayloadEnvelopeInput} from "./seenCache/seenPayloadEnvelopeInput.js";
 import {ShufflingCache} from "./shufflingCache.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
+import {IXmssVerifier} from "./xmss/index.js";
 
 export {type AssembledBlockType, BlockType, type ProposerPreparationData};
 export type BlockHash = RootHex;
@@ -118,6 +119,7 @@ export interface IBeaconChain {
   readonly anchorStateLatestBlockSlot: Slot;
 
   readonly bls: IBlsVerifier;
+  readonly xmss: IXmssVerifier;
   readonly forkChoice: IForkChoice;
   readonly clock: IClock;
   readonly emitter: ChainEventEmitter;
