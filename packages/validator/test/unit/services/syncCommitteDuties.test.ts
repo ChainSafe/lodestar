@@ -6,7 +6,7 @@ import {routes} from "@lodestar/api";
 import {createChainForkConfig} from "@lodestar/config";
 import {config as mainnetConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
-import {ssz} from "@lodestar/types";
+import {ValidatorIndex, ssz} from "@lodestar/types";
 import {
   SyncCommitteeDutiesService,
   SyncDutyAndProofs,
@@ -193,6 +193,58 @@ describe("SyncCommitteeDutiesService", () => {
       0: {[indices[1]]: {duty: toSyncDutySubnet(duty2)}},
       1: {},
     } as typeof dutiesByIndexByPeriodObj);
+  });
+
+  /**
+   * Reproduce https://github.com/ChainSafe/lodestar/issues/10210
+   */
+  it("Should keep duties of known validators when polling a newly discovered validator", async () => {
+    const [knownIndex, newIndex] = indices;
+    // New validator is not part of the sync committee
+    const duty: routes.validator.SyncDuty = {
+      pubkey: pubkeys[0],
+      validatorIndex: knownIndex,
+      validatorSyncCommitteeIndices: [7],
+    };
+    api.validator.getSyncCommitteeDuties.mockImplementation(async ({indices}) =>
+      mockApiResponse({data: indices.includes(knownIndex) ? [duty] : [], meta: {executionOptimistic: false}})
+    );
+    api.validator.prepareSyncCommitteeSubnets.mockResolvedValue(mockApiResponse({}));
+
+    const localIndices = new Set([knownIndex]);
+    vi.spyOn(validatorStore, "getAllLocalIndices").mockImplementation(() => Array.from(localIndices));
+    vi.spyOn(validatorStore, "hasValidatorIndex").mockImplementation((index) => localIndices.has(index));
+    const pollValidatorIndices = vi.spyOn(validatorStore, "pollValidatorIndices").mockResolvedValue([]);
+
+    const clock = new ClockMock();
+    const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
+    const dutiesService = new SyncCommitteeDutiesService(
+      altair0Config,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      syncingStatusTracker,
+      null
+    );
+    const getDutyIndices = (): ValidatorIndex[][] =>
+      Array.from(dutiesService["dutiesByIndexByPeriod"].values()).map((duties) => Array.from(duties.keys()));
+
+    await clock.tickEpochFns(0, controller.signal);
+    expect(getDutyIndices()).toEqual([[knownIndex], [knownIndex]]);
+
+    pollValidatorIndices.mockImplementationOnce(async () => {
+      localIndices.add(newIndex);
+      return [newIndex];
+    });
+    await clock.tickEpochFns(1, controller.signal);
+    expect(api.validator.getSyncCommitteeDuties).toHaveBeenCalledWith({epoch: 1, indices: [newIndex]});
+    expect(getDutyIndices()).toEqual([[knownIndex], [knownIndex]]);
+
+    // Duties of a removed signer must not be kept even though it is no longer polled
+    localIndices.delete(knownIndex);
+    await clock.tickEpochFns(2, controller.signal);
+    expect(getDutyIndices()).toEqual([[], []]);
   });
 
   it("Should keep duties of other validators if a selection proof fails", async () => {

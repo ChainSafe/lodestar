@@ -314,8 +314,15 @@ export class SyncCommitteeDutiesService {
 
     // these could be redundant duties due to the state of next period query reorged
     // see https://github.com/ChainSafe/lodestar/issues/3572
-    // so we always overwrite duties
+    // so we always overwrite duties of the requested validators
     const period = computeSyncPeriodAtEpoch(epoch);
+    const requestedIndices = new Set(indexArr);
+    for (const [validatorIndex, dutyAtPeriod] of this.dutiesByIndexByPeriod.get(period) ?? []) {
+      // External signer sync removes signers without calling `removeDutiesForKey`
+      if (!requestedIndices.has(validatorIndex) && this.validatorStore.hasValidatorIndex(validatorIndex)) {
+        dutiesByIndex.set(validatorIndex, dutyAtPeriod);
+      }
+    }
     this.dutiesByIndexByPeriod.set(period, dutiesByIndex);
 
     this.logger.debug("Downloaded SyncDuties", {epoch, count});
