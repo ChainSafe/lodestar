@@ -5,6 +5,7 @@ import {
   createChainConfig,
   createChainForkConfig,
 } from "@lodestar/config";
+import {ACTIVE_PRESET, PresetName} from "@lodestar/params";
 import {NetworkName, getNetworkBeaconParams} from "../networks/index.js";
 import {GlobalArgs, defaultNetwork, parseBeaconParamsArgs} from "../options/index.js";
 import {readFile} from "../util/index.js";
@@ -80,14 +81,18 @@ export function getBeaconParams({network, paramsFile, additionalParamsCli}: Beac
   const cliParams: Partial<ChainConfig> = parsePartialChainConfigJson(additionalParamsCli);
   // A params file without config name only overrides mainnet params
   const configName = cliParams.CONFIG_NAME ?? fileParams.CONFIG_NAME ?? defaultNetwork;
+  const isDefaultNetwork = !network && configName === defaultNetwork && ACTIVE_PRESET === PresetName.mainnet;
   const isCustomNetwork = !network && paramsFile && configName !== defaultNetwork;
 
-  return createChainConfig({
-    ...networkParams,
-    ...(isCustomNetwork ? unscheduledParams : {}),
-    ...fileParams,
-    ...cliParams,
-  });
+  return createChainConfig(
+    {
+      ...networkParams,
+      ...(isCustomNetwork ? unscheduledParams : {}),
+      ...fileParams,
+      ...cliParams,
+    },
+    isDefaultNetwork ? getNetworkBeaconParams(defaultNetwork) : undefined
+  );
 }
 
 function readBeaconParams(filepath: string): IBeaconParamsUnparsed {

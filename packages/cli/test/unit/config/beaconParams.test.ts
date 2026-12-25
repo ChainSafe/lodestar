@@ -2,8 +2,9 @@ import fs from "node:fs";
 import yaml from "js-yaml";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
+import {ChainConfig} from "@lodestar/config";
 import {getBeaconParams} from "../../../src/config/index.js";
-import {getNetworkBeaconParams} from "../../../src/networks/index.js";
+import {getNetworkBeaconParams, networkNames} from "../../../src/networks/index.js";
 import {getTestdirPath} from "../../utils.js";
 
 describe("config / beaconParams", () => {
@@ -87,4 +88,47 @@ describe("config / beaconParams", () => {
     const params = getBeaconParams(kwargs);
     expect(toHexString(params.GENESIS_FORK_VERSION)).toBe(GENESIS_FORK_VERSION);
   });
+
+  it("uses the mainnet network params without network and params file", () => {
+    const params = getBeaconParams({additionalParamsCli: {}});
+    expect(params).toEqual(getBeaconParams({network: "mainnet", additionalParamsCli: {}}));
+    expect(params.ATTESTER_SLASHINGS_DISABLED_EPOCH).toBe(501248);
+  });
+
+  it.each([
+    {fileParams: {}, expected: 501248},
+    {fileParams: {CONFIG_NAME: "mainnet"}, expected: 501248},
+    {fileParams: {CONFIG_NAME: "mainnet", ATTESTER_SLASHINGS_DISABLED_EPOCH: "7"}, expected: 7},
+    {fileParams: {CONFIG_NAME: "devnet"}, expected: Infinity},
+  ])("only applies mainnet network params to a mainnet params file, $fileParams", ({fileParams, expected}) => {
+    fs.writeFileSync(customParamsFilepath, yaml.dump({...fileParams, MIN_GENESIS_TIME: "1"}));
+    const params = getBeaconParams({paramsFile: customParamsFilepath, additionalParamsCli: {}});
+    expect(params.MIN_GENESIS_TIME).toBe(1);
+    expect(params.ATTESTER_SLASHINGS_DISABLED_EPOCH).toBe(expected);
+  });
+
+  it.each([{SECONDS_PER_SLOT: "6"}, {SLOT_DURATION_MS: "6000"}])(
+    "derives the slot duration from %o without network and params file",
+    (additionalParamsCli) => {
+      const params = getBeaconParams({additionalParamsCli});
+      expect(params.SECONDS_PER_SLOT).toBe(6);
+      expect(params.SLOT_DURATION_MS).toBe(6000);
+    }
+  );
+
+  it.each(networkNames.filter((name) => name !== "mainnet"))(
+    "%s does not inherit mainnet activation epochs",
+    (name) => {
+      const mainnetParams = getNetworkBeaconParams("mainnet");
+      const params = getNetworkBeaconParams(name);
+      const activationKeys = (Object.keys(mainnetParams) as (keyof ChainConfig)[]).filter(
+        (key) => key.endsWith("_FORK_EPOCH") || key === "ATTESTER_SLASHINGS_DISABLED_EPOCH"
+      );
+      for (const key of activationKeys) {
+        if (mainnetParams[key] !== Infinity) {
+          expect(params[key], `${name} inherits ${key} from mainnet`).not.toBe(mainnetParams[key]);
+        }
+      }
+    }
+  );
 });
