@@ -108,13 +108,13 @@ test "reqresp completes ping and metadata round trips" {
     var ping_reply: [8]u8 = undefined;
     std.mem.writeInt(u64, &ping_reply, 42, .little);
     var ping_sink: [8]u8 = undefined;
-    _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &ping_request, &ping_sink, .{}, setup.shared.pair.now);
+    const ping_handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .ping_v1, &ping_request, &ping_sink, .{}, setup.shared.pair.now);
 
     var metadata_reply = @as([17]u8, @splat(0));
     metadata_reply[0] = 8;
     metadata_reply[16] = 0x0f;
     var metadata_sink: [17]u8 = undefined;
-    _ = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .metadata_v2, &.{}, &metadata_sink, .{}, setup.shared.pair.now);
+    const metadata_handle = try setup.shared.client.control_reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .metadata_v2, &.{}, &metadata_sink, .{}, setup.shared.pair.now);
 
     var pings = Exchange{};
     var metadatas = Exchange{};
@@ -141,17 +141,27 @@ test "reqresp completes ping and metadata round trips" {
         };
         for (setup.clientEvents()) |event| switch (event) {
             .chunk => |chunk| {
-                if (chunk.bytes.len == 8) {
+                if (std.meta.eql(chunk.request, ping_handle)) {
                     try std.testing.expectEqualSlices(u8, &ping_reply, chunk.bytes);
                     pings.chunks += 1;
                 } else {
+                    try std.testing.expectEqual(metadata_handle, chunk.request);
                     try std.testing.expectEqualSlices(u8, &metadata_reply, chunk.bytes);
                     metadatas.chunks += 1;
                 }
                 try std.testing.expect(setup.shared.client.control_reqresp.consume(&setup.shared.pair.client, &setup.shared.client.router, chunk.request, setup.shared.pair.now));
             },
             .done => |finished| {
-                if (finished.chunks == 1 and pings.chunks == 1 and !pings.done) pings.done = true else metadatas.done = true;
+                const exchange = if (std.meta.eql(finished.request, ping_handle))
+                    &pings
+                else if (std.meta.eql(finished.request, metadata_handle))
+                    &metadatas
+                else
+                    return error.TestUnexpectedResult;
+                try std.testing.expect(!exchange.done);
+                try std.testing.expectEqual(@as(u32, 1), finished.chunks);
+                try std.testing.expectEqual(exchange.chunks, finished.chunks);
+                exchange.done = true;
             },
             .failed => return error.TestUnexpectedResult,
             else => {},
