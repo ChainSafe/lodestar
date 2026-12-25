@@ -7,6 +7,7 @@ import {config as minimalConfig} from "@lodestar/config/default";
 import {CheckpointWithHex, IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
 import {LogLevel, testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
+import {XmssSecretKey} from "@lodestar/native/xmss";
 import {ForkName, MAX_ATTESTATION_SIGNATURES_PER_BLOCK, NUMBER_OF_COLUMNS, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {
@@ -44,6 +45,7 @@ import {SeenBlockProposers} from "../../../src/chain/seenCache/seenBlockProposer
 import {SeenBlockInput} from "../../../src/chain/seenCache/seenGossipBlockInput.js";
 import {validateGloasBlockDataColumnSidecars} from "../../../src/chain/validation/dataColumnSidecar.js";
 import {validateGossipExecutionPayloadEnvelope} from "../../../src/chain/validation/executionPayloadEnvelope.js";
+import {xmssMessage} from "../../../src/chain/xmss.js";
 import {ExecutionPayloadStatus} from "../../../src/execution/index.js";
 import {INetwork, NetworkEvent, NetworkEventBus, PeerAction} from "../../../src/network/index.js";
 import {PeerSyncMeta} from "../../../src/network/peers/peersData.js";
@@ -1380,6 +1382,7 @@ describe("UnknownBlockSync", () => {
         forkChoice: {
           hasBlockHex: (root: string) => root === parentRootHex,
           getBlockHexDefaultStatus: (root: string) => (root === parentRootHex ? ({slot: 0} as ProtoBlock) : null),
+          getBlockHexAndBlockHash: (root: string) => (root === parentRootHex ? ({slot: 0} as ProtoBlock) : null),
           hasPayloadHexUnsafe: () => false,
           getFinalizedBlock: () => ({slot: finalizedSlot}) as ProtoBlock,
         } as unknown as IForkChoice,
@@ -1498,6 +1501,55 @@ describe("UnknownBlockSync", () => {
         expect(seenBlockInputCache.get(rootHex)).toBeUndefined();
         expect(pendingBlocks.get(rootHex)?.status).toBe(PendingBlockInputStatus.pending);
       } finally {
+        svc.close();
+      }
+    });
+
+    it("checks an izar block and imports it only once the XMSS key of its proposer is loaded", async () => {
+      const izarConfig = createBeaconConfig(
+        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
+        Buffer.alloc(32, 0x01)
+      );
+      const peer = await getRandPeerIdStr();
+      const unsigned = ssz.izar.SignedBeaconBlock.defaultValue();
+      unsigned.message.slot = 1;
+      unsigned.message.parentRoot = parentRoot;
+      const rootHex = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(unsigned.message));
+      const key = await XmssSecretKey.generate(new Uint8Array(32), 0, 0);
+      const {signingRoot} = getBlockProposerSignatureSet(izarConfig, unsigned);
+      const signed = {...unsigned, signature: await key.sign(xmssMessage(signingRoot), 0)};
+      const {svc, connect, emitter, pendingBlocks, processBlock, reportPeer, sendBeaconBlocksByRoot} =
+        setupSignatureTest(new Map(), 0, false, izarConfig);
+      for (const block of [signed, unsigned, signed]) {
+        sendBeaconBlocksByRoot.mockResolvedValueOnce([block as unknown as phase0.SignedBeaconBlock]);
+      }
+      const getXmssPubkey = vi.spyOn(pubkeyCache, "getXmssPubkey");
+
+      try {
+        connect(peer);
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+        expect(reportPeer).not.toHaveBeenCalled();
+        expect(pendingBlocks.get(rootHex)?.status).toBe(PendingBlockInputStatus.pending);
+
+        getXmssPubkey.mockReturnValue(key.publicKey());
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(sendBeaconBlocksByRoot).toHaveBeenCalledTimes(2);
+        expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+          peer,
+          PeerAction.LowToleranceError,
+          DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID
+        );
+        expect(processBlock).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(sendBeaconBlocksByRoot).toHaveBeenCalledTimes(3);
+        expect(reportPeer).toHaveBeenCalledOnce();
+        expect(processBlock).toHaveBeenCalledOnce();
+        expect(pendingBlocks.has(rootHex)).toBe(false);
+      } finally {
+        getXmssPubkey.mockRestore();
         svc.close();
       }
     });
