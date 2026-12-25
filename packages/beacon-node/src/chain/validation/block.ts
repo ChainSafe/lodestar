@@ -8,6 +8,7 @@ import {
   getBlockProposerSignatureSet,
   isExecutionBlockBodyType,
   isStatePostBellatrix,
+  isStatePostGloas,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from "@lodestar/types";
@@ -142,9 +143,26 @@ export async function validateGossipBlock(
   // [IGNORE] The block's parent execution payload (defined by bid.parent_block_hash) has been seen
   // (via gossip or non-gossip sources) (a client MAY queue blocks for processing once the parent payload is retrieved).
   if (isGloasBeaconBlock(block)) {
-    const parentBlockHashHex = toRootHex(block.body.signedExecutionPayloadBid.message.parentBlockHash);
+    const {parentBlockHash} = block.body.signedExecutionPayloadBid.message;
+    const parentBlockHashHex = toRootHex(parentBlockHash);
     const parentPayloadBlock = chain.forkChoice.getBlockHexAndBlockHash(parentRoot, parentBlockHashHex);
     if (parentPayloadBlock === null) {
+      // [REJECT] If the parent is not full, the bid builds on the parent's execution head.
+      // Only the payload of the parent's own bid can still arrive, and a pre-Gloas parent already carries its payload
+      const parentState = await chain.regen
+        .getState(parentBlock.stateRoot, RegenCaller.validateGossipBlock)
+        .catch(() => null);
+      const isParentPayloadPending =
+        parentState === null ||
+        (isStatePostGloas(parentState) &&
+          byteArrayEquals(parentState.latestExecutionPayloadBid.blockHash, parentBlockHash));
+      if (!isParentPayloadPending) {
+        throw new BlockGossipError(GossipAction.REJECT, {
+          code: BlockErrorCode.BID_PARENT_BLOCK_HASH_MISMATCH,
+          parentRoot,
+          parentBlockHash: parentBlockHashHex,
+        });
+      }
       throw new BlockGossipError(GossipAction.IGNORE, {
         code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN,
         parentRoot,

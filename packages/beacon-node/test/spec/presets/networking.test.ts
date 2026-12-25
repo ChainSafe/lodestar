@@ -68,9 +68,7 @@ const skippedGossipTests: RegExp[] = [
   /gossip_beacon_block__(ignore|reject)_parent_consensus_failed_execution_(known|not_verified)$/,
   /^(phase0|altair|bellatrix|fulu)\/.+__reject_parent_failed_validation$/,
   // The finalized checkpoint is made up: the finalized block does not exist or a chain cannot finalize that early, see
-  // https://github.com/ethereum/consensus-specs/pull/6099. Once this is fixed,
-  // `reject_non_ancestor_finalized_checkpoint` fails because of a Lodestar bug, the sidecar is ignored instead of
-  // rejected, see https://github.com/ChainSafe/lodestar/pull/11439
+  // https://github.com/ethereum/consensus-specs/pull/6099
   /gossip_beacon_(attestation|aggregate_and_proof)__ignore_finalized_not_ancestor$/,
   /gossip_beacon_block__(ignore_slot_not_greater_than_finalized|reject_finalized_checkpoint_not_ancestor)$/,
   /gossip_data_column_sidecar__(ignore_not_later_than_finalized_slot|reject_non_ancestor_finalized_checkpoint)$/,
@@ -85,9 +83,6 @@ const skippedGossipTests: RegExp[] = [
 
   // Lodestar bugs
 
-  // A bid parent block hash that matches neither payload variant of the parent is ignored as an unknown parent
-  // payload instead of rejected, see https://github.com/ChainSafe/lodestar/pull/11438
-  /gossip_beacon_block__reject_bid_not_on_parent_execution_head$/,
   // Previous epoch attestations are ignored exactly MAXIMUM_GOSSIP_CLOCK_DISPARITY after the epoch window closes, the
   // spec includes that end point, see https://github.com/ChainSafe/lodestar/pull/11440
   /gossip_beacon_(attestation|aggregate_and_proof)__accepts_(first|last)_slot_when_epoch_window_closes$/,

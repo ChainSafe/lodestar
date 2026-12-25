@@ -24,6 +24,11 @@ import type {ShufflingPromiseCancelReason} from "../../chain/shufflingCache.js";
 import {CacheItemType} from "../../chain/stateCache/types.js";
 import {OpSource} from "../../chain/validatorMonitor.js";
 import type {FlatFileStoreOperation} from "../../db/flatFileStore/metrics.js";
+import type {
+  BidStreamFallbackReason,
+  BidStreamHandshakeOutcome,
+  BidStreamMessageOutcome,
+} from "../../execution/builder/bidStreams.js";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
 import {GossipType} from "../../network/index.js";
 import {CannotAcceptWorkReason, ReprocessRejectReason} from "../../network/processor/index.js";
@@ -2278,6 +2283,39 @@ export function createLodestarMetrics(
         name: "lodestar_builder_api_preferences_forwarded_total",
         help: "Total count of builder preferences forwarded to external builders",
         labelNames: ["status"],
+      }),
+      bidSource: register.counter<{source: "stream" | "http"}>({
+        name: "lodestar_builder_api_bid_source_total",
+        help: "Total count of execution payload bids received from external builders by source",
+        labelNames: ["source"],
+      }),
+      bidStreamHandshakes: register.counter<{outcome: BidStreamHandshakeOutcome}>({
+        name: "lodestar_builder_api_bid_stream_handshakes_total",
+        help: "Total count of builder bid stream connection attempts by handshake outcome",
+        labelNames: ["outcome"],
+      }),
+      bidStreamsActive: register.gauge({
+        name: "lodestar_builder_api_bid_streams_active",
+        help: "Number of builder bid stream connections currently open",
+      }),
+      bidStreamMessages: register.counter<{outcome: BidStreamMessageOutcome}>({
+        name: "lodestar_builder_api_bid_stream_messages_total",
+        help: "Total count of messages received on builder bid streams by outcome",
+        labelNames: ["outcome"],
+      }),
+      bidStreamFallbacks: register.counter<{reason: BidStreamFallbackReason}>({
+        name: "lodestar_builder_api_bid_stream_fallbacks_total",
+        help: "Total count of HTTP bid fallback requests triggered while bid streaming is enabled, by reason",
+        labelNames: ["reason"],
+      }),
+      bidStreamNoBid: register.counter({
+        name: "lodestar_builder_api_bid_stream_no_bid_total",
+        help: "Total count of connected builder bid streams without a bid, excluding those falling back to HTTP",
+      }),
+      bidStreamBidAge: register.histogram({
+        name: "lodestar_builder_api_bid_stream_bid_age_seconds",
+        help: "Time in seconds between receiving a streamed builder bid and returning it for block production",
+        buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 12],
       }),
     },
 
