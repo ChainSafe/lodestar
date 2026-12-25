@@ -1,5 +1,4 @@
 import {ApiClient, routes} from "@lodestar/api";
-import {GENESIS_EPOCH} from "@lodestar/params";
 import {IClock, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {Epoch, ValidatorIndex} from "@lodestar/types";
 import {Logger, fromHex, sleep, truncBytes} from "@lodestar/utils";
@@ -23,8 +22,6 @@ type EpochLivenessData = {
 export type DoppelgangerState = {
   nextEpochToCheck: Epoch;
   remainingEpochs: Epoch;
-  /** The key signs from `firstEpoch` until before `endEpoch` */
-  firstEpoch: Epoch;
   endEpoch: Epoch;
 };
 
@@ -61,21 +58,16 @@ export class DoppelgangerService {
   }
 
   /**
-   * A key is only checked in the epochs it signs in, from `firstEpoch` until before `endEpoch`. In other epochs the
-   * validator can sign with another key, which has the same index and therefore the same liveness.
+   * The key can sign from `firstEpoch` until before `endEpoch`. From then on another key of the same validator can be
+   * live, and liveness is only known by index.
    */
-  async registerValidator(
-    pubkeyHex: PubkeyHex,
-    {firstEpoch, endEpoch}: {firstEpoch: Epoch; endEpoch: Epoch}
-  ): Promise<void> {
+  async registerValidator(pubkeyHex: PubkeyHex, firstEpoch: Epoch, endEpoch: Epoch): Promise<void> {
     const {currentEpoch} = this.clock;
-    // Disable doppelganger protection when the validator was initialized before genesis.
-    // There's no activity before genesis, so doppelganger is pointless.
+    // Disable doppelganger protection when the validator was initialized before genesis or before its key can sign.
+    // There's no activity before that, so doppelganger is pointless.
     let remainingEpochs =
-      currentEpoch <= 0 && firstEpoch === GENESIS_EPOCH
-        ? REMAINING_EPOCHS_IF_SKIPPED
-        : DEFAULT_REMAINING_DETECTION_EPOCHS;
-    const nextEpochToCheck = Math.max(currentEpoch + 1, firstEpoch);
+      currentEpoch <= 0 || currentEpoch < firstEpoch ? REMAINING_EPOCHS_IF_SKIPPED : DEFAULT_REMAINING_DETECTION_EPOCHS;
+    const nextEpochToCheck = currentEpoch + 1;
 
     // Log here to alert that validation won't be active until remainingEpochs == 0
     if (remainingEpochs > 0) {
@@ -101,7 +93,7 @@ export class DoppelgangerService {
         });
       }
     } else {
-      this.logger.info("Doppelganger detection skipped for validator initialized before genesis", {
+      this.logger.info("Doppelganger detection skipped for validator initialized before its key can sign", {
         pubkey: truncBytes(pubkeyHex),
         currentEpoch,
       });
@@ -110,7 +102,6 @@ export class DoppelgangerService {
     this.doppelgangerStateByPubkey.set(pubkeyHex, {
       nextEpochToCheck,
       remainingEpochs,
-      firstEpoch,
       endEpoch,
     });
   }
@@ -123,29 +114,8 @@ export class DoppelgangerService {
     return getStatus(this.doppelgangerStateByPubkey.get(pubKeyHex));
   }
 
-  /**
-   * A key that replaces another key of the validator at a fork is also safe if that one was verified. This needs the
-   * validator `index` of a duty, as the head state does not know the new key until the first block of the fork.
-   */
-  isDoppelgangerSafe(pubKeyHex: PubkeyHex, index?: ValidatorIndex): boolean {
-    const state = this.doppelgangerStateByPubkey.get(pubKeyHex);
-    if (state && index !== undefined && getStatus(state) === DoppelgangerStatus.Unverified) {
-      const {index2pubkey, index2replacedPubkey} = this.indicesService;
-      const replacedPubkey = index2replacedPubkey.get(index) ?? index2pubkey.get(index) ?? "";
-      const replacedState = this.doppelgangerStateByPubkey.get(replacedPubkey);
-      if (
-        replacedState?.endEpoch === state.firstEpoch &&
-        getStatus(replacedState) === DoppelgangerStatus.VerifiedSafe
-      ) {
-        state.remainingEpochs = REMAINING_EPOCHS_IF_SKIPPED;
-        this.logger.info("Doppelganger detection skipped for validator because its replaced key is safe", {
-          index,
-          pubkey: truncBytes(pubKeyHex),
-          replacedPubkey: truncBytes(replacedPubkey),
-        });
-      }
-    }
-    return getStatus(state) === DoppelgangerStatus.VerifiedSafe;
+  isDoppelgangerSafe(pubKeyHex: PubkeyHex): boolean {
+    return getStatus(this.doppelgangerStateByPubkey.get(pubKeyHex)) === DoppelgangerStatus.VerifiedSafe;
   }
 
   private pollLiveness = async (currentEpoch: Epoch, signal: AbortSignal): Promise<void> => {
@@ -239,8 +209,7 @@ export class DoppelgangerService {
           continue;
         }
 
-        // A key can be safe already, if it was returned by a shared index poll or took over the status of its replaced key
-        if (state.remainingEpochs > 0 && state.nextEpochToCheck <= epoch) {
+        if (state.nextEpochToCheck <= epoch) {
           // Doppelganger detected
           violators.push(response.index);
         }

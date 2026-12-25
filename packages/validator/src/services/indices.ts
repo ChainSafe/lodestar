@@ -41,8 +41,6 @@ const statusToSimpleStatusMapping = (status: routes.beacon.ValidatorStatus): Sim
 
 export class IndicesService {
   readonly index2pubkey = new Map<ValidatorIndex, PubkeyHex>();
-  /** Previous pubkeys of validators whose key was replaced at a fork */
-  readonly index2replacedPubkey = new Map<ValidatorIndex, PubkeyHex>();
   /** Indexed by pubkey in hex 0x prefixed */
   readonly pubkey2index = new Map<PubkeyHex, ValidatorIndex>();
   // Request indices once
@@ -143,10 +141,6 @@ export class IndicesService {
           validatorIndex: validator.index,
           pubKey: pubkeyHex,
         });
-        const replacedPubkey = this.index2pubkey.get(validator.index);
-        if (replacedPubkey !== undefined) {
-          this.index2replacedPubkey.set(validator.index, replacedPubkey);
-        }
         this.pubkey2index.set(pubkeyHex, validator.index);
         this.index2pubkey.set(validator.index, pubkeyHex);
         newIndices.push(validator.index);

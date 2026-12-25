@@ -890,7 +890,6 @@ describe("BlockDutiesService", () => {
     // Before the proposers of the slot are notified
     expect(notifyBlockProductionFn).toHaveBeenCalledOnce();
     expect(observer.onProposerDuties).toHaveBeenCalledExactlyOnceWith(0, dependentRoot, [duties[0]]);
-    expect(validatorStore.isDoppelgangerSafe).toHaveBeenCalledWith(toHex(pubkeys[1]), 1);
     expect(observer.onDutiesRemoved).toHaveBeenCalledExactlyOnceWith(toHex(pubkeys[0]));
   });
 });

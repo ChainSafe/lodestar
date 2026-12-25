@@ -658,13 +658,13 @@ export class ValidatorStore {
 
     if (!this.validators.has(pubkey)) {
       // Doppelganger registration must be done before adding validator to signers
+      // At the Izar fork, the XMSS key of a validator replaces its BLS key
+      const isXmss = signer.type === SignerType.LocalXmss;
       const {IZAR_FORK_EPOCH} = this.config;
       await this.doppelgangerService?.registerValidator(
         pubkey,
-        // At the Izar fork, the XMSS key of a validator replaces its BLS key
-        signer.type === SignerType.LocalXmss
-          ? {firstEpoch: IZAR_FORK_EPOCH, endEpoch: Infinity}
-          : {firstEpoch: GENESIS_EPOCH, endEpoch: IZAR_FORK_EPOCH}
+        isXmss ? IZAR_FORK_EPOCH : GENESIS_EPOCH,
+        isXmss ? Infinity : IZAR_FORK_EPOCH
       );
 
       this.pubkeysToDiscover.push(pubkey);
@@ -1080,10 +1080,9 @@ export class ValidatorStore {
     };
   }
 
-  /** Pass `index` for a duty, see {@link DoppelgangerService.isDoppelgangerSafe} */
-  isDoppelgangerSafe(pubkeyHex: PubkeyHex, index?: ValidatorIndex): boolean {
+  isDoppelgangerSafe(pubkeyHex: PubkeyHex): boolean {
     // If doppelganger is not enabled we assumed all keys to be safe for use
-    return !this.doppelgangerService || this.doppelgangerService.isDoppelgangerSafe(pubkeyHex, index);
+    return !this.doppelgangerService || this.doppelgangerService.isDoppelgangerSafe(pubkeyHex);
   }
 
   async signValidatorRegistration(

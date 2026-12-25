@@ -375,10 +375,7 @@ export class BlockDutiesService {
     const {dependentRoot} = res.meta();
     const relevantDuties = proposerDuties.filter((duty) => {
       const pubkeyHex = toPubkeyHex(duty.pubkey);
-      return (
-        this.validatorStore.hasVotingPubkey(pubkeyHex) &&
-        this.validatorStore.isDoppelgangerSafe(pubkeyHex, duty.validatorIndex)
-      );
+      return this.validatorStore.hasVotingPubkey(pubkeyHex) && this.validatorStore.isDoppelgangerSafe(pubkeyHex);
     });
 
     this.logger.debug("Downloaded proposer duties", {epoch, dependentRoot, count: relevantDuties.length});
