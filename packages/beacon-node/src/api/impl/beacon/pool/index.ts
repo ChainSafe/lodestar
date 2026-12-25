@@ -253,6 +253,13 @@ export function getBeaconPoolApi({
     },
 
     async submitPoolVoluntaryExit({signedVoluntaryExit}) {
+      if (isForkPostIzar(chain.config.getForkName(chain.clock.currentSlot))) {
+        throw new ApiError(
+          400,
+          "Voluntary exits are no longer supported from izar, send a full exit withdrawal request from the execution address of the validator instead"
+        );
+      }
+
       const result = await validateApiVoluntaryExit(chain, signedVoluntaryExit);
 
       if (result.status === "deferred") {
