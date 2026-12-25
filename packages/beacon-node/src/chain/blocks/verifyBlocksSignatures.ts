@@ -5,14 +5,15 @@ import {
   G2_POINT_AT_INFINITY,
   IBeaconStateView,
   SyncCommitteeCacheEmpty,
+  computeEpochAtSlot,
+  getAttestingIndices,
   getBlockSignatureSets,
   isStatePostAltair,
 } from "@lodestar/state-transition";
 import {IndexedAttestation, SignedBeaconBlock, altair} from "@lodestar/types";
-import {Logger, byteArrayEquals} from "@lodestar/utils";
-import {Metrics} from "../../metrics/metrics.js";
+import {byteArrayEquals} from "@lodestar/utils";
 import {nextEventLoop} from "../../util/eventLoop.js";
-import {IBlsVerifier} from "../bls/index.js";
+import type {BeaconChain} from "../chain.js";
 import {BlockError, BlockErrorCode} from "../errors/blockError.js";
 import {ImportBlockOpts} from "./types.js";
 
@@ -22,18 +23,40 @@ import {ImportBlockOpts} from "./types.js";
  * epoch as `preState0`. Otherwise the shufflings won't be correct.
  *
  * Since all data is known in advance all signatures are verified at once in parallel.
+ *
+ * Returns the indexed attestations of each block to avoid recomputing them during import.
  */
 export async function verifyBlocksSignatures(
-  config: BeaconConfig,
-  bls: IBlsVerifier,
-  logger: Logger,
-  metrics: Metrics | null,
+  chain: Pick<BeaconChain, "config" | "bls" | "logger" | "metrics" | "shufflingCache">,
   preState0: IBeaconStateView,
   blocks: SignedBeaconBlock[],
-  indexedAttestationsByBlock: IndexedAttestation[][],
-  attestationShufflingsByBlock: EpochShuffling[][],
   opts: ImportBlockOpts
-): Promise<{verifySignaturesTime: number}> {
+): Promise<{verifySignaturesTime: number; indexedAttestationsByBlock: IndexedAttestation[][]}> {
+  const {config, bls, logger, metrics, shufflingCache} = chain;
+
+  // Import needs the indexed attestations as well, build them even if the signatures are not verified
+  const indexedAttestationsByBlock: IndexedAttestation[][] = [];
+  const attestationShufflingsByBlock: EpochShuffling[][] = [];
+  for (const [i, block] of blocks.entries()) {
+    const fork = config.getForkSeq(block.message.slot);
+    attestationShufflingsByBlock[i] = block.message.body.attestations.map((attestation) => {
+      const attEpoch = computeEpochAtSlot(attestation.data.slot);
+      // calling getShufflingAtEpoch may take some time for NativeBeaconStateView
+      // we should have the shuffling inside ShufflingCache most of the time
+      return (
+        shufflingCache.getSync(attEpoch, preState0.getShufflingDecisionRoot(attEpoch)) ??
+        preState0.getShufflingAtEpoch(attEpoch)
+      );
+    });
+    // Unlike getIndexedAttestation, keep attestingIndices in committee order: sorting them dominates building
+    // these on mainnet blocks. See FullyVerifiedBlock.indexedAttestations.
+    indexedAttestationsByBlock[i] = block.message.body.attestations.map((attestation, j) => ({
+      attestingIndices: getAttestingIndices(attestationShufflingsByBlock[i][j], fork, attestation),
+      data: attestation.data,
+      signature: attestation.signature,
+    }));
+  }
+
   const isValidPromises: Promise<boolean>[] = [];
   const recvToValLatency = Date.now() / 1000 - (opts.seenTimestampSec ?? Date.now() / 1000);
   const currentSyncCommitteeIndexed = isStatePostAltair(preState0)
@@ -97,7 +120,7 @@ export async function verifyBlocksSignatures(
     });
   }
 
-  return {verifySignaturesTime};
+  return {verifySignaturesTime, indexedAttestationsByBlock};
 }
 
 /**

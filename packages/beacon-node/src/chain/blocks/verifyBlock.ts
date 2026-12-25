@@ -2,10 +2,8 @@ import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName, ForkSeq, isForkPostFulu} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
-  EpochShuffling,
   IBeaconStateView,
   computeEpochAtSlot,
-  getAttestingIndices,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {IndexedAttestation, Slot, deneb} from "@lodestar/types";
@@ -123,9 +121,6 @@ export async function verifyBlocksInEpoch(
             executionStatuses: blocks.map((_blk) => ExecutionStatus.Syncing),
           } as SegmentExecStatus);
 
-    // Store indexed attestations for each block to avoid recomputing them during import
-    const indexedAttestationsByBlock: IndexedAttestation[][] = [];
-
     // Pick the data-availability source by fork:
     // - Pre-Gloas: blob/Fulu-column data lives in IBlockInput → verifyBlocksDataAvailability.
     // - Post-Gloas: verifyPayloadsDataAvailability (payload-level DA, keyed by slot).
@@ -177,38 +172,7 @@ export async function verifyBlocksInEpoch(
     // All signatures at once. Must be called before verifyBlocksStateTransitionOnly()
     // so we hand the BLS job to the worker pool before the main thread
     // is busy with the state transition.
-    const signaturesPromise = (async () => {
-      const attestationShufflingsByBlock: EpochShuffling[][] = [];
-      for (const [i, block] of blocks.entries()) {
-        attestationShufflingsByBlock[i] = block.message.body.attestations.map((attestation) => {
-          const attEpoch = computeEpochAtSlot(attestation.data.slot);
-          // calling getShufflingAtEpoch may take some time for NativeBeaconStateView
-          // we should have the shuffling inside ShufflingCache most of the time
-          return (
-            this.shufflingCache.getSync(attEpoch, preState0.getShufflingDecisionRoot(attEpoch)) ??
-            preState0.getShufflingAtEpoch(attEpoch)
-          );
-        });
-        // Unlike getIndexedAttestation, keep attestingIndices in committee order: sorting them dominates building
-        // these on mainnet blocks. See FullyVerifiedBlock.indexedAttestations.
-        indexedAttestationsByBlock[i] = block.message.body.attestations.map((attestation, j) => ({
-          attestingIndices: getAttestingIndices(attestationShufflingsByBlock[i][j], fork, attestation),
-          data: attestation.data,
-          signature: attestation.signature,
-        }));
-      }
-      return verifyBlocksSignatures(
-        this.config,
-        this.bls,
-        this.logger,
-        this.metrics,
-        preState0,
-        blocks,
-        indexedAttestationsByBlock,
-        attestationShufflingsByBlock,
-        opts
-      );
-    })();
+    const signaturesPromise = verifyBlocksSignatures(this, preState0, blocks, opts);
 
     // Run state transition only
     const stateTransitionPromise = verifyBlocksStateTransitionOnly(
@@ -228,7 +192,7 @@ export async function verifyBlocksInEpoch(
     const [
       segmentExecStatus,
       {blockDAStatuses, payloadDAStatuses, availableTimeMs},
-      {verifySignaturesTime},
+      {verifySignaturesTime, indexedAttestationsByBlock},
       {postStates, proposerBalanceDeltas, verifyStateTime},
     ] = await Promise.all([
       verifyExecutionPayloadsPromise,
