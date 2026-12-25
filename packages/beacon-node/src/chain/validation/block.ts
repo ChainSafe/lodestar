@@ -148,10 +148,9 @@ export async function validateGossipBlock(
     const parentPayloadBlock = chain.forkChoice.getBlockHexAndBlockHash(parentRoot, parentBlockHashHex);
     if (parentPayloadBlock === null) {
       // [REJECT] If the parent is not full, the bid builds on the parent's execution head.
-      // Only the payload of the parent's own bid can still arrive, and a pre-Gloas parent already carries its payload
-      const parentState = await chain.regen
-        .getState(parentBlock.stateRoot, RegenCaller.validateGossipBlock)
-        .catch(() => null);
+      // Only the payload of the parent's own bid can still arrive, and a pre-Gloas parent already carries its payload.
+      // The signature is not verified yet, only use a cached state and never replay blocks for this check
+      const parentState = chain.regen.getStateSync(parentBlock.stateRoot);
       const isParentPayloadPending =
         parentState === null ||
         (isStatePostGloas(parentState) &&

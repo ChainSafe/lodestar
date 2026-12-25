@@ -405,7 +405,7 @@ describe("gossip block validation", () => {
 
     it("rejects a bid that builds on neither the parent's payload nor its execution head", async () => {
       setupChain(gloasConfig);
-      regen.getState.mockResolvedValue(getGloasParentState());
+      regen.getStateSync.mockReturnValue(getGloasParentState());
 
       await expect(validateBlockWithParentHash(gloasConfig, otherBlockHash)).rejects.toMatchObject({
         action: GossipAction.REJECT,
@@ -415,7 +415,7 @@ describe("gossip block validation", () => {
 
     it("ignores a bid that builds on the parent's payload while it has not been seen", async () => {
       setupChain(gloasConfig);
-      regen.getState.mockResolvedValue(getGloasParentState());
+      regen.getStateSync.mockReturnValue(getGloasParentState());
 
       await expect(validateBlockWithParentHash(gloasConfig, bidBlockHash)).rejects.toMatchObject({
         action: GossipAction.IGNORE,
@@ -425,7 +425,7 @@ describe("gossip block validation", () => {
 
     it("rejects a bid that does not build on the payload of a pre-Gloas parent", async () => {
       setupChain(forkBlockConfig);
-      regen.getState.mockResolvedValue(getParentState(forkBlockConfig));
+      regen.getStateSync.mockReturnValue(getParentState(forkBlockConfig));
 
       await expect(validateBlockWithParentHash(forkBlockConfig, otherBlockHash)).rejects.toMatchObject({
         action: GossipAction.REJECT,
@@ -433,14 +433,15 @@ describe("gossip block validation", () => {
       });
     });
 
-    it("ignores the block if the parent state is not available", async () => {
+    it("ignores the block without regenerating the parent state if it is not cached", async () => {
       setupChain(gloasConfig);
-      regen.getState.mockRejectedValue(Error("state not available"));
+      regen.getStateSync.mockReturnValue(null);
 
       await expect(validateBlockWithParentHash(gloasConfig, otherBlockHash)).rejects.toMatchObject({
         action: GossipAction.IGNORE,
         type: {code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN},
       });
+      expect(regen.getState).not.toHaveBeenCalled();
     });
   });
 
