@@ -58,7 +58,7 @@ import {
   PRE_ELECTRA_SINGLE_ATTESTATION_COMMITTEE_INDEX,
   SeenAttDataKey,
 } from "../seenCache/seenAttestationData.js";
-import {verifyXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
+import {loadXmssPubkey, needsNonHeadIzarUpgrade, verifyXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
 
 export type BatchResult = {
   results: Result<AttestationValidationResult>[];
@@ -471,6 +471,22 @@ async function validateAttestationNoSignatureCheck(
     // [REJECT] The attestation's target block is an ancestor of the block named in the LMD vote
     //  --i.e. get_ancestor(store, attestation.data.beacon_block_root, compute_start_slot_at_epoch(attestation.data.target.epoch)) == attestation.data.target.root
     // > Altready check in `verifyHeadBlockAndTargetRoot()`
+
+    // Do not run the Izar upgrade of the voted block for a gossip attestation without a valid signature. The root of a
+    // block from before the upgrade is also the dependent root of the shuffling
+    if (
+      attestationOrBytes.serializedData &&
+      needsNonHeadIzarUpgrade(chain, attEpoch, attHeadBlock) &&
+      !chain.shufflingCache.has(attEpoch, attHeadBlock.blockRoot)
+    ) {
+      const {attesterIndex, signature} = attestationOrCache.attestation as SingleAttestation<ForkPostElectra>;
+      await loadXmssPubkey(chain, attesterIndex, RegenCaller.validateGossipAttestation);
+      const signingRoot = getAttestationDataSigningRoot(chain.config, attData);
+      const signatureSet = createIndexedSignatureSetFromComponents(attesterIndex, signingRoot, signature);
+      if (!verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)) {
+        throw new AttestationError(GossipAction.REJECT, {code: AttestationErrorCode.INVALID_SIGNATURE});
+      }
+    }
 
     const shuffling = await getShufflingForAttestationVerification(
       chain,

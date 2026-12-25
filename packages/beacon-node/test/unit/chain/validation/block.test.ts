@@ -3,14 +3,22 @@ import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {ForkName, ForkPostDeneb, ForkPreFulu, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {BeaconStateView, computeEpochAtSlot, signedBlockToSignedHeader} from "@lodestar/state-transition";
-import {SignedBeaconBlock, izar, ssz} from "@lodestar/types";
+import {XmssSecretKey} from "@lodestar/native/xmss";
+import {ForkName, ForkPostDeneb, ForkPreFulu, SLOTS_PER_EPOCH, XMSS_PUBKEY_SIZE} from "@lodestar/params";
+import {
+  BeaconStateView,
+  IBeaconStateView,
+  computeEpochAtSlot,
+  getBlockProposerSignatureSet,
+  signedBlockToSignedHeader,
+} from "@lodestar/state-transition";
+import {RootHex, SignedBeaconBlock, izar, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../../../../src/chain/errors/index.js";
 import {QueuedStateRegenerator} from "../../../../src/chain/regen/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/index.js";
 import {validateGossipBlock} from "../../../../src/chain/validation/index.js";
+import {xmssMessage} from "../../../../src/chain/xmss.js";
 import {EMPTY_SIGNATURE, ZERO_HASH} from "../../../../src/constants/index.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {expectRejectedWithLodestarError} from "../../../utils/errors.js";
@@ -537,8 +545,11 @@ describe("gossip block validation", () => {
   it("valid - dials a block of the Izar upgrade epoch past its parent from the epoch before", async () => {
     // The upgrade epoch is the block's epoch, the parent's state still has the proposers of the epoch before it
     const upgradeConfig = {...config, IZAR_FORK_EPOCH: computeEpochAtSlot(clockSlot)};
+    setupChain(upgradeConfig);
+    const parent = {slot: clockSlot - 1, blockRoot: "0x01"} as ProtoBlock;
+    forkChoice.getHead.mockReturnValue(parent);
     forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
-    forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce({slot: clockSlot - 1} as ProtoBlock);
+    forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(parent);
     const state = new BeaconStateView(generateCachedState());
     regen.getPreState.mockResolvedValue(state);
     verifySignature.mockResolvedValue(true);
@@ -548,6 +559,63 @@ describe("gossip block validation", () => {
 
     expect(regen.getState).not.toHaveBeenCalled();
     expect(regen.getPreState).toHaveBeenCalledOnce();
+  });
+
+  describe("block of the Izar upgrade epoch on a parent from before it", () => {
+    const upgradeConfig = createBeaconConfig(
+      {...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: computeEpochAtSlot(clockSlot)},
+      Buffer.alloc(32, 0xaa)
+    );
+    const headRoot = "0x01";
+    const otherRoot = "0x02";
+    const getXmssPubkey = vi.fn<() => Uint8Array | undefined>();
+    let signedBlock: izar.SignedBeaconBlock;
+
+    beforeEach(() => {
+      setupChain(upgradeConfig);
+      Object.assign(chain, {pubkeyCache: {size: 1, getXmssPubkey}});
+      forkChoice.getHead.mockReturnValue({slot: clockSlot - 1, blockRoot: headRoot} as ProtoBlock);
+      forkChoice.getBlockHexAndBlockHash.mockReturnValue({} as ProtoBlock);
+      const state = {validatorCount: 1, getBeaconProposer: () => proposerIndex} as Partial<IBeaconStateView>;
+      regen.getPreState.mockResolvedValue(state as IBeaconStateView);
+      signedBlock = ssz.izar.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = clockSlot;
+    });
+
+    function validate(parentRoot: RootHex): Promise<unknown> {
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce({
+        slot: clockSlot - 1,
+        blockRoot: parentRoot,
+      } as ProtoBlock);
+      return validateGossipBlock(upgradeConfig, chain, signedBlock, ForkName.izar);
+    }
+
+    it.each([
+      ["upgrades the head before it verifies the signature", headRoot, 1],
+      ["does not upgrade another parent for an invalid signature", otherRoot, 0],
+    ])("%s", async (_, parentRoot, upgradeCount) => {
+      getXmssPubkey.mockReturnValue(new Uint8Array(XMSS_PUBKEY_SIZE));
+
+      await expectRejectedWithLodestarError(validate(parentRoot), BlockErrorCode.PROPOSAL_SIGNATURE_INVALID);
+      expect(regen.getPreState).toHaveBeenCalledTimes(upgradeCount);
+    });
+
+    it("valid - loads the XMSS keys with the upgrade of the head if the parent is another block", async () => {
+      const key = await XmssSecretKey.generate(new Uint8Array(32), 0, 0);
+      const {signingRoot} = getBlockProposerSignatureSet(upgradeConfig, signedBlock);
+      signedBlock.signature = await key.sign(xmssMessage(signingRoot), 0);
+      getXmssPubkey.mockReturnValue(undefined);
+      chain.getHeadStateAtEpoch.mockImplementation(async () => {
+        getXmssPubkey.mockReturnValue(key.publicKey());
+        return {} as IBeaconStateView;
+      });
+
+      await validate(otherRoot);
+
+      expect(chain.getHeadStateAtEpoch).toHaveBeenCalledOnce();
+      expect(regen.getPreState).toHaveBeenCalledOnce();
+    });
   });
 
   it("valid - falls back to getPreState when parent state not in memory", async () => {
