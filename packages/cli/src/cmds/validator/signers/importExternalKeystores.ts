@@ -1,4 +1,5 @@
 import inquirer from "inquirer";
+import {Logger} from "@lodestar/utils";
 import {readPassphraseFile, recursiveLookup} from "../../../util/index.js";
 import {LocalKeystoreDefinition} from "../keymanager/interface.js";
 
@@ -10,6 +11,7 @@ import {LocalKeystoreDefinition} from "../keymanager/interface.js";
 export function importKeystoreDefinitionsFromExternalDir(args: {
   keystoresPath: string[];
   password: string;
+  logger: Logger;
 }): LocalKeystoreDefinition[] {
   const allFiles: string[] = [];
 
@@ -17,12 +19,18 @@ export function importKeystoreDefinitionsFromExternalDir(args: {
     recursiveLookup(keystorePath, allFiles);
   }
 
-  return allFiles
-    .filter((filepath) => isVotingKeystore(filepath))
-    .map((keystorePath) => ({
-      keystorePath,
-      password: args.password,
-    }));
+  const keystores = allFiles.filter(isVotingKeystore);
+  const unique = new Set(keystores);
+  if (unique.size < keystores.length) {
+    args.logger.warn("Ignoring duplicate keystore paths", {
+      source: "--importKeystores",
+      duplicates: keystores.length - unique.size,
+    });
+  }
+  return Array.from(unique, (keystorePath) => ({
+    keystorePath,
+    password: args.password,
+  }));
 }
 
 export async function readPassphraseOrPrompt(args: {importKeystoresPassword?: string}): Promise<string> {

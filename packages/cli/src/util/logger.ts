@@ -16,17 +16,18 @@ export const LOG_FILE_DISABLE_KEYWORD = "none";
  */
 export function parseLoggerArgs(
   args: LogArgs & Pick<GlobalArgs, "dataDir">,
-  paths: {defaultLogFilepath: string},
+  paths: {defaultLogFilepath?: string},
   config: ChainForkConfig,
   opts?: {hideTimestamp?: boolean}
 ): LoggerNodeOpts {
+  const filepath = args.logFile ?? paths.defaultLogFilepath;
   return {
     level: parseLogLevel(args.logLevel),
     file:
-      args.logFile === LOG_FILE_DISABLE_KEYWORD
+      filepath === undefined || filepath === LOG_FILE_DISABLE_KEYWORD
         ? undefined
         : {
-            filepath: args.logFile ?? paths.defaultLogFilepath,
+            filepath,
             level: parseLogLevel(args.logFileLevel),
             dailyRotate: args.logFileDailyRotate,
           },

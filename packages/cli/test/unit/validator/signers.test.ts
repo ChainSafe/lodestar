@@ -3,7 +3,7 @@ import {interopSecretKey} from "@lodestar/state-transition";
 import * as validator from "@lodestar/validator";
 import {SignerType} from "@lodestar/validator";
 import type {IValidatorCliArgs} from "../../../src/cmds/validator/options.js";
-import {getSignersFromArgs} from "../../../src/cmds/validator/signers/index.js";
+import {getSignersFromArgs, normalizeExternalSignerUrls} from "../../../src/cmds/validator/signers/index.js";
 import type {GlobalArgs} from "../../../src/options/index.js";
 import {getMockedLogger} from "../../utils/loggerMock.js";
 
@@ -36,6 +36,15 @@ describe("getSignersFromArgs / external signer fetch", () => {
     vi.clearAllMocks();
   });
 
+  it("loads only the fetched keys when interop indexes are combined with an external signer", async () => {
+    externalSignerGetKeysMock.mockResolvedValueOnce([pubkeyHex(0)]).mockResolvedValueOnce([pubkeyHex(1)]);
+    const signers = await getSignersFromArgs({...baseArgs, interopIndexes: [0, 2]}, network, {logger, signal});
+    expect(signers).toEqual([
+      {type: SignerType.Remote, url: "http://signer1:9000", pubkey: pubkeyHex(0)},
+      {type: SignerType.Remote, url: "http://signer2:9000", pubkey: pubkeyHex(1)},
+    ]);
+  });
+
   it("returns signers from all URLs when each returns pubkeys", async () => {
     const pk1 = pubkeyHex(0);
     const pk2 = pubkeyHex(1);
@@ -60,21 +69,54 @@ describe("getSignersFromArgs / external signer fetch", () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it("warns and uses first occurrence when same pubkey appears on multiple signers", async () => {
+  it("rejects the same key from different external signers regardless of hex case", async () => {
     const pk = pubkeyHex(0);
-    externalSignerGetKeysMock.mockResolvedValueOnce([pk]).mockResolvedValueOnce([pk]);
+    externalSignerGetKeysMock.mockResolvedValueOnce([pk]).mockResolvedValueOnce([`0x${pk.slice(2).toUpperCase()}`]);
 
-    const signers = await getSignersFromArgs(baseArgs, network, {logger, signal});
+    await expect(getSignersFromArgs(baseArgs, network, {logger, signal})).rejects.toThrow(pk);
+  });
 
-    expect(signers).toHaveLength(1);
-    expect(signers[0]).toEqual({type: SignerType.Remote, url: "http://signer1:9000", pubkey: pk});
-    expect(logger.warn).toHaveBeenCalledWith(
-      "Duplicate pubkey found on multiple signers, using first occurrence only",
-      {
-        pubkey: pk,
-        firstUrl: "http://signer1:9000",
-        duplicateUrl: "http://signer2:9000",
-      }
+  it("warns once for a repeated key and redacts the external signer URL", async () => {
+    const pk = pubkeyHex(0);
+    const args = {...baseArgs, "externalSigner.urls": ["https://user:password@signer1:9000/secret"]};
+    externalSignerGetKeysMock.mockResolvedValueOnce([pk, `0x${pk.slice(2).toUpperCase()}`, pk]);
+
+    const signers = await getSignersFromArgs(args, network, {logger, signal});
+    expect(signers).toEqual([{type: SignerType.Remote, url: args["externalSigner.urls"][0], pubkey: pk}]);
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith("Ignoring duplicate validator key", {
+      pubkey: pk,
+      source: "--externalSigner.fetch",
+      url: "https://signer1:9000",
+    });
+  });
+
+  it("treats different spellings of one URL as a single external signer", async () => {
+    const pk = pubkeyHex(0);
+    const args = {
+      ...baseArgs,
+      "externalSigner.urls": ["http://signer:9000", "http://signer:9000/", "HTTP://SIGNER:9000"],
+    };
+    externalSignerGetKeysMock.mockResolvedValue([pk]);
+
+    const signers = await getSignersFromArgs(args, network, {logger, signal});
+    expect(externalSignerGetKeysMock).toHaveBeenCalledExactlyOnceWith("http://signer:9000");
+    expect(signers).toEqual([{type: SignerType.Remote, url: "http://signer:9000", pubkey: pk}]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the path and credentials of an external signer URL", () => {
+    expect(
+      normalizeExternalSignerUrls(["https://user:password@signer:9000/secret/", "https://signer/one", "not a url"])
+    ).toEqual(["https://user:password@signer:9000/secret", "https://signer/one", "not a url"]);
+  });
+
+  it("rejects different signers even when their printable URLs match", async () => {
+    const pk = pubkeyHex(0);
+    const args = {...baseArgs, "externalSigner.urls": ["https://signer/one", "https://signer/two"]};
+    externalSignerGetKeysMock.mockResolvedValueOnce([pk, pk]).mockResolvedValueOnce([pk]);
+
+    await expect(getSignersFromArgs(args, network, {logger, signal})).rejects.toThrow(
+      `Validator ${pk} appears on multiple external signers in --externalSigner.fetch`
     );
   });
 });

@@ -21,7 +21,7 @@ import {KeymanagerApiMethods as Api} from "@lodestar/api/keymanager/server";
 import {ApiError} from "@lodestar/api/server";
 import {SecretKey} from "@lodestar/native/blst";
 import {Epoch} from "@lodestar/types";
-import {fromHex, isValidHttpUrl} from "@lodestar/utils";
+import {LogLevel, Logger, fromHex, isValidHttpUrl, toPrintableUrl} from "@lodestar/utils";
 import {Interchange, SignerType, Validator} from "@lodestar/validator";
 import {getPubkeyHexFromKeystore, isValidatePubkeyHex} from "../../../util/format.js";
 import {parseFeeRecipient} from "../../../util/index.js";
@@ -35,9 +35,32 @@ export class KeymanagerApi implements Api {
     private readonly validator: Validator,
     private readonly persistedKeysBackend: IPersistedKeysBackend,
     private readonly signal: AbortSignal,
+    private readonly logger: Pick<Logger, LogLevel.warn>,
     private readonly proposerConfigWriteDisabled?: boolean,
     private readonly allowDangerousTrustedPayments?: boolean
   ) {}
+
+  private async isDuplicateImport(pubkey: PubkeyHex, requested: "local" | "remote"): Promise<boolean> {
+    const {validatorStore} = this.validator;
+    // A registration in flight can still fail, so answer from its outcome
+    await validatorStore.waitForPendingSigner(pubkey);
+    const signer = validatorStore.getSigner(pubkey);
+    if (signer === undefined) {
+      return false;
+    }
+    this.logDuplicateImport(pubkey, requested);
+    return true;
+  }
+
+  private logDuplicateImport(pubkey: PubkeyHex, requested: "local" | "remote"): void {
+    const signer = this.validator.validatorStore.getSigner(pubkey);
+    this.logger.warn("Skipping duplicate keymanager import", {
+      pubkey,
+      requested,
+      existing: signer?.type === SignerType.Remote ? "remote" : "local",
+      ...(signer?.type === SignerType.Remote && {url: toPrintableUrl(signer.url)}),
+    });
+  }
 
   private checkIfProposerWriteEnabled(): void {
     if (this.proposerConfigWriteDisabled === true) {
@@ -165,7 +188,7 @@ export class KeymanagerApi implements Api {
         const pubkeyHex = getPubkeyHexFromKeystore(keystore);
 
         // Check for duplicates and skip keystore before decrypting
-        if (this.validator.validatorStore.hasVotingPubkey(pubkeyHex)) {
+        if (await this.isDuplicateImport(pubkeyHex.toLowerCase(), "local")) {
           statuses[i] = {status: ImportStatus.duplicate};
           continue;
         }
@@ -174,6 +197,12 @@ export class KeymanagerApi implements Api {
           {keystoreStr, password},
           async (secretKeyBytes: Uint8Array) => {
             const secretKey = SecretKey.fromBytes(secretKeyBytes);
+            // Another import or signer poll may have registered the key during decryption.
+            const key = secretKey.toPublicKey().toHex();
+            if (await this.isDuplicateImport(key, "local")) {
+              statuses[i] = {status: ImportStatus.duplicate};
+              return;
+            }
 
             // Persist the key to disk for restarts, before adding to in-memory store
             // If the keystore exist and has a lock it will throw
@@ -188,9 +217,12 @@ export class KeymanagerApi implements Api {
             });
 
             // Add to in-memory store to start validating immediately
-            await this.validator.validatorStore.addSigner({type: SignerType.Local, secretKey});
-
-            statuses[i] = {status: ImportStatus.imported};
+            if (await this.validator.validatorStore.addSigner({type: SignerType.Local, secretKey})) {
+              statuses[i] = {status: ImportStatus.imported};
+            } else {
+              this.logDuplicateImport(key, "local");
+              statuses[i] = {status: ImportStatus.duplicate};
+            }
           },
           (e: Error) => {
             statuses[i] = {status: ImportStatus.error, message: e.message};
@@ -318,24 +350,28 @@ export class KeymanagerApi implements Api {
           throw new ApiError(400, `Invalid URL ${url}`);
         }
 
-        const previousImport = importsInRequest.get(pubkey) ?? Promise.resolve();
+        // Compared in lowercase, registered and persisted as it was sent
+        const key = pubkey.toLowerCase();
+        const previousImport = importsInRequest.get(key) ?? Promise.resolve();
         let settle = (): void => {};
         const thisImport = new Promise<void>((resolve) => {
           settle = resolve;
         });
-        importsInRequest.set(pubkey, thisImport);
+        importsInRequest.set(key, thisImport);
 
         try {
           await previousImport;
 
           // Check if key exists, including a key that an earlier entry of this request imported
-          if (this.validator.validatorStore.hasVotingPubkey(pubkey)) {
+          if (await this.isDuplicateImport(key, "remote")) {
             return {status: ImportRemoteKeyStatus.duplicate};
           }
 
-          // Else try to add it
-
-          await this.validator.validatorStore.addSigner({type: SignerType.Remote, pubkey, url});
+          // Else try to add it. Another import can still register the key first
+          if (!(await this.validator.validatorStore.addSigner({type: SignerType.Remote, pubkey, url}))) {
+            this.logDuplicateImport(key, "remote");
+            return {status: ImportRemoteKeyStatus.duplicate};
+          }
 
           this.persistedKeysBackend.writeRemoteKey({
             pubkey,
@@ -366,15 +402,16 @@ export class KeymanagerApi implements Api {
           throw new ApiError(400, `Invalid pubkey ${pubkeyHex}`);
         }
 
-        const signer = this.validator.validatorStore.getSigner(pubkeyHex);
+        const key = pubkeyHex.toLowerCase();
+        const signer = this.validator.validatorStore.getSigner(key);
 
         // Remove key from live local signer
         const deletedFromMemory =
-          signer && signer.type === SignerType.Remote ? this.validator.validatorStore.removeSigner(pubkeyHex) : false;
+          signer && signer.type === SignerType.Remote ? this.validator.validatorStore.removeSigner(key) : false;
 
         if (deletedFromMemory) {
           // Remove duties if key was deleted from in-memory store
-          this.validator.removeDutiesForKey(pubkeyHex);
+          this.validator.removeDutiesForKey(key);
         }
 
         const deletedFromDisk = this.persistedKeysBackend.deleteRemoteKey(pubkeyHex);

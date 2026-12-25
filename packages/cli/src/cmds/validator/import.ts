@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import {Keystore} from "@chainsafe/bls-keystore";
+import {getNodeLogger} from "@lodestar/logger/node";
 import {CliCommand} from "@lodestar/utils";
 import {getBeaconConfigFromArgs} from "../../config/beaconParams.js";
 import {GlobalArgs} from "../../options/index.js";
-import {YargsError, getPubkeyHexFromKeystore} from "../../util/index.js";
+import {YargsError, getPubkeyHexFromKeystore, parseLoggerArgs} from "../../util/index.js";
 import {PersistedKeysBackend} from "./keymanager/persistedKeys.js";
 import {IValidatorCliArgs, validatorOptions} from "./options.js";
 import {getAccountPaths} from "./paths.js";
@@ -40,7 +41,7 @@ Ethereum Foundation utility.",
   },
 
   handler: async (args) => {
-    const {network} = getBeaconConfigFromArgs(args);
+    const {network, config} = getBeaconConfigFromArgs(args);
 
     // This command takes: importKeystores, importKeystoresPassword
     //
@@ -58,6 +59,7 @@ Ethereum Foundation utility.",
     const keystoreDefinitions = importKeystoreDefinitionsFromExternalDir({
       keystoresPath: args.importKeystores,
       password: await readPassphraseOrPrompt(args),
+      logger: getNodeLogger(parseLoggerArgs(args, {}, config)),
     });
 
     if (keystoreDefinitions.length === 0) {

@@ -25,9 +25,9 @@ export function pollExternalSignerPubkeys(
   opts?: ExternalSignerOptions
 ): void {
   const externalSigner = opts ?? {};
-  const externalSignerUrls = externalSigner.urls ?? [];
+  const externalSignerUrls = new Set(externalSigner.urls);
 
-  if (externalSignerUrls.length === 0 || !externalSigner.fetch) {
+  if (externalSignerUrls.size === 0 || !externalSigner.fetch) {
     return; // Disabled
   }
 
@@ -45,16 +45,34 @@ export function pollExternalSignerPubkeys(
       logger.debug("Local public keys stored for external signer", {url: printableUrl, count: localPubkeys.length});
 
       const localPubkeysSet = new Set(localPubkeys);
+      // Keys are compared in lowercase and registered as the signer returned them
+      const externalPubkeysByKey = new Map<string, string>();
       for (const pubkey of externalPubkeys) {
-        if (!localPubkeysSet.has(pubkey)) {
-          await validatorStore.addSigner({type: SignerType.Remote, pubkey, url: externalSignerUrl});
-          logger.info("Added remote signer", {pubkey, url: printableUrl});
+        const key = pubkey.toLowerCase();
+        if (!externalPubkeysByKey.has(key)) {
+          externalPubkeysByKey.set(key, pubkey);
         }
       }
+      if (externalPubkeysByKey.size < externalPubkeys.length) {
+        logger.warn("External signer returned duplicate public keys", {
+          url: printableUrl,
+          duplicates: externalPubkeys.length - externalPubkeysByKey.size,
+        });
+      }
+      for (const [key, pubkey] of externalPubkeysByKey) {
+        if (localPubkeysSet.has(key)) {
+          continue;
+        }
+        if (validatorStore.hasSignerOrPending(key)) {
+          logger.warn("Skipping remote key already registered by another signer", {pubkey: key, url: printableUrl});
+          continue;
+        }
+        await validatorStore.addSigner({type: SignerType.Remote, pubkey, url: externalSignerUrl});
+        logger.info("Added remote signer", {pubkey, url: printableUrl});
+      }
 
-      const externalPubkeysSet = new Set(externalPubkeys);
       for (const pubkey of localPubkeys) {
-        if (!externalPubkeysSet.has(pubkey)) {
+        if (!externalPubkeysByKey.has(pubkey)) {
           validatorStore.removeSigner(pubkey);
           logger.info("Removed remote signer", {pubkey, url: printableUrl});
         }

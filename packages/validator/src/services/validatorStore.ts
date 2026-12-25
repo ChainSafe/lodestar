@@ -214,6 +214,7 @@ export class ValidatorStore {
   private readonly metrics: Metrics | null;
 
   private readonly validators = new Map<PubkeyHex, ValidatorData>();
+  private readonly pendingSigners = new Map<PubkeyHex, Promise<void>>();
   /** Initially true because there are no validators */
   private pubkeysToDiscover: PubkeyHex[] = [];
   private readonly defaultProposerConfig: DefaultProposerConfig;
@@ -261,7 +262,14 @@ export class ValidatorStore {
   ): Promise<ValidatorStore> {
     const validatorStore = new ValidatorStore(modules, valProposerConfig);
 
-    await Promise.all(initialSigners.map((signer) => validatorStore.addSigner(signer, valProposerConfig)));
+    // Signers are looked up by lowercase pubkey, proposer config keys come as the operator wrote them
+    const proposerConfig: ValidatorProposerConfig["proposerConfig"] = {};
+    for (const [pubkeyHex, config] of Object.entries(valProposerConfig.proposerConfig ?? {})) {
+      proposerConfig[pubkeyHex.toLowerCase()] = config;
+    }
+    const lookupConfig = {...valProposerConfig, proposerConfig};
+
+    await Promise.all(initialSigners.map((signer) => validatorStore.addSigner(signer, lookupConfig)));
 
     return validatorStore;
   }
@@ -619,7 +627,11 @@ export class ValidatorStore {
     return proposerConfig;
   }
 
-  async addSigner(signer: Signer, valProposerConfig?: ValidatorProposerConfig): Promise<void> {
+  /**
+   * Returns false without registering if the key already has a signer. A registration of the same key
+   * that is in flight is awaited first, so the result reflects whether that one succeeded.
+   */
+  async addSigner(signer: Signer, valProposerConfig?: ValidatorProposerConfig): Promise<boolean> {
     const pubkey = getSignerPubkeyHex(signer);
     const proposerConfig = valProposerConfig?.proposerConfig?.[pubkey];
     const builderBoostFactor = proposerConfig?.builder?.boostFactor;
@@ -627,7 +639,23 @@ export class ValidatorStore {
       throw Error(`Invalid builderBoostFactor=${builderBoostFactor} > MAX_BUILDER_BOOST_FACTOR for pubkey=${pubkey}`);
     }
 
-    if (!this.validators.has(pubkey)) {
+    // Checked again after each wait, another caller may have reserved the key in the meantime
+    while (this.pendingSigners.has(pubkey)) {
+      await this.waitForPendingSigner(pubkey);
+    }
+    if (this.validators.has(pubkey)) {
+      return false;
+    }
+
+    // Reserve the key before yielding to prevent concurrent imports from registering it twice.
+    let release = (): void => {};
+    this.pendingSigners.set(
+      pubkey,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      })
+    );
+    try {
       // Doppelganger registration must be done before adding validator to signers
       await this.doppelgangerService?.registerValidator(pubkey);
 
@@ -636,7 +664,26 @@ export class ValidatorStore {
         signer,
         ...proposerConfig,
       });
+      return true;
+    } finally {
+      this.pendingSigners.delete(pubkey);
+      release();
     }
+  }
+
+  /** Resolves once no registration of this key is in flight, whether it succeeded or failed */
+  async waitForPendingSigner(pubkeyHex: PubkeyHex): Promise<void> {
+    for (
+      let pending = this.pendingSigners.get(pubkeyHex);
+      pending !== undefined;
+      pending = this.pendingSigners.get(pubkeyHex)
+    ) {
+      await pending;
+    }
+  }
+
+  hasSignerOrPending(pubkeyHex: PubkeyHex): boolean {
+    return this.validators.has(pubkeyHex) || this.pendingSigners.has(pubkeyHex);
   }
 
   getSigner(pubkeyHex: PubkeyHex): Signer | undefined {
@@ -665,9 +712,9 @@ export class ValidatorStore {
 
   getRemoteSignerPubkeys(signerUrl: string): PubkeyHex[] {
     const pubkeysHex = [];
-    for (const {signer} of this.validators.values()) {
+    for (const [pubkeyHex, {signer}] of this.validators) {
       if (signer.type === SignerType.Remote && signer.url === signerUrl) {
-        pubkeysHex.push(signer.pubkey);
+        pubkeysHex.push(pubkeyHex);
       }
     }
     return pubkeysHex;
@@ -1253,6 +1300,6 @@ function getSignerPubkeyHex(signer: Signer): PubkeyHex {
       if (!isValidatePubkeyHex(signer.pubkey)) {
         throw Error(`Bad format in RemoteSigner.pubkey ${signer.pubkey}`);
       }
-      return signer.pubkey;
+      return signer.pubkey.toLowerCase();
   }
 }
