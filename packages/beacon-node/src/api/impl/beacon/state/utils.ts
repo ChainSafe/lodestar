@@ -99,6 +99,13 @@ export async function getStateResponseWithRegen(
         : await chain.getStateOrBytesByCheckpoint(stateId);
 
   if (!res) {
+    if (
+      typeof stateId === "number" &&
+      stateId < chain.forkChoice.getFinalizedBlock().slot &&
+      !chain.opts.serveHistoricalState
+    ) {
+      throw new ApiError(404, "Historical state regen is not enabled, set --serveHistoricalState to fetch this data");
+    }
     throw new ApiError(404, `State not found for id '${inStateId}'`);
   }
 
