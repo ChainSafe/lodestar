@@ -33,6 +33,7 @@ pub const chain_config = gnosis.chain_config.merge(.{
     .GLOAS_FORK_VERSION = b(4, "0x0700006f"),
     .GLOAS_FORK_EPOCH = std.math.maxInt(u64),
     .HEZE_FORK_VERSION = b(4, "0x0800006f"),
+    .IZAR_FORK_VERSION = b(4, "0x0900006f"),
 
     // Deposit contract
     .DEPOSIT_CHAIN_ID = 10200,

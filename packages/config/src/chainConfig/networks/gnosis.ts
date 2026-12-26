@@ -62,6 +62,12 @@ export const gnosisChainConfig: ChainConfig = {
   // Gloas
   GLOAS_FORK_VERSION: b("0x07000064"),
   GLOAS_FORK_EPOCH: Infinity,
+  // Heze
+  HEZE_FORK_VERSION: b("0x08000064"),
+  HEZE_FORK_EPOCH: Infinity,
+  // Izar
+  IZAR_FORK_VERSION: b("0x09000064"),
+  IZAR_FORK_EPOCH: Infinity,
 
   // Deneb
   MAX_BLOBS_PER_BLOCK: 2,

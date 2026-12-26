@@ -41,6 +41,12 @@ export const hoodiChainConfig: ChainConfig = {
   // Gloas
   GLOAS_FORK_VERSION: b("0x80000910"),
   GLOAS_FORK_EPOCH: 143616,
+  // Heze
+  HEZE_FORK_VERSION: b("0x90000910"),
+  HEZE_FORK_EPOCH: Infinity,
+  // Izar
+  IZAR_FORK_VERSION: b("0xa0000910"),
+  IZAR_FORK_EPOCH: Infinity,
   // EIP-8560
   ATTESTER_SLASHINGS_DISABLED_EPOCH: 148672, // January 7, 2027, 06:30:48am UTC
 
