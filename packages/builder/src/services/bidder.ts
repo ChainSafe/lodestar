@@ -91,11 +91,14 @@ export class Bidder {
     const parentBlockHash = toRootHex(data.parentBlockHash);
     const logCtx = {slot, parentBlockRoot, parentBlockHash};
 
-    // TODO: the beacon node emits payload attributes late in the slot, revisit to start the build earlier
+    // TODO: the beacon node emits payload attributes late in the slot and only for the parent it would build on,
+    // revisit to start the build earlier and to keep builds on the full and empty variant and on the parent of
+    // a weak head once it emits payload attributes for each of them
     const buildId = `${slot}:${parentBlockRoot}:${parentBlockHash}`;
 
     // The beacon node emits payload attributes again if the parent payload variant it would build on changes.
-    // Bids are only propagated for the variant selected by fork choice, a bid on the other one is of no use.
+    // It only propagates a bid on the head for the variant its fork choice selects, the build on the other one
+    // is aborted. A proposer that builds on the other variant is not served a bid.
     // Done before known payload attributes are skipped, a variant that was already bid on can be selected again.
     for (const [supersededBuildId, {slot: buildSlot, parentBlockRoot: buildParentBlockRoot}] of this.activeBuilds) {
       if (supersededBuildId !== buildId && buildSlot === slot && buildParentBlockRoot === parentBlockRoot) {
@@ -121,8 +124,7 @@ export class Bidder {
       return;
     }
 
-    // Payload attributes that are emitted again can arrive too late to bid on, e.g. on a late PTC quorum.
-    // Only skipped after aborting the superseded build, it may still be retrieving its payload to bid on.
+    // Only skipped after aborting the superseded build, it may still be retrieving its payload to bid on
     if (this.getMsToGetPayload(slot) === null) {
       logger.debug("Ignoring payload attributes for slot that can no longer be bid on", logCtx);
       return;
