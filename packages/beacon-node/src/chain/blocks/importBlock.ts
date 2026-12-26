@@ -48,7 +48,6 @@ import {ChainEvent} from "../emitter.js";
 import {BlockError, BlockErrorCode} from "../errors/index.js";
 import {ForkchoiceCaller} from "../forkChoice/index.js";
 import {IncludedAttesters} from "../opPools/singleAttestationPool.js";
-import {REPROCESS_MIN_TIME_TO_NEXT_SLOT_BPS} from "../reprocess.js";
 import {toCheckpointHex} from "../stateCache/persistentCheckpointsCache.js";
 import {isBlockInputColumns} from "./blockInput/blockInput.js";
 import {AttestationImportOpt, FullyVerifiedBlock, ImportBlockOpts} from "./types.js";
@@ -588,15 +587,10 @@ export async function importBlock(
     }
   }
 
-  const reprocessGuardSec =
-    this.config.getSlotComponentDurationMs(this.config.getForkName(blockSlot), REPROCESS_MIN_TIME_TO_NEXT_SLOT_BPS) /
-    1000;
-  const advancedSlot = this.clock.slotWithFutureTolerance(reprocessGuardSec);
-
   // Gossip blocks need to be imported as soon as possible, waiting attestations could be processed
   // in the next event loop. See https://github.com/ChainSafe/lodestar/issues/4789
   callInNextEventLoop(() => {
-    this.reprocessController.onBlockImported({slot: blockSlot, root: blockRootHex}, advancedSlot);
+    this.reprocessController.onBlockImported(blockRootHex);
   });
 
   if (opts.seenTimestampSec !== undefined) {

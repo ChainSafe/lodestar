@@ -3,13 +3,6 @@ import {MapDef} from "@lodestar/utils";
 import {Metrics} from "../metrics/index.js";
 
 /**
- * To prevent our node from having to reprocess while struggling to sync,
- * we only want to reprocess attestations if block reaches our node before this time.
- * Expressed in basis points of slot duration (1667 BPS = 2s for 12s slots).
- */
-export const REPROCESS_MIN_TIME_TO_NEXT_SLOT_BPS = 1667;
-
-/**
  * Reprocess status for metrics
  */
 export enum ReprocessStatus {
@@ -35,8 +28,6 @@ type AwaitingAttestationPromise = {
 // How many attestations (aggregate + unaggregate) we keep before new ones get dropped.
 const MAXIMUM_QUEUED_ATTESTATIONS = 16_384;
 
-type SlotRoot = {slot: Slot; root: RootHex};
-
 /**
  * Some attestations may reach our node before the voted block, so we manage a cache to reprocess them
  * when the block come.
@@ -50,10 +41,12 @@ type SlotRoot = {slot: Slot; root: RootHex};
  */
 export class ReprocessController {
   private readonly awaitingPromisesByRootBySlot: MapDef<Slot, Map<RootHex, AwaitingAttestationPromise>>;
+  private readonly awaitingPayloadPromisesByRootBySlot: MapDef<Slot, Map<RootHex, AwaitingAttestationPromise>>;
   private awaitingPromisesCount = 0;
 
   constructor(private readonly metrics: Metrics | null) {
     this.awaitingPromisesByRootBySlot = new MapDef(() => new Map<RootHex, AwaitingAttestationPromise>());
+    this.awaitingPayloadPromisesByRootBySlot = new MapDef(() => new Map<RootHex, AwaitingAttestationPromise>());
   }
 
   /**
@@ -61,7 +54,19 @@ export class ReprocessController {
    * Used to handle unknown block root for both unaggregated and aggregated attestations.
    * @returns true if blockFound
    */
-  waitForBlockOfAttestation(slot: Slot, root: RootHex): Promise<boolean> {
+  waitForBlockOfAttestation(attestationSlot: Slot, root: RootHex): Promise<boolean> {
+    return this.registerAttestationWaiter(this.awaitingPromisesByRootBySlot, attestationSlot, root);
+  }
+
+  waitForPayloadOfAttestation(attestationSlot: Slot, root: RootHex): Promise<boolean> {
+    return this.registerAttestationWaiter(this.awaitingPayloadPromisesByRootBySlot, attestationSlot, root);
+  }
+
+  private registerAttestationWaiter(
+    awaitingPromisesByRootBySlot: MapDef<Slot, Map<RootHex, AwaitingAttestationPromise>>,
+    attestationSlot: Slot,
+    root: RootHex
+  ): Promise<boolean> {
     this.metrics?.reprocessApiAttestations.total.inc();
 
     if (this.awaitingPromisesCount >= MAXIMUM_QUEUED_ATTESTATIONS) {
@@ -70,7 +75,7 @@ export class ReprocessController {
     }
 
     this.awaitingPromisesCount++;
-    const awaitingPromisesByRoot = this.awaitingPromisesByRootBySlot.getOrDefault(slot);
+    const awaitingPromisesByRoot = awaitingPromisesByRootBySlot.getOrDefault(attestationSlot);
     const promiseCached = awaitingPromisesByRoot.get(root);
     if (promiseCached) {
       promiseCached.awaitingAttestationsCount++;
@@ -98,31 +103,33 @@ export class ReprocessController {
     return promise;
   }
 
-  /**
-   * It's important to make sure our node is synced before we reprocess,
-   * it means the processed slot is same to clock slot
-   * Note that we want to use clock advanced by REPROCESS_MIN_TIME_TO_NEXT_SLOT instead of
-   * clockSlot because we want to make sure our node is healthy while reprocessing attestations.
-   * If a block reach our node 1s before the next slot, for example, then probably node
-   * is struggling and we don't want to reprocess anything at that time.
-   */
-  onBlockImported({slot: blockSlot, root}: SlotRoot, advancedSlot: Slot): void {
-    // we are probably resyncing, don't want to reprocess attestations here
-    if (blockSlot < advancedSlot) return;
+  onBlockImported(root: RootHex): void {
+    this.resolveWaitersOfRoot(this.awaitingPromisesByRootBySlot, root);
+  }
 
-    // resolve all related promises
-    const awaitingPromisesBySlot = this.awaitingPromisesByRootBySlot.getOrDefault(blockSlot);
-    const awaitingPromise = awaitingPromisesBySlot.get(root);
-    if (awaitingPromise) {
-      const {resolve, addedTimeMs, awaitingAttestationsCount} = awaitingPromise;
-      resolve(true);
-      this.awaitingPromisesCount -= awaitingAttestationsCount;
-      this.metrics?.reprocessApiAttestations.resolve.inc(awaitingAttestationsCount);
-      this.metrics?.reprocessApiAttestations.waitSecBeforeResolve.set((Date.now() - addedTimeMs) / 1000);
+  onPayloadImported(root: RootHex): void {
+    this.resolveWaitersOfRoot(this.awaitingPayloadPromisesByRootBySlot, root);
+  }
+
+  /** No slot guard: `onSlot` expires waiters whose attestation slot is past, so a root never reprocesses beyond that */
+  private resolveWaitersOfRoot(
+    awaitingPromisesByRootBySlot: MapDef<Slot, Map<RootHex, AwaitingAttestationPromise>>,
+    root: RootHex
+  ): void {
+    for (const awaitingPromisesByRoot of awaitingPromisesByRootBySlot.values()) {
+      const awaitingPromise = awaitingPromisesByRoot.get(root);
+      if (awaitingPromise) {
+        this.resolveWaiterAsFound(awaitingPromise);
+        this.awaitingPromisesCount -= awaitingPromise.awaitingAttestationsCount;
+        awaitingPromisesByRoot.delete(root);
+      }
     }
+  }
 
-    // prune
-    awaitingPromisesBySlot.delete(root);
+  private resolveWaiterAsFound({resolve, addedTimeMs, awaitingAttestationsCount}: AwaitingAttestationPromise): void {
+    resolve(true);
+    this.metrics?.reprocessApiAttestations.resolve.inc(awaitingAttestationsCount);
+    this.metrics?.reprocessApiAttestations.waitSecBeforeResolve.set((Date.now() - addedTimeMs) / 1000);
   }
 
   /**
@@ -134,29 +141,33 @@ export class ReprocessController {
    */
   onSlot(clockSlot: Slot): void {
     const now = Date.now();
-
-    for (const [key, awaitingPromisesByRoot] of this.awaitingPromisesByRootBySlot.entries()) {
-      if (key < clockSlot) {
-        // reject all related promises
-        for (const awaitingPromise of awaitingPromisesByRoot.values()) {
-          const {resolve, addedTimeMs} = awaitingPromise;
-          resolve(false);
-          this.metrics?.reprocessApiAttestations.waitSecBeforeReject.set(
-            {reason: ReprocessStatus.expired},
-            (now - addedTimeMs) / 1000
-          );
-          this.metrics?.reprocessApiAttestations.reject.inc({reason: ReprocessStatus.expired});
-        }
-
-        // prune
-        this.awaitingPromisesByRootBySlot.delete(key);
-      } else {
-        break;
-      }
-    }
-
-    // in theory there are maybe some awaiting promises waiting for a slot > clockSlot
-    // in reality this never happens so reseting awaitingPromisesCount to 0 to make it simple
+    this.expirePastSlots(this.awaitingPromisesByRootBySlot, clockSlot, now);
+    this.expirePastSlots(this.awaitingPayloadPromisesByRootBySlot, clockSlot, now);
+    // Soft per-slot cap: waiters that survive the reset stop counting
     this.awaitingPromisesCount = 0;
+  }
+
+  private expirePastSlots(
+    awaitingPromisesByRootBySlot: MapDef<Slot, Map<RootHex, AwaitingAttestationPromise>>,
+    clockSlot: Slot,
+    now: number
+  ): void {
+    // Not in slot order: a waiter of the next slot can be registered before one of the current slot
+    for (const [slot, awaitingPromisesByRoot] of awaitingPromisesByRootBySlot.entries()) {
+      if (slot >= clockSlot) continue;
+      this.expireWaiters(awaitingPromisesByRoot, now);
+      awaitingPromisesByRootBySlot.delete(slot);
+    }
+  }
+
+  private expireWaiters(awaitingPromisesByRoot: Map<RootHex, AwaitingAttestationPromise>, now: number): void {
+    for (const {resolve, addedTimeMs} of awaitingPromisesByRoot.values()) {
+      resolve(false);
+      this.metrics?.reprocessApiAttestations.waitSecBeforeReject.set(
+        {reason: ReprocessStatus.expired},
+        (now - addedTimeMs) / 1000
+      );
+      this.metrics?.reprocessApiAttestations.reject.inc({reason: ReprocessStatus.expired});
+    }
   }
 }

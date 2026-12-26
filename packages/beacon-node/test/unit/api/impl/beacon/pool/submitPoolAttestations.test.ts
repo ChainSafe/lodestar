@@ -1,20 +1,24 @@
-import {Mocked, beforeEach, describe, expect, it, vi} from "vitest";
+import {Mocked, afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
+import {ProtoBlock} from "@lodestar/fork-choice";
 import {SecretKey} from "@lodestar/native/blst";
 import {ForkName, MAX_COMMITTEES_PER_SLOT} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {getBeaconPoolApi} from "../../../../../../src/api/impl/beacon/pool/index.js";
+import {BlockInputSource} from "../../../../../../src/chain/blocks/blockInput/index.js";
+import {AttestationError, AttestationErrorCode, GossipAction} from "../../../../../../src/chain/errors/index.js";
 import {AttestationPool} from "../../../../../../src/chain/opPools/attestationPool.js";
 import {InsertOutcome, OpPoolError, OpPoolErrorCode} from "../../../../../../src/chain/opPools/types.js";
 import {AttestationValidationResult} from "../../../../../../src/chain/validation/attestation.js";
+import * as validation from "../../../../../../src/chain/validation/index.js";
 import {ApiTestModules, getApiTestModules} from "../../../../../utils/api.js";
 
 vi.mock("../../../../../../src/network/processor/gossipHandlers.js", async (importActual) => {
   const mod = await importActual<typeof import("../../../../../../src/network/processor/gossipHandlers.js")>();
-  return {...mod, validateGossipFnRetryUnknownRoot: vi.fn()};
+  return {...mod, validateGossipFnRetryUnknownRoot: vi.fn(mod.validateGossipFnRetryUnknownRoot)};
 });
 
 const {validateGossipFnRetryUnknownRoot} = await import("../../../../../../src/network/processor/gossipHandlers.js");
@@ -33,6 +37,7 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
   let modules: ApiTestModules;
   let api: ReturnType<typeof getBeaconPoolApi>;
   let attestationPool: Pick<Mocked<AttestationPool>, "add" | "getAll">;
+  let validationResult: AttestationValidationResult;
 
   beforeEach(() => {
     modules = getApiTestModules({config});
@@ -43,7 +48,7 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
     // `is_aggregator: true` in `prepareBeaconCommitteeSubnet`
     modules.network.shouldAggregate = vi.fn().mockReturnValue(false);
 
-    const validationResult: AttestationValidationResult = {
+    validationResult = {
       attestation: ssz.electra.SingleAttestation.defaultValue(),
       indexedAttestation: ssz.electra.IndexedAttestation.defaultValue(),
       subnet,
@@ -142,6 +147,161 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
         },
       ],
       meta: {version: ForkName.electra},
+    });
+  });
+
+  describe("execution payload not seen", () => {
+    const attestation = ssz.electra.SingleAttestation.defaultValue();
+    attestation.data.slot = 5;
+    attestation.data.index = 1;
+    attestation.data.beaconBlockRoot.fill(0x42);
+    const rootHex = toRootHex(attestation.data.beaconBlockRoot);
+    const payloadNotSeen = new AttestationError(GossipAction.IGNORE, {
+      code: AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN,
+      beaconBlockRoot: rootHex,
+    });
+
+    beforeEach(() => {
+      vi.mocked(validateGossipFnRetryUnknownRoot).mockReset();
+      vi.spyOn(validation, "validateApiAttestation")
+        .mockRejectedValueOnce(payloadNotSeen)
+        .mockResolvedValueOnce(validationResult);
+      modules.forkChoice.getBlockHex.mockReturnValue(null);
+      modules.network.searchUnknownEnvelope = vi.fn();
+      modules.chain.waitForPayload = vi.fn();
+      setClock(attestation.data.slot, attestation.data.slot);
+    });
+
+    function setClock(currentSlot: number, currentSlotWithGossipDisparity: number): void {
+      Object.defineProperty(modules.chain.clock, "currentSlot", {value: currentSlot, configurable: true});
+      Object.defineProperty(modules.chain.clock, "currentSlotWithGossipDisparity", {
+        value: currentSlotWithGossipDisparity,
+        configurable: true,
+      });
+    }
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it("revalidates and publishes once the payload is imported", async () => {
+      modules.chain.waitForPayload.mockResolvedValue(true);
+
+      await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
+
+      expect(modules.network.searchUnknownEnvelope).toHaveBeenCalledExactlyOnceWith(
+        {slot: attestation.data.slot, root: rootHex},
+        BlockInputSource.gossip
+      );
+      expect(modules.chain.waitForPayload).toHaveBeenCalledExactlyOnceWith(attestation.data.slot, rootHex);
+      expect(validation.validateApiAttestation).toHaveBeenCalledTimes(2);
+      expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+    });
+
+    it("returns the original error when the wait expires", async () => {
+      modules.chain.waitForPayload.mockResolvedValue(false);
+
+      await expect(api.submitPoolAttestationsV2({signedAttestations: [attestation]})).rejects.toMatchObject({
+        failures: [{index: 0, message: AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN}],
+      });
+
+      expect(validation.validateApiAttestation).toHaveBeenCalledOnce();
+      expect(modules.network.publishBeaconAttestation).not.toHaveBeenCalled();
+    });
+
+    it("waits for the payload at most once", async () => {
+      vi.mocked(validation.validateApiAttestation).mockReset().mockRejectedValue(payloadNotSeen);
+      modules.chain.waitForPayload.mockResolvedValue(true);
+
+      await expect(api.submitPoolAttestationsV2({signedAttestations: [attestation]})).rejects.toMatchObject({
+        failures: [{index: 0, message: AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN}],
+      });
+
+      expect(modules.network.searchUnknownEnvelope).toHaveBeenCalledOnce();
+      expect(modules.chain.waitForPayload).toHaveBeenCalledOnce();
+      expect(validation.validateApiAttestation).toHaveBeenCalledTimes(2);
+      expect(modules.network.publishBeaconAttestation).not.toHaveBeenCalled();
+    });
+
+    it("waits for the payload of an attestation from a past slot", async () => {
+      setClock(attestation.data.slot + 1, attestation.data.slot + 1);
+      modules.chain.waitForPayload.mockResolvedValue(true);
+
+      await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
+
+      expect(modules.network.searchUnknownEnvelope).toHaveBeenCalledExactlyOnceWith(
+        {slot: attestation.data.slot, root: rootHex},
+        BlockInputSource.gossip
+      );
+      expect(modules.chain.waitForPayload).toHaveBeenCalledExactlyOnceWith(attestation.data.slot, rootHex);
+      expect(validation.validateApiAttestation).toHaveBeenCalledTimes(2);
+      expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+    });
+
+    it("waits for the payload of an attestation from the next slot within clock disparity", async () => {
+      setClock(attestation.data.slot - 1, attestation.data.slot);
+      modules.chain.waitForPayload.mockResolvedValue(true);
+
+      await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
+
+      expect(modules.chain.waitForPayload).toHaveBeenCalledExactlyOnceWith(attestation.data.slot, rootHex);
+      expect(validation.validateApiAttestation).toHaveBeenCalledTimes(2);
+      expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+    });
+
+    it("waits for the payload after waiting for the block", async () => {
+      const unknownBlock = new AttestationError(GossipAction.IGNORE, {
+        code: AttestationErrorCode.UNKNOWN_OR_PREFINALIZED_BEACON_BLOCK_ROOT,
+        root: rootHex,
+      });
+      vi.mocked(validation.validateApiAttestation)
+        .mockReset()
+        .mockRejectedValueOnce(unknownBlock)
+        .mockRejectedValueOnce(payloadNotSeen)
+        .mockResolvedValueOnce(validationResult);
+      modules.network.searchUnknownBlock = vi.fn();
+      modules.chain.waitForBlock = vi.fn().mockResolvedValue(true);
+      modules.chain.waitForPayload.mockResolvedValue(true);
+
+      await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
+
+      expect(modules.chain.waitForBlock).toHaveBeenCalledOnce();
+      expect(modules.chain.waitForPayload).toHaveBeenCalledOnce();
+      expect(validation.validateApiAttestation).toHaveBeenCalledTimes(3);
+      expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+    });
+
+    it("revalidates without waiting when the payload is already imported", async () => {
+      modules.forkChoice.getBlockHex.mockReturnValue({} as ProtoBlock);
+
+      await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
+
+      expect(modules.network.searchUnknownEnvelope).not.toHaveBeenCalled();
+      expect(modules.chain.waitForPayload).not.toHaveBeenCalled();
+      expect(validation.validateApiAttestation).toHaveBeenCalledTimes(2);
+      expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+    });
+
+    it("does not wait for the payload of an attestation from a far future slot", async () => {
+      const gloasConfig = createChainForkConfig({...config, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
+      modules = getApiTestModules({config: gloasConfig});
+      api = getBeaconPoolApi(modules);
+      Object.defineProperty(modules.chain.clock, "currentSlot", {value: 100});
+      Object.defineProperty(modules.chain.clock, "currentSlotWithGossipDisparity", {value: 100});
+      modules.forkChoice.getBlockDefaultStatus.mockReturnValue({slot: 99} as ProtoBlock);
+      modules.forkChoice.getBlockHex.mockReturnValue(null);
+      modules.forkChoice.hasBlockHexUnsafe.mockReturnValue(true);
+      modules.network.searchUnknownEnvelope = vi.fn();
+      modules.chain.waitForPayload = vi.fn();
+      vi.mocked(validation.validateApiAttestation).mockRestore();
+      const farFutureAttestation = ssz.electra.SingleAttestation.clone(attestation);
+      farFutureAttestation.data.slot = 1_000_000;
+
+      await expect(api.submitPoolAttestationsV2({signedAttestations: [farFutureAttestation]})).rejects.toMatchObject({
+        failures: [{index: 0, message: AttestationErrorCode.EXECUTION_PAYLOAD_NOT_SEEN}],
+      });
+
+      expect(modules.forkChoice.hasBlockHexUnsafe).toHaveBeenCalledWith(rootHex);
+      expect(modules.network.searchUnknownEnvelope).not.toHaveBeenCalled();
+      expect(modules.chain.waitForPayload).not.toHaveBeenCalled();
     });
   });
 });
