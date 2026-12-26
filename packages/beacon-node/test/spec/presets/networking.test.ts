@@ -83,9 +83,6 @@ const skippedGossipTests: RegExp[] = [
 
   // Lodestar bugs
 
-  // Previous epoch attestations are ignored exactly MAXIMUM_GOSSIP_CLOCK_DISPARITY after the epoch window closes, the
-  // spec includes that end point, see https://github.com/ChainSafe/lodestar/pull/11440
-  /gossip_beacon_(attestation|aggregate_and_proof)__accepts_(first|last)_slot_when_epoch_window_closes$/,
   // `SeenAttesters` only allows the last 2 epochs, but 32 slots are 4 epochs with the minimal preset
   ...(ACTIVE_PRESET === PresetName.minimal ? [/gossip_beacon_attestation__valid_within_clock_disparity_old$/] : []),
 

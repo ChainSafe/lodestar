@@ -2,15 +2,14 @@ import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName, ForkSeq, isForkPostFulu} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
-  EpochShuffling,
   IBeaconStateView,
   computeEpochAtSlot,
-  getAttestingIndices,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {IndexedAttestation, Slot, deneb} from "@lodestar/types";
 import {getBlobKzgCommitments} from "../../util/dataColumns.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
+import {isQueueErrorAborted} from "../../util/queue/index.js";
 import type {BeaconChain} from "../chain.js";
 import {BlockError, BlockErrorCode} from "../errors/index.js";
 import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
@@ -122,28 +121,6 @@ export async function verifyBlocksInEpoch(
             executionStatuses: blocks.map((_blk) => ExecutionStatus.Syncing),
           } as SegmentExecStatus);
 
-    // Store indexed attestations for each block to avoid recomputing them during import
-    const indexedAttestationsByBlock: IndexedAttestation[][] = [];
-    const attestationShufflingsByBlock: EpochShuffling[][] = [];
-    for (const [i, block] of blocks.entries()) {
-      attestationShufflingsByBlock[i] = block.message.body.attestations.map((attestation) => {
-        const attEpoch = computeEpochAtSlot(attestation.data.slot);
-        // calling getShufflingAtEpoch may take some time for NativeBeaconStateView
-        // we should have the shuffling inside ShufflingCache most of the time
-        return (
-          this.shufflingCache.getSync(attEpoch, preState0.getShufflingDecisionRoot(attEpoch)) ??
-          preState0.getShufflingAtEpoch(attEpoch)
-        );
-      });
-      // Unlike getIndexedAttestation, keep attestingIndices in committee order: sorting them dominates building
-      // these on mainnet blocks. See FullyVerifiedBlock.indexedAttestations.
-      indexedAttestationsByBlock[i] = block.message.body.attestations.map((attestation, j) => ({
-        attestingIndices: getAttestingIndices(attestationShufflingsByBlock[i][j], fork, attestation),
-        data: attestation.data,
-        signature: attestation.signature,
-      }));
-    }
-
     // Pick the data-availability source by fork:
     // - Pre-Gloas: blob/Fulu-column data lives in IBlockInput → verifyBlocksDataAvailability.
     // - Post-Gloas: verifyPayloadsDataAvailability (payload-level DA, keyed by slot).
@@ -192,11 +169,30 @@ export async function verifyBlocksInEpoch(
             };
           })();
 
+    // All signatures at once. Must be called before verifyBlocksStateTransitionOnly()
+    // so we hand the BLS job to the worker pool before the main thread
+    // is busy with the state transition.
+    const signaturesPromise = verifyBlocksSignatures(this, preState0, blocks, opts);
+
+    // Run state transition only
+    const stateTransitionPromise = verifyBlocksStateTransitionOnly(
+      preState0,
+      blockInputs,
+      // hack availability for state transition eval as availability is separately determined
+      blocks.map(() => DataAvailabilityStatus.Available),
+      this.serializedCache,
+      this.logger,
+      this.metrics,
+      this.validatorMonitor,
+      abortController.signal,
+      opts
+    );
+
     // batch all I/O operations to reduce overhead
     const [
       segmentExecStatus,
       {blockDAStatuses, payloadDAStatuses, availableTimeMs},
-      {verifySignaturesTime},
+      {verifySignaturesTime, indexedAttestationsByBlock},
       {postStates, proposerBalanceDeltas, verifyStateTime},
     ] = await Promise.all([
       verifyExecutionPayloadsPromise,
@@ -204,34 +200,16 @@ export async function verifyBlocksInEpoch(
       // data availability (fork-specific; see daAvailabilityPromise above)
       daAvailabilityPromise,
 
-      // All signatures at once. Must be called before verifyBlocksStateTransitionOnly()
-      // so we hand the BLS job to the worker pool before the main thread
-      // is busy with the state transition.
-      verifyBlocksSignatures(
-        this.config,
-        this.bls,
-        this.logger,
-        this.metrics,
-        preState0,
-        blocks,
-        indexedAttestationsByBlock,
-        attestationShufflingsByBlock,
-        opts
-      ),
+      signaturesPromise.catch(async (e) => {
+        // Building the signature sets throws a generic error if the block refers to e.g. an unknown committee, but also
+        // for reasons local to this node. Let the state transition tell if the block is invalid.
+        if (!(e instanceof BlockError) && !isQueueErrorAborted(e)) {
+          await stateTransitionPromise;
+        }
+        throw e;
+      }),
 
-      // Run state transition only
-      verifyBlocksStateTransitionOnly(
-        preState0,
-        blockInputs,
-        // hack availability for state transition eval as availability is separately determined
-        blocks.map(() => DataAvailabilityStatus.Available),
-        this.serializedCache,
-        this.logger,
-        this.metrics,
-        this.validatorMonitor,
-        abortController.signal,
-        opts
-      ),
+      stateTransitionPromise,
 
       // TODO GLOAS: can verify payload signatures in batch too
       // maybe chain with the above verifyBlocksSignatures()
