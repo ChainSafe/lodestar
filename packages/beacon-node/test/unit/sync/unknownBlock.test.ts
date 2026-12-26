@@ -54,6 +54,7 @@ import {
   PendingBlockInputStatus,
   PendingPayloadInputStatus,
   PendingPayloadRootHex,
+  PendingRootHex,
 } from "../../../src/sync/types.js";
 import {BlockInputSync, PAYLOAD_POLL_INTERVAL_MS, UnknownBlockPeerBalancer} from "../../../src/sync/unknownBlock.js";
 import {DownloadByRootErrorCode} from "../../../src/sync/utils/downloadByRoot.js";
@@ -968,6 +969,30 @@ describe("UnknownBlockSync", () => {
       } finally {
         svc.close();
         vi.useRealTimers();
+      }
+    });
+
+    it("does not retry peers that returned an empty block response for a root-only entry", async () => {
+      const peerA = await getRandPeerIdStr();
+      const rootHex = toRootHex(Buffer.alloc(32, 0xcd));
+      const sendBeaconBlocksByRoot = vi.fn().mockResolvedValue([]);
+      const {service: svc, chainEmitter} = setupBlockSyncTest({
+        processBlock: vi.fn(),
+        sendBeaconBlocksByRoot,
+        peer: peerA,
+      });
+      const pendingBlocks = (svc as unknown as {pendingBlocks: Map<string, BlockInputSyncCacheItem>}).pendingBlocks;
+
+      try {
+        chainEmitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer: peerA, source: BlockInputSource.gossip});
+        await vi.waitFor(() => expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce());
+
+        (svc as unknown as {triggerUnknownBlockSearch: () => void}).triggerUnknownBlockSearch();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(sendBeaconBlocksByRoot).toHaveBeenCalledOnce();
+        expect((pendingBlocks.get(rootHex) as PendingRootHex).peersWithoutBlock).toEqual(new Set([peerA]));
+      } finally {
+        svc.close();
       }
     });
 
@@ -5207,6 +5232,52 @@ describe("UnknownBlockPeerBalancer", async () => {
 
     vi.setSystemTime(now + 10_000);
     expect(peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set())?.peerId).toBe(peer0.peerId);
+  });
+
+  it("caps speculative requests independently while preserving the total budget", () => {
+    vi.useFakeTimers();
+    const now = 10_000;
+    vi.setSystemTime(now);
+    peers[0].custodyColumns = [0];
+
+    for (let i = 0; i < 16; i++) {
+      expect(peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, now, true)).not.toBeNull();
+      peerBalancer.onRequestCompleted(peer0.peerId);
+    }
+    expect(peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, now, true)).toBeNull();
+    expect(peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, now, false)?.peerId).toBe(
+      peer0.peerId
+    );
+
+    vi.setSystemTime(now + 10_000);
+    expect(peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, now + 10_000, true)?.peerId).toBe(
+      peer0.peerId
+    );
+  });
+
+  it("keeps speculative budgets independent between peers", () => {
+    vi.useFakeTimers();
+    const now = 10_000;
+    vi.setSystemTime(now);
+    peers[0].custodyColumns = [0];
+    peers[1].custodyColumns = [0];
+
+    for (let i = 0; i < 16; i++) {
+      peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set([peer1.peerId]), undefined, now, true);
+      peerBalancer.onRequestCompleted(peer0.peerId);
+    }
+    expect(peerBalancer.bestPeerForPendingColumns(new Set([0]), new Set(), undefined, now, true)?.peerId).toBe(
+      peer1.peerId
+    );
+  });
+
+  it("reports only meaningful peer sync-status changes", () => {
+    const peerId = "peer-status-change";
+    const meta = {...peer0, peerId, custodyColumns: [0], earliestAvailableSlot: 10};
+    expect(peerBalancer.onPeerConnected(peerId, meta)).toBe(false);
+    expect(peerBalancer.onPeerConnected(peerId, {...meta})).toBe(false);
+    expect(peerBalancer.onPeerConnected(peerId, {...meta, earliestAvailableSlot: 11})).toBe(true);
+    expect(peerBalancer.onPeerConnected(peerId, {...meta, custodyColumns: [1]})).toBe(true);
   });
 
   it("reschedules around the earliest tracked rate limit", () => {
