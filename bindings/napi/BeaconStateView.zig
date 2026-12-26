@@ -73,6 +73,8 @@ pub const js_meta = js.class(.{ .properties = .{
     .payloadExpectedWithdrawals = js.prop(.{ .get = true, .set = false }),
     .builderPendingPayments = js.prop(.{ .get = true, .set = false }),
     .builderPendingWithdrawals = js.prop(.{ .get = true, .set = false }),
+    .validatorPqRegistrations = js.prop(.{ .get = true, .set = false }),
+    .builderPqRegistrations = js.prop(.{ .get = true, .set = false }),
 } });
 
 cached_state: ?*CachedBeaconState = null,
@@ -1720,6 +1722,46 @@ pub fn builderPendingPayments(self: *BeaconStateView) !js.Array {
 
 pub fn builderPendingWithdrawals(self: *BeaconStateView) !js.Array {
     return js_types.wrap(js.Array, try self.gloasFieldValue("builder_pending_withdrawals"));
+}
+
+/// Get the validator PQ registrations from the state (Heze+).
+pub fn validatorPqRegistrations(self: *BeaconStateView) !js.Uint8Array {
+    const cached_state = try self.acquireState();
+    defer self.finishState();
+
+    var registrations = cached_state.state.validatorPqRegistrations() catch {
+        return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to get validatorPqRegistrations");
+    };
+    const size = registrations.serializedSize() catch {
+        return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to get validatorPqRegistrations size");
+    };
+
+    const result = try js.Uint8Array.alloc(size);
+    _ = registrations.toBytes(try result.toSlice()) catch {
+        return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to serialize validatorPqRegistrations");
+    };
+
+    return result;
+}
+
+/// Get the builder PQ registrations from the state (Heze+).
+pub fn builderPqRegistrations(self: *BeaconStateView) !js.Uint8Array {
+    const cached_state = try self.acquireState();
+    defer self.finishState();
+
+    var registrations = cached_state.state.builderPqRegistrations() catch {
+        return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to get builderPqRegistrations");
+    };
+    const size = registrations.serializedSize() catch {
+        return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to get builderPqRegistrations size");
+    };
+
+    const result = try js.Uint8Array.alloc(size);
+    _ = registrations.toBytes(try result.toSlice()) catch {
+        return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to serialize builderPqRegistrations");
+    };
+
+    return result;
 }
 
 pub fn getBuilder(self: *BeaconStateView, index_arg: js.Number) !js.Value {

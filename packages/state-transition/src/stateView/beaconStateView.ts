@@ -23,6 +23,7 @@ import {
   fulu,
   getValidatorStatus,
   gloas,
+  heze,
   mapToGeneralStatus,
   phase0,
   rewards,
@@ -41,6 +42,7 @@ import {
   CachedBeaconStateExecutions,
   CachedBeaconStateFulu,
   CachedBeaconStateGloas,
+  CachedBeaconStateHeze,
   CachedBeaconStatePostGloas,
   CachedBeaconStatePreHeze,
   createCachedBeaconState,
@@ -108,6 +110,9 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
   private cachedPayloadExpectedWithdrawals: capella.Withdrawal[] | null = null;
   private cachedBuilderPendingPayments: gloas.BuilderPendingPayments | null = null;
   private cachedBuilderPendingWithdrawals: gloas.BuilderPendingWithdrawals | null = null;
+  // heze
+  private cachedValidatorPqRegistrations: heze.ValidatorPQRegistrations | null = null;
+  private cachedBuilderPqRegistrations: heze.BuilderPQRegistrations | null = null;
 
   constructor(readonly cachedState: CachedBeaconStateAllForks) {
     this.config = cachedState.config;
@@ -530,6 +535,32 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
       }
     }
     return indices;
+  }
+
+  // heze
+
+  get validatorPqRegistrations(): heze.ValidatorPQRegistrations {
+    if (this.config.getForkSeq(this.cachedState.slot) < ForkSeq.heze) {
+      throw new Error("Validator PQ registrations are not supported before Heze");
+    }
+
+    if (this.cachedValidatorPqRegistrations === null) {
+      this.cachedValidatorPqRegistrations = (
+        this.cachedState as CachedBeaconStateHeze
+      ).validatorPqRegistrations.toValue();
+    }
+    return this.cachedValidatorPqRegistrations;
+  }
+
+  get builderPqRegistrations(): heze.BuilderPQRegistrations {
+    if (this.config.getForkSeq(this.cachedState.slot) < ForkSeq.heze) {
+      throw new Error("Builder PQ registrations are not supported before Heze");
+    }
+
+    if (this.cachedBuilderPqRegistrations === null) {
+      this.cachedBuilderPqRegistrations = (this.cachedState as CachedBeaconStateHeze).builderPqRegistrations.toValue();
+    }
+    return this.cachedBuilderPqRegistrations;
   }
 
   // Shuffling and committees

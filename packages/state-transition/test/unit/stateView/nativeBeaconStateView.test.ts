@@ -163,6 +163,32 @@ describe("NativeBeaconStateView", () => {
     expect(forkSeqAccessCount).toBe(1);
   });
 
+  it("deserializes Heze PQ registrations once", () => {
+    const validatorPqRegistrations = [ssz.heze.ValidatorPQRegistration.defaultValue()];
+    const builderPqRegistrations = [ssz.heze.BuilderPQRegistration.defaultValue()];
+    let validatorAccessCount = 0;
+    let builderAccessCount = 0;
+    const binding = {
+      forkName: "heze",
+      get validatorPqRegistrations() {
+        validatorAccessCount++;
+        return ssz.heze.ValidatorPQRegistrations.serialize(validatorPqRegistrations);
+      },
+      get builderPqRegistrations() {
+        builderAccessCount++;
+        return ssz.heze.BuilderPQRegistrations.serialize(builderPqRegistrations);
+      },
+    } as unknown as IBeaconStateViewNative;
+
+    const view = new NativeBeaconStateView(config, binding);
+    expect(view.validatorPqRegistrations).toEqual(validatorPqRegistrations);
+    expect(view.validatorPqRegistrations).toEqual(validatorPqRegistrations);
+    expect(view.builderPqRegistrations).toEqual(builderPqRegistrations);
+    expect(view.builderPqRegistrations).toEqual(builderPqRegistrations);
+    expect(validatorAccessCount).toBe(1);
+    expect(builderAccessCount).toBe(1);
+  });
+
   it.each(["toValue", "serialize", "serializeValidators", "getAllValidators", "getAllBalances"] as const)(
     "does not cache one-time method %s",
     (method) => {

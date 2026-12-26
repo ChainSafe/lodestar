@@ -1,10 +1,10 @@
-import {ssz} from "@lodestar/types";
+import {type heze, ssz} from "@lodestar/types";
 import {describe, expect, it} from "vitest";
 import bindings from "../src/index.js";
 import {pubkeyCache} from "../src/pubkeys.js";
 import {createGloasState, gloasConfig} from "./gloasFixture.js";
 
-function createNative() {
+function createNative(overrides: Partial<heze.BeaconState> = {}) {
   const gloas = createGloasState();
   const {
     eth1Data: _eth1Data,
@@ -22,6 +22,7 @@ function createNative() {
       previousVersion: gloasConfig.GLOAS_FORK_VERSION,
     },
     validatorPqRegistrations: [],
+    ...overrides,
   };
   const bytes = ssz.heze.BeaconState.serialize(value);
   pubkeyCache.ensureCapacity(value.validators.length);
@@ -84,6 +85,38 @@ describe("Heze native state view", () => {
       } finally {
         post.release();
       }
+    } finally {
+      state.release();
+    }
+  });
+
+  it("returns the PQ registrations as SSZ bytes", () => {
+    const gloas = createGloasState();
+    const validatorPqRegistrations = [
+      {pqData: new Uint8Array(80).fill(0x11), slot: 1, sweepThreshold: 65535, targetIndex: 0, validatorIndex: 0},
+    ];
+    const builderPqRegistrations = [
+      {builderPubkey: gloas.builders[0].pubkey, pqData: new Uint8Array(40).fill(0x22), slot: 1},
+    ];
+    const {state} = createNative({builderPqRegistrations, validatorPqRegistrations});
+    try {
+      expect(state.validatorPqRegistrations).toEqual(
+        ssz.heze.ValidatorPQRegistrations.serialize(validatorPqRegistrations)
+      );
+      expect(state.builderPqRegistrations).toEqual(ssz.heze.BuilderPQRegistrations.serialize(builderPqRegistrations));
+    } finally {
+      state.release();
+    }
+  });
+
+  it("rejects PQ registrations before Heze", () => {
+    const value = createGloasState();
+    pubkeyCache.ensureCapacity(value.validators.length);
+    const config = new bindings.BeaconConfig(gloasConfig, value.genesisValidatorsRoot);
+    const state = bindings.BeaconStateView.createFromBytes(ssz.gloas.BeaconState.serialize(value), config);
+    try {
+      expect(() => state.validatorPqRegistrations).toThrow("validatorPqRegistrations");
+      expect(() => state.builderPqRegistrations).toThrow("builderPqRegistrations");
     } finally {
       state.release();
     }

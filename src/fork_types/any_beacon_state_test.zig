@@ -267,6 +267,16 @@ test "state lists preserve borrowed mutations and concrete roots across forks" {
                 try std.testing.expectError(error.InvalidAtFork, state.pendingPartialWithdrawals());
                 try std.testing.expectError(error.InvalidAtFork, state.pendingConsolidations());
             }
+
+            if (comptime fork.gte(.heze)) {
+                try (try state.validatorPqRegistrations()).pushValue(&ct.heze.ValidatorPQRegistration.default_value);
+                try (try state.builderPqRegistrations()).pushValue(&ct.heze.BuilderPQRegistration.default_value);
+                try std.testing.expectEqual(@as(usize, 1), try (try state.validatorPqRegistrations()).length());
+                try std.testing.expectEqual(@as(usize, 1), try (try state.builderPqRegistrations()).length());
+            } else {
+                try std.testing.expectError(error.InvalidAtFork, state.validatorPqRegistrations());
+                try std.testing.expectError(error.InvalidAtFork, state.builderPqRegistrations());
+            }
             try state.commit();
         }
         try std.testing.expectEqual(baseline, pool.getNodesInUse());
