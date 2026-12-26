@@ -228,6 +228,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       getHeadStateAtEpoch: vi.fn(),
       getHeadState: vi.fn(),
       getStateBySlot: vi.fn(),
+      getStateOrBytesByCheckpoint: vi.fn(),
       updateBuilderStatus: vi.fn(),
       updateAttachedValidators: vi.fn(),
       processBlock: vi.fn(),

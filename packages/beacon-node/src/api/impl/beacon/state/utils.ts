@@ -2,7 +2,7 @@ import {routes} from "@lodestar/api";
 import {CheckpointWithHex, IForkChoice} from "@lodestar/fork-choice";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {GENESIS_SLOT} from "@lodestar/params";
-import {IBeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
+import {IBeaconStateView, IBeaconStateViewGloas, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {
   BLSPubkey,
   BuilderIndex,
@@ -18,6 +18,7 @@ import {IBeaconChain} from "../../../../chain/index.js";
 import {GENESIS_EPOCH} from "../../../../constants/index.js";
 import {IBeaconSync} from "../../../../sync/index.js";
 import {isOptimisticBlock} from "../../../../util/forkChoice.js";
+import {getStateSlotFromBytes} from "../../../../util/multifork.js";
 import {ApiError, ValidationError} from "../../errors.js";
 import {notWhileSyncing} from "../../utils.js";
 
@@ -86,6 +87,17 @@ export async function getStateResponseWithRegen(
   }
 
   const stateId = resolveStateId(chain.forkChoice, inStateId);
+
+  const finalizedCheckpoint = chain.forkChoice.getFinalizedCheckpoint();
+  if (stateId === computeStartSlotAtEpoch(finalizedCheckpoint.epoch)) {
+    // If finality lags, this state is only on disk and regen for the API does not read states from disk
+    const res = await chain.getStateOrBytesByCheckpoint(finalizedCheckpoint);
+    const slot = res && (res.state instanceof Uint8Array ? getStateSlotFromBytes(res.state) : res.state.slot);
+    // The state of an anchor checkpoint can be from before the epoch start slot, regen has to advance it
+    if (res && slot === stateId) {
+      return res;
+    }
+  }
 
   const res =
     typeof stateId === "string"
