@@ -29,8 +29,9 @@ describe("getBlockRoot", () => {
       root: new Uint8Array(32),
       rootHex: `0x${"00".repeat(32)}`,
     });
+    modules.forkChoice.getFinalizedBlock.mockReturnValue(generateProtoBlock({slot: 8}));
     modules.chain.getHeadState.mockReturnValue({
-      getBlockRootAtSlot: vi.fn().mockReturnValue(slotZeroRoot),
+      getBlockRootAtSlot: vi.fn((slot: number) => (slot === 0 ? slotZeroRoot : Buffer.alloc(32, slot))),
     } as never);
   });
 
@@ -67,7 +68,9 @@ describe("getBlockRoot", () => {
 
   it("reads a recent slot from the head state", async () => {
     const recentRoot = Buffer.alloc(32, 0x22);
-    vi.mocked(modules.chain.getHeadState().getBlockRootAtSlot).mockReturnValue(recentRoot);
+    vi.mocked(modules.chain.getHeadState().getBlockRootAtSlot).mockImplementation((slot) =>
+      slot === 3 ? recentRoot : Buffer.alloc(32, slot)
+    );
 
     const res = await api.getBlockRoot({blockId: 3});
 
@@ -75,6 +78,23 @@ describe("getBlockRoot", () => {
     expect(getRootHex(res)).toBe(toRootHex(recentRoot));
     expect(res.meta.finalized).toBe(true);
     expect(modules.chain.getBlockByRoot).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 for an empty slot instead of the root of the previous block", async () => {
+    // block_roots repeats the root of the previous block for an empty slot
+    vi.mocked(modules.chain.getHeadState().getBlockRootAtSlot).mockImplementation((slot) =>
+      Buffer.alloc(32, slot === 3 ? 2 : slot)
+    );
+
+    await expect(api.getBlockRoot({blockId: 3})).rejects.toMatchObject({statusCode: 404});
+  });
+
+  it("reports a recent slot as finalized only up to the finalized block", async () => {
+    // Slot 3 is in the finalized epoch but after the finalized block
+    modules.forkChoice.getFinalizedBlock.mockReturnValue(generateProtoBlock({slot: 2}));
+
+    expect((await api.getBlockRoot({blockId: 2})).meta.finalized).toBe(true);
+    expect((await api.getBlockRoot({blockId: 3})).meta.finalized).toBe(false);
   });
 
   it("serves a block root id that parseInt would read as a recent slot", async () => {
