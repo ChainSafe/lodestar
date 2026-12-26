@@ -1,10 +1,19 @@
 import {describe, expect, it} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
-import {EpochDifference, ExecutionStatus, ProtoBlock, UpdateHeadOpt} from "@lodestar/fork-choice";
+import {
+  EpochDifference,
+  ExecutionStatus,
+  ProtoBlock,
+  UpdateHeadOpt,
+  getFinalizedExecutionBlockHash,
+  getSafeExecutionBlockHash,
+} from "@lodestar/fork-choice";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
+  BeaconStateFulu,
+  BeaconStateGloas,
   BeaconStateView,
   DataAvailabilityStatus,
   IBeaconStateView,
@@ -12,10 +21,11 @@ import {
   computeStartSlotAtEpoch,
   createBeaconStateView,
 } from "@lodestar/state-transition";
-import {RootHex, Slot, phase0, ssz} from "@lodestar/types";
+import {RootHex, Slot, fulu, isGloasBeaconBlock, phase0, ssz} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
 import {ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {initializeForkChoice} from "../../../../src/chain/forkChoice/index.js";
+import {ZERO_HASH_HEX} from "../../../../src/constants/index.js";
 import {createCachedBeaconStateTest} from "../../../utils/cachedBeaconState.js";
 import {generateState} from "../../../utils/state.js";
 
@@ -673,5 +683,84 @@ describe.each([
 
     expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(toRootHex(checkpoint.root));
     expect(forkChoice.getFinalizedBlock().slot).toBe(SLOTS_PER_EPOCH - 1);
+  });
+});
+
+describe.each([
+  {name: "proto-array", nativeForkChoice: false},
+  {name: "native", nativeForkChoice: true},
+])("$name fork choice from an unfinalized state", ({nativeForkChoice}) => {
+  it.each([ForkName.fulu, ForkName.gloas] as const)("reports %s payloads of known checkpoint blocks only", (fork) => {
+    const config = getConfig(fork);
+    const anchorSlot = 3 * SLOTS_PER_EPOCH + 2;
+    const stateRoot = new Uint8Array(32).fill(0xc0);
+    const anchorPayloadHash = new Uint8Array(32).fill(0xa0);
+    // No Gloas payload is revealed from the anchor on, so all bids build on the payload the anchor builds on
+    const payloadHashAt = (epoch: number): Uint8Array =>
+      fork === ForkName.gloas ? anchorPayloadHash : new Uint8Array(32).fill(0xa0 + epoch);
+    const blockRoots = Array.from({length: SLOTS_PER_HISTORICAL_ROOT}, (_, slot) => new Uint8Array(32).fill(slot + 1));
+    const [epoch1, epoch2, epoch3] = [1, 2, 3].map((epoch) => ({epoch, root: blockRoots[epoch * SLOTS_PER_EPOCH]}));
+
+    function createState(slot: Slot, justified: phase0.Checkpoint, finalized: phase0.Checkpoint): BeaconStateView {
+      const latestBlockHeader = {
+        ...ssz.phase0.BeaconBlockHeader.defaultValue(),
+        slot,
+        parentRoot: blockRoots[slot - 1],
+        stateRoot,
+      };
+      const state = generateState(
+        {slot, latestBlockHeader, blockRoots, currentJustifiedCheckpoint: justified, finalizedCheckpoint: finalized},
+        config
+      );
+      if (fork === ForkName.gloas) {
+        const {latestExecutionPayloadBid} = state as BeaconStateGloas;
+        latestExecutionPayloadBid.parentBlockHash = anchorPayloadHash;
+        latestExecutionPayloadBid.blockHash = new Uint8Array(32).fill(0xb0);
+        (state as BeaconStateGloas).latestBlockHash = anchorPayloadHash;
+      } else {
+        (state as BeaconStateFulu).latestExecutionPayloadHeader.blockHash = anchorPayloadHash;
+      }
+      state.commit();
+      return new BeaconStateView(createCachedBeaconStateTest(state, config));
+    }
+
+    const forkChoice = initializeForkChoice(
+      config,
+      new ChainEventEmitter(),
+      anchorSlot,
+      createState(anchorSlot, epoch2, epoch1),
+      false,
+      {nativeForkChoice},
+      (_checkpoint, state) => state.getEffectiveBalanceIncrementsZeroInactive(),
+      () => null,
+      null
+    );
+
+    function importBlock(epoch: number, parentRoot: Uint8Array, state: BeaconStateView): phase0.Checkpoint {
+      const {BeaconBlock} = config.getForkTypes(state.slot);
+      const block = {...BeaconBlock.defaultValue(), slot: state.slot, parentRoot, stateRoot};
+      if (isGloasBeaconBlock(block)) {
+        block.body.signedExecutionPayloadBid.message.parentBlockHash = payloadHashAt(epoch);
+      } else {
+        (block as fulu.BeaconBlock).body.executionPayload.blockHash = payloadHashAt(epoch);
+      }
+      forkChoice.updateTime(block.slot);
+      forkChoice.onBlock(block, state, 0, 0, block.slot, ExecutionStatus.Syncing, DataAvailabilityStatus.Available);
+      return {epoch, root: BeaconBlock.hashTreeRoot(block)};
+    }
+
+    const anchor = forkChoice.getHead();
+    expect(anchor.executionPayloadBlockHash).toBe(toRootHex(anchorPayloadHash));
+    expect(getSafeExecutionBlockHash(forkChoice)).toBe(ZERO_HASH_HEX);
+    expect(getFinalizedExecutionBlockHash(forkChoice)).toBe(ZERO_HASH_HEX);
+
+    const epoch4 = importBlock(4, fromHex(anchor.blockRoot), createState(4 * SLOTS_PER_EPOCH, epoch2, epoch1));
+    const epoch5 = importBlock(5, epoch4.root, createState(5 * SLOTS_PER_EPOCH, epoch4, epoch3));
+    expect(getSafeExecutionBlockHash(forkChoice)).toBe(toRootHex(payloadHashAt(4)));
+    expect(getFinalizedExecutionBlockHash(forkChoice)).toBe(ZERO_HASH_HEX);
+
+    importBlock(6, epoch5.root, createState(6 * SLOTS_PER_EPOCH, epoch5, epoch4));
+    expect(getSafeExecutionBlockHash(forkChoice)).toBe(toRootHex(payloadHashAt(5)));
+    expect(getFinalizedExecutionBlockHash(forkChoice)).toBe(toRootHex(payloadHashAt(4)));
   });
 });
