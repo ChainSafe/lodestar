@@ -1,7 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName} from "@lodestar/params";
-import {getValidatorPubkeyAtFork, isXmssPubkeyNotLoaded} from "../../../src/chain/xmss.js";
+import {getValidatorPubkeyAtFork} from "../../../src/chain/xmss.js";
 
 describe("chain / xmss", () => {
   const blsPubkey = new Uint8Array(48).fill(0xaa);
@@ -21,13 +21,5 @@ describe("chain / xmss", () => {
     expect(getValidatorPubkeyAtFork(pubkeyCache, ForkName.izar, 0)).toEqual(padded);
     expect(getValidatorPubkeyAtFork(pubkeyCache, ForkName.izar, 1)).toEqual(padded);
     expect(() => getValidatorPubkeyAtFork(pubkeyCache, ForkName.izar, 2)).toThrow("no XMSS key of index 2");
-  });
-
-  it("does not take a validator without a key that can sign for one whose key is not loaded", () => {
-    const cache = (xmssSize: number): PubkeyCache =>
-      ({size: 1, xmssSize, getXmssPubkey: () => undefined}) as Partial<PubkeyCache> as PubkeyCache;
-    expect(isXmssPubkeyNotLoaded(cache(0), ForkName.izar, 0)).toBe(true);
-    expect(isXmssPubkeyNotLoaded(cache(1), ForkName.izar, 0)).toBe(false);
-    expect(isXmssPubkeyNotLoaded(cache(0), ForkName.heze, 0)).toBe(false);
   });
 });

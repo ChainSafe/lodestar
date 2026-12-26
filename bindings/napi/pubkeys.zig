@@ -251,13 +251,6 @@ pub fn size() !js.Number {
     return js.Number.from(state.cache.count(io));
 }
 
-/// JS: pubkeys.xmssSize() → number
-pub fn xmssSize() !js.Number {
-    if (!state.initialized) return error.PubkeyIndexNotInitialized;
-    const io = js.io();
-    return js.Number.from(state.cache.xmssCount(io));
-}
-
 /// JS: pubkeys.ensureCapacity(newSize)
 pub fn ensureCapacity(new_size: js.Number) !void {
     if (!state.initialized) return error.PubkeyIndexNotInitialized;

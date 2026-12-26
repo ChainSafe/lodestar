@@ -54,10 +54,6 @@ export const pubkeyCache = {
     return native.size();
   },
 
-  get xmssSize() {
-    return native.xmssSize();
-  },
-
   get capacity() {
     return native.capacity();
   },

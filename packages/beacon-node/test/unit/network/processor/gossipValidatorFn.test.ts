@@ -200,12 +200,10 @@ describe("unknown parent gossip block", () => {
     expect(reportPeer).not.toHaveBeenCalled();
 
     const getXmssPubkey = vi.spyOn(pubkeyCache, "getXmssPubkey").mockReturnValue(new Uint8Array(XMSS_PUBKEY_SIZE));
-    const xmssSize = vi.spyOn(pubkeyCache, "xmssSize", "get").mockReturnValue(proposerIndex + 1);
     try {
       expect(await validate(ForkName.izar, data)).toBe(TopicValidatorResult.Reject);
     } finally {
       getXmssPubkey.mockRestore();
-      xmssSize.mockRestore();
     }
     expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
       propagationSource,
