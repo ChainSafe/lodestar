@@ -1326,12 +1326,12 @@ pub const Store = struct {
         }
         const id = try self.internVote(message);
         if (queue) return self.queueVotes(indices, id, message);
-        for (indices) |index| self.applyVote(index, id, message);
+        for (indices) |index| self.applyVote(@intCast(index), id, message);
     }
 
     fn ensureValidatorSlots(self: *Store, list: *std.ArrayList(VoteId), attesting_indices: []const ValidatorIndex) !void {
         var max_index: usize = 0;
-        for (attesting_indices) |index| max_index = @max(max_index, index);
+        for (attesting_indices) |index| max_index = @intCast(@max(max_index, index));
         if (max_index >= list.items.len) {
             try list.appendNTimes(self.allocator, NO_VOTE, max_index + 1 - list.items.len);
         }
@@ -1346,7 +1346,7 @@ pub const Store = struct {
 
     /// Spec `update_latest_messages` for one validator. Before Gloas the epoch of `message.slot`
     /// stands in for the target epoch; `validateOnAttestation` checked that they match.
-    fn applyVote(self: *Store, index: ValidatorIndex, id: VoteId, message: LatestMessage) void {
+    fn applyVote(self: *Store, index: usize, id: VoteId, message: LatestMessage) void {
         if (self.isEquivocating(index)) return;
         const current_id = &self.latest_votes.items[index];
         const current = self.distinct_votes.messages.items[current_id.*];
@@ -1362,7 +1362,8 @@ pub const Store = struct {
     /// replaces an earlier one.
     fn queueVotes(self: *Store, attesting_indices: []const ValidatorIndex, id: VoteId, message: LatestMessage) void {
         const messages = self.distinct_votes.messages.items;
-        for (attesting_indices) |index| {
+        for (attesting_indices) |validator_index| {
+            const index: usize = @intCast(validator_index);
             if (self.isEquivocating(index)) continue;
             const queued = &self.queued_votes.items[index];
             if (queued.* == NO_VOTE) {
@@ -1399,7 +1400,7 @@ pub const Store = struct {
 
     pub fn latestMessage(self: *const Store, validator_index: ValidatorIndex) ?LatestMessage {
         if (validator_index >= self.latest_votes.items.len) return null;
-        const id = self.latest_votes.items[validator_index];
+        const id = self.latest_votes.items[@intCast(validator_index)];
         return if (id == NO_VOTE) null else self.distinct_votes.messages.items[id];
     }
 
@@ -1424,7 +1425,7 @@ pub const Store = struct {
     ) !void {
         if (!isSlashableAttestationData(data_1, data_2)) return error.NotSlashableAttestationData;
         var max_index: usize = 0;
-        for (indices_1) |index| max_index = @max(max_index, index);
+        for (indices_1) |index| max_index = @intCast(@max(max_index, index));
         if (max_index >= self.equivocating_indices.bit_length) {
             try self.equivocating_indices.resize(self.allocator, max_index + 1, false);
         }
@@ -1432,8 +1433,9 @@ pub const Store = struct {
         var j: usize = 0;
         while (i < indices_1.len and j < indices_2.len) {
             if (indices_1[i] == indices_2[j]) {
-                self.equivocating_indices.set(indices_1[i]);
-                self.head_cache.markVoteChanged(indices_1[i]);
+                const index: usize = @intCast(indices_1[i]);
+                self.equivocating_indices.set(index);
+                self.head_cache.markVoteChanged(index);
                 i += 1;
                 j += 1;
             } else if (indices_1[i] < indices_2[j]) {
@@ -1446,7 +1448,7 @@ pub const Store = struct {
     }
 
     pub fn isEquivocating(self: *const Store, validator_index: ValidatorIndex) bool {
-        return validator_index < self.equivocating_indices.bit_length and self.equivocating_indices.isSet(validator_index);
+        return validator_index < self.equivocating_indices.bit_length and self.equivocating_indices.isSet(@intCast(validator_index));
     }
 
     // --- Gloas payload handlers -------------------------------------------------------
