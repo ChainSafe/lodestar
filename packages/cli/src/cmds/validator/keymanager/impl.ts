@@ -213,8 +213,8 @@ export class KeymanagerApi implements Api {
 
     for (let i = 0; i < pubkeys.length; i++) {
       try {
-        const pubkeyHex = normalizePubkey(rawPubkeys[i]);
-        pubkeys[i] = pubkeyHex;
+        pubkeys[i] = normalizePubkey(rawPubkeys[i]);
+        const pubkeyHex = this.resolvePubkey(pubkeys[i]);
 
         // Skip unknown keys or remote signers
         const signer = this.validator.validatorStore.getSigner(pubkeyHex);
@@ -491,11 +491,20 @@ export class KeymanagerApi implements Api {
   }
 
   private assertValidKnownPubkey(pubkey: PubkeyHex): PubkeyHex {
-    const normalizedPubkey = normalizePubkey(pubkey);
-    if (!this.validator.validatorStore.hasVotingPubkey(normalizedPubkey)) {
+    const knownPubkey = this.resolvePubkey(normalizePubkey(pubkey));
+    if (!this.validator.validatorStore.hasVotingPubkey(knownPubkey)) {
       throw new ApiError(404, `Validator pubkey ${pubkey} not known`);
     }
-    return normalizedPubkey;
+    return knownPubkey;
+  }
+
+  /** Spelling under which the validator store knows a lower-case pubkey, remote signers keep the one they were added with */
+  private resolvePubkey(pubkey: PubkeyHex): PubkeyHex {
+    const {validatorStore} = this.validator;
+    if (validatorStore.hasVotingPubkey(pubkey)) {
+      return pubkey;
+    }
+    return validatorStore.votingPubkeys().find((votingPubkey) => votingPubkey.toLowerCase() === pubkey) ?? pubkey;
   }
 }
 

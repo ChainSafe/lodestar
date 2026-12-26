@@ -152,7 +152,9 @@ export class PersistedKeysBackend implements IPersistedKeysBackend {
 
   /** Returns true if some component was actually deleted */
   deleteKeystore(pubkey: PubkeyHex): boolean {
-    const {dirpath, keystoreFilepath, passphraseFilepath} = this.getValidatorPaths(pubkey);
+    const {dirpath, keystoreFilepath, passphraseFilepath} = this.getValidatorPaths(
+      this.getPersistedKeystorePubkey(pubkey)
+    );
 
     // Attempt to delete everything, retaining each status
     const deletedKeystore = unlinkSyncMaybe(keystoreFilepath);
@@ -221,6 +223,16 @@ export class PersistedKeysBackend implements IPersistedKeysBackend {
     return {
       definitionFilepath: path.join(this.paths.remoteKeysDir, pubkey),
     };
+  }
+
+  /** Keystores are persisted under the spelling of their own pubkey field, which does not have to be lower case */
+  private getPersistedKeystorePubkey(pubkey: PubkeyHex): PubkeyHex {
+    const {keystoresDir} = this.paths;
+    if (fs.existsSync(path.join(keystoresDir, pubkey)) || !fs.existsSync(keystoresDir)) {
+      return pubkey;
+    }
+    const lowerCase = pubkey.toLowerCase();
+    return fs.readdirSync(keystoresDir).find((dirname) => dirname.toLowerCase() === lowerCase) ?? pubkey;
   }
 
   private getValidatorPaths(pubkey: PubkeyHex): {
