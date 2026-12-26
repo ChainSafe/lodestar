@@ -57,6 +57,7 @@ import {
 import {DEFAULT_PRUNE_THRESHOLD} from "../protoArray/protoArray.js";
 import {ForkChoiceError, ForkChoiceErrorCode, InvalidAttestationCode, InvalidBlockCode} from "./errors.js";
 import {FastConfirmationSteps, type IFastConfirmationSpecStore} from "./fastConfirmation/fastConfirmationRule.js";
+import {type ForkChoiceShufflingGetter} from "./fastConfirmation/types.js";
 import {ForkChoiceOpts, UpdateAndGetHeadOpt, UpdateHeadOpt} from "./forkChoice.js";
 import {
   AncestorResult,
@@ -66,6 +67,7 @@ import {
   NotReorgedReason,
   ShouldOverrideForkChoiceUpdateResult,
 } from "./interface.js";
+import {getActiveIndices, getSlotCommitteeMembers} from "./shuffling.js";
 import {
   CheckpointWithHex,
   FinalizedBlockDependentRoots,
@@ -818,26 +820,13 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   private provideSlotCommitteeMembers(root: Uint8Array, slot: Slot): Uint32Array {
-    const state = this.blockState(root);
-    const committeeCount = state.getBeaconCommitteeCountPerSlot(computeEpochAtSlot(slot));
-    let memberCount = 0;
-    for (let index = 0; index < committeeCount; index++) {
-      memberCount += state.getBeaconCommittee(slot, index).length;
-    }
-    const members = new Uint32Array(memberCount);
-    let offset = 0;
-    for (let index = 0; index < committeeCount; index++) {
-      const committee = state.getBeaconCommittee(slot, index);
-      members.set(committee, offset);
-      offset += committee.length;
-    }
-    return members;
+    return getSlotCommitteeMembers(this.fcStore.shufflingGetter, this.blockState(root), slot);
   }
 
   private provideCheckpointBalanceSource(epoch: number, root: Uint8Array): BalanceSource {
     const checkpoint = toCheckpointWithHex({epoch, root: root.slice()});
     const state = this.fcStore.stateGetter({checkpoint});
-    if (state) return balanceSourceOf(state);
+    if (state) return balanceSourceOf(this.fcStore.shufflingGetter, state);
     // As the TypeScript rule does, fall back to the balances captured with the checkpoint
     const balances = this.observedJustifiedBalances.get(checkpointKey(checkpoint));
     if (balances === undefined) {
@@ -865,7 +854,7 @@ export class NativeForkChoice implements IForkChoice {
       });
     }
     const state = headState.epoch < epoch ? headState.processSlots(computeStartSlotAtEpoch(epoch)) : headState;
-    return balanceSourceOf(state);
+    return balanceSourceOf(this.fcStore.shufflingGetter, state);
   }
 
   // Handlers
@@ -2017,11 +2006,11 @@ function checkpointKey(checkpoint: CheckpointWithHex): string {
   return `${checkpoint.epoch}:${checkpoint.rootHex}`;
 }
 
-function balanceSourceOf(state: IBeaconStateView): BalanceSource {
+function balanceSourceOf(shufflingGetter: ForkChoiceShufflingGetter, state: IBeaconStateView): BalanceSource {
   return {
     effectiveBalanceIncrements: state.effectiveBalanceIncrements,
     zeroInactiveIncrements: state.getEffectiveBalanceIncrementsZeroInactive(),
-    activeIndices: state.getCurrentShuffling().activeIndices,
+    activeIndices: getActiveIndices(shufflingGetter, state),
   };
 }
 

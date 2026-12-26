@@ -22,6 +22,7 @@ describe("NativeForkChoice fast confirmation balances", () => {
     getEffectiveBalanceIncrementsZeroInactive: () => balances,
     getCurrentShuffling: () => ({activeIndices}),
     getBeaconCommitteeCountPerSlot: () => 1,
+    getShufflingDecisionRoot: () => "0x00",
     getBeaconCommittee: () => activeIndices,
   } as unknown as IBeaconStateView;
 

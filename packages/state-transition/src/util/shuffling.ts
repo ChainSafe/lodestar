@@ -13,7 +13,7 @@ import {LodestarError} from "@lodestar/utils";
 import {CachedBeaconStateAllForks} from "../cache/stateCache.js";
 import {IBeaconStateView} from "../stateView/interface.js";
 import {getBlockRootAtSlot} from "./blockRoot.js";
-import {computeStartSlotAtEpoch} from "./epoch.js";
+import {computeEpochAtSlot, computeStartSlotAtEpoch} from "./epoch.js";
 import {EpochShuffling} from "./epochShuffling.js";
 
 /**
@@ -225,14 +225,36 @@ export function getBeaconCommittees(
   return committees;
 }
 
-export enum ShufflingErrorCode {
-  COMMITTEE_INDEX_OUT_OF_RANGE = "SHUFFLING_ERROR_COMMITTEE_INDEX_OUT_OF_RANGE",
+/**
+ * Members of every committee of the slots `startSlot..endSlot` (inclusive), in committee order.
+ * A view into `epochShuffling.shuffling`, not a copy.
+ */
+export function getSlotRangeCommittee(epochShuffling: EpochShuffling, startSlot: Slot, endSlot: Slot): Uint32Array {
+  const {epoch, shuffling, committeesPerSlot} = epochShuffling;
+  if (startSlot > endSlot || computeEpochAtSlot(startSlot) !== epoch || computeEpochAtSlot(endSlot) !== epoch) {
+    throw new ShufflingError({code: ShufflingErrorCode.SLOT_RANGE_OUT_OF_EPOCH, epoch, startSlot, endSlot});
+  }
+
+  const committeeCount = committeesPerSlot * SLOTS_PER_EPOCH;
+  const startIndex = (startSlot % SLOTS_PER_EPOCH) * committeesPerSlot;
+  const endIndex = ((endSlot % SLOTS_PER_EPOCH) + 1) * committeesPerSlot;
+  return shuffling.subarray(
+    Math.floor((shuffling.length * startIndex) / committeeCount),
+    Math.floor((shuffling.length * endIndex) / committeeCount)
+  );
 }
 
-type ShufflingErrorType = {
-  code: ShufflingErrorCode.COMMITTEE_INDEX_OUT_OF_RANGE;
-  index: number;
-  maxIndex: number;
-};
+export enum ShufflingErrorCode {
+  COMMITTEE_INDEX_OUT_OF_RANGE = "SHUFFLING_ERROR_COMMITTEE_INDEX_OUT_OF_RANGE",
+  SLOT_RANGE_OUT_OF_EPOCH = "SHUFFLING_ERROR_SLOT_RANGE_OUT_OF_EPOCH",
+}
+
+type ShufflingErrorType =
+  | {
+      code: ShufflingErrorCode.COMMITTEE_INDEX_OUT_OF_RANGE;
+      index: number;
+      maxIndex: number;
+    }
+  | {code: ShufflingErrorCode.SLOT_RANGE_OUT_OF_EPOCH; epoch: Epoch; startSlot: Slot; endSlot: Slot};
 
 export class ShufflingError extends LodestarError<ShufflingErrorType> {}

@@ -4,12 +4,14 @@ import {
   IBeaconStateView,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
+  getSlotRangeCommittee,
   isActiveValidator,
   isStartSlotOfEpoch,
 } from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot} from "@lodestar/types";
 import {Logger, fromHex} from "@lodestar/utils";
 import {ExecutionStatus, PayloadStatus, ProtoBlock} from "../../protoArray/interface.js";
+import {getActiveIndices, getCachedShuffling, getSlotCommittees} from "../shuffling.js";
 import {CheckpointWithHex, computeTotalBalance, equalCheckpointWithHex} from "../store.js";
 import {
   ActiveBalances,
@@ -205,9 +207,8 @@ function getCommitteeSweep(
 
   let length = sweep.lengths.at(-1) ?? 0;
   for (let slot = endSlot - sweep.lengths.length; slot >= startSlot; slot--) {
-    const committeesCount = headState.getBeaconCommitteeCountPerSlot(computeEpochAtSlot(slot));
-    for (let i = 0; i < committeesCount; i++) {
-      for (const index of headState.getBeaconCommittee(slot, i)) {
+    for (const committee of getSlotCommittees(store.shufflingGetter, headState, slot)) {
+      for (const index of committee) {
         if (sweep.seen[index] === 1) continue;
         sweep.seen[index] = 1;
         sweep.order[length++] = index;
@@ -234,31 +235,36 @@ function getSlotRangeParticipants(
     if (cached !== undefined) return cached;
 
     const state = getHeadState(ctx, store, cache);
-    const committees: Uint32Array[] = [];
-    let length = 0;
-    for (let slot = startSlot; slot <= endSlot; slot++) {
-      const count = state.getBeaconCommitteeCountPerSlot(computeEpochAtSlot(slot));
-      for (let i = 0; i < count; i++) {
-        const committee = state.getBeaconCommittee(slot, i);
-        committees.push(committee);
-        length += committee.length;
-      }
-    }
+    const startEpoch = computeEpochAtSlot(startSlot);
+    const isSameEpoch = startEpoch === computeEpochAtSlot(endSlot);
+    const shuffling = isSameEpoch ? getCachedShuffling(store.shufflingGetter, state, startEpoch) : null;
     let participants: Uint32Array;
-    // Within an epoch committees partition the active validator set.
-    if (computeEpochAtSlot(startSlot) === computeEpochAtSlot(endSlot)) {
-      participants = new Uint32Array(length);
-      let offset = 0;
-      for (const committee of committees) {
-        participants.set(committee, offset);
-        offset += committee.length;
-      }
+    if (shuffling !== null) {
+      participants = getSlotRangeCommittee(shuffling, startSlot, endSlot);
     } else {
-      const unique = new Set<number>();
-      for (const committee of committees) {
-        for (const index of committee) unique.add(index);
+      const committees: Uint32Array[] = [];
+      let length = 0;
+      for (let slot = startSlot; slot <= endSlot; slot++) {
+        for (const committee of getSlotCommittees(store.shufflingGetter, state, slot)) {
+          committees.push(committee);
+          length += committee.length;
+        }
       }
-      participants = Uint32Array.from(unique);
+      // Within an epoch committees partition the active validator set.
+      if (isSameEpoch) {
+        participants = new Uint32Array(length);
+        let offset = 0;
+        for (const committee of committees) {
+          participants.set(committee, offset);
+          offset += committee.length;
+        }
+      } else {
+        const unique = new Set<number>();
+        for (const committee of committees) {
+          for (const index of committee) unique.add(index);
+        }
+        participants = Uint32Array.from(unique);
+      }
     }
     cache.participantsByRange.set(key, participants);
     return participants;
@@ -333,7 +339,11 @@ function getZeroInactiveBalances(balanceSource: FastConfirmationBalanceSource): 
  * Invariant per balance source within a run, but read many times per is_one_confirmed evaluation
  * across the epoch-boundary chain walk; memoized so the full validator-set scan runs once per run.
  */
-function getActiveBalances(balanceSource: FastConfirmationBalanceSource, cache: FastConfirmationCache): ActiveBalances {
+function getActiveBalances(
+  store: IFastConfirmationStore,
+  balanceSource: FastConfirmationBalanceSource,
+  cache: FastConfirmationCache
+): ActiveBalances {
   const key: BalanceSourceCacheKey = balanceSource.state ?? balanceSource.balances;
   const cached = cache.activeBalancesByKey.get(key);
   if (cached !== undefined) return cached;
@@ -345,7 +355,7 @@ function getActiveBalances(balanceSource: FastConfirmationBalanceSource, cache: 
     const balances = new Uint16Array(balanceSource.state.validatorCount);
     let total = 0;
     let unslashedTotal = 0;
-    for (const i of balanceSource.state.getCurrentShuffling().activeIndices) {
+    for (const i of getActiveIndices(store.shufflingGetter, balanceSource.state)) {
       balances[i] = effectiveBalanceIncrements[i];
       total += balances[i];
       unslashedTotal += unslashedBalances[i];
@@ -362,10 +372,11 @@ function getActiveBalances(balanceSource: FastConfirmationBalanceSource, cache: 
 }
 
 export function getTotalActiveBalance(
+  store: IFastConfirmationStore,
   balanceSource: FastConfirmationBalanceSource,
   cache: FastConfirmationCache
 ): number {
-  return getActiveBalances(balanceSource, cache).total;
+  return getActiveBalances(store, balanceSource, cache).total;
 }
 
 export function computeCommitteeWeightBetweenSlots(
@@ -379,13 +390,13 @@ export function computeCommitteeWeightBetweenSlots(
   if (startSlot > endSlot) return 0n;
 
   if (isFullValidatorSetCovered(startSlot, endSlot)) {
-    return BigInt(getTotalActiveBalance(balanceSource, cache)) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
+    return BigInt(getTotalActiveBalance(store, balanceSource, cache)) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
   }
 
   // Only the shared endpoint benefits from incremental weight prefixes across the chain walk.
   // Other ranges reuse their compact participants without allocating a validator-sized sweep.
   if (endSlot !== ctx.getCurrentSlot() - 1) {
-    const {balances} = getActiveBalances(balanceSource, cache);
+    const {balances} = getActiveBalances(store, balanceSource, cache);
     let weight = 0;
     for (const index of getSlotRangeParticipants(ctx, store, cache, startSlot, endSlot)) {
       weight += balances[index] ?? 0;
@@ -403,7 +414,7 @@ export function computeCommitteeWeightBetweenSlots(
 
   const slotCount = endSlot - startSlot + 1;
   if (weights.length < slotCount) {
-    const {balances} = getActiveBalances(balanceSource, cache);
+    const {balances} = getActiveBalances(store, balanceSource, cache);
     let weight = weights.at(-1) ?? 0;
     for (let i = weights.length; i < slotCount; i++) {
       for (let j = i > 0 ? sweep.lengths[i - 1] : 0; j < sweep.lengths[i]; j++) {
@@ -423,11 +434,12 @@ export function isFullValidatorSetCovered(startSlot: Slot, endSlot: Slot): boole
 
 export function computeProposerScore(
   ctx: FastConfirmationContext,
+  store: IFastConfirmationStore,
   balanceSource: FastConfirmationBalanceSource,
   cache: FastConfirmationCache
 ): bigint {
   const unslashedTotal =
-    BigInt(getActiveBalances(balanceSource, cache).unslashedTotal) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
+    BigInt(getActiveBalances(store, balanceSource, cache).unslashedTotal) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
   const committeeWeight = unslashedTotal / BigInt(SLOTS_PER_EPOCH);
   return (committeeWeight * BigInt(ctx.config.PROPOSER_SCORE_BOOST)) / 100n;
 }
@@ -439,6 +451,7 @@ export function computeProposerScore(
  */
 function ensureVoteMaps(
   ctx: FastConfirmationContext,
+  store: IFastConfirmationStore,
   cache: FastConfirmationCache,
   balanceSource: FastConfirmationBalanceSource,
   sourceKey: BalanceSourceKey
@@ -447,7 +460,7 @@ function ensureVoteMaps(
 
   const voteMap = new Map<RootHex, number>();
   const balances = getZeroInactiveBalances(balanceSource);
-  const activeIndices = balanceSource.state?.getCurrentShuffling().activeIndices ?? null;
+  const activeIndices = balanceSource.state ? getActiveIndices(store.shufflingGetter, balanceSource.state) : null;
   const equivocating = ctx.getEquivocatingIndices();
   const indices: Iterable<number> = activeIndices ?? balances.keys();
 
@@ -465,12 +478,13 @@ function ensureVoteMaps(
 
 export function getAttestationScore(
   ctx: FastConfirmationContext,
+  store: IFastConfirmationStore,
   cache: FastConfirmationCache,
   balanceSource: FastConfirmationBalanceSource,
   blockRoot: RootHex,
   sourceKey: BalanceSourceKey
 ): number {
-  ensureVoteMaps(ctx, cache, balanceSource, sourceKey);
+  ensureVoteMaps(ctx, store, cache, balanceSource, sourceKey);
   const voteMap = cache.voteWeightBySource.get(sourceKey) ?? new Map();
 
   let score = 0;
@@ -660,7 +674,7 @@ export function computeSafetyThreshold(
   // Spec: compute_safety_threshold(store, block_root, balance_source)
   // Build the threshold from the same terms used in the paper/spec:
   // max possible committee support, proposer boost, empty-slot discount, and adversarial budget.
-  const proposerScore = computeProposerScore(ctx, balanceSource, cache);
+  const proposerScore = computeProposerScore(ctx, store, balanceSource, cache);
   const maximumSupport = computeCommitteeWeightBetweenSlots(
     ctx,
     store,
@@ -702,7 +716,8 @@ export function isOneConfirmed(
   // Spec: is_one_confirmed(store, balance_source, block_root)
   // Compare actual support for this block against the computed LMD-GHOST safety threshold.
   const support =
-    BigInt(getAttestationScore(ctx, cache, balanceSource, blockRoot, sourceKey)) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
+    BigInt(getAttestationScore(ctx, store, cache, balanceSource, blockRoot, sourceKey)) *
+    EFFECTIVE_BALANCE_INCREMENT_BIGINT;
   const {threshold, proposerScore, maximumSupport, supportDiscount, adversarialWeight} = computeSafetyThreshold(
     ctx,
     store,
@@ -751,7 +766,7 @@ export function getCurrentTargetScore(
   const targetState = getCurrentEpochState(ctx, store, cache);
   if (!target || !targetState) return 0;
   const balances = getZeroInactiveBalances({state: targetState, balances: targetState.effectiveBalanceIncrements});
-  const activeIndices = targetState.getCurrentShuffling().activeIndices;
+  const activeIndices = getActiveIndices(store.shufflingGetter, targetState);
   const equivocating = ctx.getEquivocatingIndices();
 
   // Group validators by (voteRoot, voteEpoch) to avoid per-validator getCheckpointForBlock calls.
@@ -809,7 +824,7 @@ export function computeHonestFfgSupportForCurrentTarget(
   if (!targetState) return 0n;
   const targetBalanceSource = {state: targetState, balances: targetState.effectiveBalanceIncrements};
   const totalActiveBalance =
-    BigInt(getTotalActiveBalance(targetBalanceSource, cache)) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
+    BigInt(getTotalActiveBalance(store, targetBalanceSource, cache)) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
   const ffgSupport = BigInt(getCurrentTargetScore(ctx, store, cache)) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
   const tillNowFFGWeight = computeCommitteeWeightBetweenSlots(
     ctx,
@@ -849,8 +864,9 @@ export function willNoConflictingCheckpointBeJustified(
   const targetState = getCurrentEpochState(ctx, store, cache);
   if (!targetState) return false;
   const totalActiveBalance =
-    BigInt(getTotalActiveBalance({state: targetState, balances: targetState.effectiveBalanceIncrements}, cache)) *
-    EFFECTIVE_BALANCE_INCREMENT_BIGINT;
+    BigInt(
+      getTotalActiveBalance(store, {state: targetState, balances: targetState.effectiveBalanceIncrements}, cache)
+    ) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
   const honestSupport = computeHonestFfgSupportForCurrentTarget(ctx, store, cache);
   return 3n * honestSupport > 1n * totalActiveBalance;
 }
@@ -863,8 +879,9 @@ export function willCurrentTargetBeJustified(
   const targetState = getCurrentEpochState(ctx, store, cache);
   if (!targetState) return false;
   const totalActiveBalance =
-    BigInt(getTotalActiveBalance({state: targetState, balances: targetState.effectiveBalanceIncrements}, cache)) *
-    EFFECTIVE_BALANCE_INCREMENT_BIGINT;
+    BigInt(
+      getTotalActiveBalance(store, {state: targetState, balances: targetState.effectiveBalanceIncrements}, cache)
+    ) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
   const honestSupport = computeHonestFfgSupportForCurrentTarget(ctx, store, cache);
   return 3n * honestSupport >= 2n * totalActiveBalance;
 }

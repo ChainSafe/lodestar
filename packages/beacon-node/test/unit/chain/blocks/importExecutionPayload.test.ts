@@ -209,6 +209,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
       null,
       balances,
       () => balances,
+      () => null,
       () => null
     );
     const forkChoice = new ForkChoice(config, store, protoArray, validatorCount, null);

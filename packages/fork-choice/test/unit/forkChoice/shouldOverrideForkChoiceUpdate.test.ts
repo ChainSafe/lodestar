@@ -197,6 +197,7 @@ describe("Forkchoice / shouldOverrideForkChoiceUpdate", () => {
     previousSlotHead: genesisBlock.blockRoot,
     currentSlotHead: genesisBlock.blockRoot,
     stateGetter: () => null,
+    shufflingGetter: () => null,
   };
 
   /** Another block at the head slot from the same proposer, ie. a proposer equivocation */

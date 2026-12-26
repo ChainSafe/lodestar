@@ -164,6 +164,7 @@ describe.skip(`getAttestationsForBlock vc=${vc}`, () => {
         previousSlotHead: toHexString(finalizedCheckpoint.root),
         currentSlotHead: toHexString(finalizedCheckpoint.root),
         stateGetter: () => null,
+        shufflingGetter: () => null,
       };
       forkchoice = new ForkChoice(originalState.config, fcStore, protoArray, originalState.validators.length, null);
     },

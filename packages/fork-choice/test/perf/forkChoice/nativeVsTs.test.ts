@@ -62,6 +62,7 @@ function newStore(): IForkChoiceStore {
     previousSlotHead: genesisRoot,
     currentSlotHead: genesisRoot,
     stateGetter: () => null,
+    shufflingGetter: () => null,
   };
 }
 

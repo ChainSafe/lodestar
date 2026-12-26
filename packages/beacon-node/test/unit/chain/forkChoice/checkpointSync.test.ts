@@ -62,6 +62,7 @@ describe.each([
       {nativeForkChoice},
       (_checkpoint, state) => state.getEffectiveBalanceIncrementsZeroInactive(),
       () => null,
+      () => null,
       null
     );
     return {forkChoice, checkpoint};

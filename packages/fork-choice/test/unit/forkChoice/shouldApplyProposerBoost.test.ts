@@ -28,6 +28,7 @@ const SIBLING_ROOT = "0xsibling";
 function mockStateEmptyCommittee(): IBeaconStateView {
   return {
     getBeaconCommitteeCountPerSlot: () => 1,
+    getShufflingDecisionRoot: () => "0x00",
     getBeaconCommittee: () => Uint32Array.from([]),
     effectiveBalanceIncrements: new Uint16Array(Array(VALIDATOR_COUNT).fill(BALANCE_INCREMENT)),
   } as unknown as IBeaconStateView;
