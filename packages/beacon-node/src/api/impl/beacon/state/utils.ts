@@ -189,7 +189,8 @@ export function filterStateValidatorsByStatus(
     uncachedIndices.set(toPubkeyHex(state.getValidator(i).pubkey), i);
   }
   for (const validator of validators) {
-    const validatorIndex = uncachedIndices.get(toPubkeyHex(validator.pubkey)) ?? state.getValidatorIndex(validator.pubkey);
+    const validatorIndex =
+      uncachedIndices.get(toPubkeyHex(validator.pubkey)) ?? state.getValidatorIndex(validator.pubkey);
     if (validatorIndex !== null) {
       responses.push(toValidatorResponse(validatorIndex, validator, state.getBalance(validatorIndex), currentEpoch));
     }
