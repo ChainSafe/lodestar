@@ -31,6 +31,7 @@ describe("fast confirmation pause/resume", () => {
         stateRoot: getStateRoot(genesisSlot),
         parentRoot,
         blockRoot: finalizedRoot,
+        targetRoot: finalizedRoot,
 
         justifiedEpoch: genesisEpoch,
         justifiedRoot: genesisRoot,
@@ -49,7 +50,7 @@ describe("fast confirmation pause/resume", () => {
         payloadStatus: PayloadStatus.FULL,
         timeliness: false,
         importedTimely: false,
-      } as Omit<ProtoBlock, "targetRoot">,
+      } as ProtoBlock,
       genesisSlot
     );
   }

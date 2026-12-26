@@ -240,11 +240,13 @@ describe.each([
     const anchorStateSlot = 3 * SLOTS_PER_EPOCH;
     const rootAt31 = new Uint8Array(32).fill(0xaa);
     const rootAt63 = new Uint8Array(32).fill(0xbb);
+    const rootAt64 = new Uint8Array(32).fill(0xcc);
 
     function initializeOffsetAnchor() {
       const anchorState = createState(anchorStateSlot);
       anchorState.cachedState.blockRoots.set(31, rootAt31);
       anchorState.cachedState.blockRoots.set(63, rootAt63);
+      anchorState.cachedState.blockRoots.set(64, rootAt64);
       anchorState.cachedState.latestBlockHeader.slot = anchorBlockSlot;
       anchorState.cachedState.latestBlockHeader.stateRoot = new Uint8Array(32).fill(1);
       const {forkChoice, checkpoint} = initialize(undefined, anchorState);
@@ -273,6 +275,10 @@ describe.each([
       forkChoice.updateTime(slot);
       return forkChoice.onBlock(block, state, 0, 0, slot, ExecutionStatus.PreMerge, DataAvailabilityStatus.PreData);
     }
+
+    it("keeps the real target root of the anchor block", () => {
+      expect(initializeOffsetAnchor().anchorBlock.targetRoot).toBe(toRootHex(rootAt64));
+    });
 
     it("resolves both dependent roots of the anchor block from the anchor state", () => {
       const {forkChoice, checkpoint, anchorBlock} = initializeOffsetAnchor();
@@ -550,13 +556,11 @@ describe.each([
         }
       });
 
-      it("keeps the real target root of blocks that current attestations can vote for", () => {
+      it("keeps the real target root of every block", () => {
         const forkChoice = initializeUnfinalized();
-        const anchorEpoch = computeEpochAtSlot(stateSlot);
-        for (const block of forkChoice.forwarditerateAncestorBlocks().slice(0, -1)) {
-          const epoch = computeEpochAtSlot(block.slot);
-          if (epoch < anchorEpoch - 1) continue;
-          expect(block.targetRoot, `slot ${block.slot}`).toBe(toRootHex(rootAt(computeStartSlotAtEpoch(epoch))));
+        for (const block of forkChoice.forwarditerateAncestorBlocks()) {
+          const targetSlot = computeStartSlotAtEpoch(computeEpochAtSlot(block.slot));
+          expect(block.targetRoot, `slot ${block.slot}`).toBe(toRootHex(rootAt(targetSlot)));
         }
       });
 
