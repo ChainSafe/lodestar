@@ -48,6 +48,9 @@ export const platabergetChainConfig: ChainConfig = {
   // Heze
   HEZE_FORK_VERSION: b("0x90000000"),
   HEZE_FORK_EPOCH: Infinity,
+  // Izar
+  IZAR_FORK_VERSION: b("0xa0000000"),
+  IZAR_FORK_EPOCH: Infinity,
 
   // Deposit contract
   // ---------------------------------------------------------------
