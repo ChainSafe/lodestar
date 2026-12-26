@@ -19,6 +19,7 @@ const max_stack_aggregate_pubkeys = 512;
 
 const State = struct {
     cache: PubkeyCache = undefined,
+    xmss_cache: state_transition.XmssPubkeyCache = undefined,
     initialized: bool = false,
     control_env: napi.c.napi_env = null,
 
@@ -26,6 +27,7 @@ const State = struct {
         if (self.initialized) return;
 
         self.cache = try PubkeyCache.initCapacity(cache_allocator, js.io(), default_initial_capacity);
+        self.xmss_cache = .init(cache_allocator, js.io());
         self.initialized = true;
         self.control_env = env.env;
     }
@@ -35,11 +37,12 @@ const State = struct {
     pub fn deinit(self: *State) void {
         if (!self.initialized) return;
         self.cache.deinit();
+        self.xmss_cache.deinit();
         self.initialized = false;
         self.control_env = null;
     }
 
-    fn requireControlEnvironment(self: *const State, env: napi.Env) !void {
+    pub fn requireControlEnvironment(self: *const State, env: napi.Env) !void {
         if (self.control_env == null or self.control_env != env.env) {
             return error.PubkeyCacheControlEnvironmentOnly;
         }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import {parentPort, workerData} from "node:worker_threads";
 
-export type IsolationScenario = "blst" | "pubkeys";
+export type IsolationScenario = "blst" | "pubkeys" | "xmssPubkeys";
 
 assert(parentPort);
 switch (workerData) {
@@ -26,6 +26,18 @@ switch (workerData) {
       pubkey: pubkeyCache.getOrThrow(0).toBytes(),
       reset: capture(() => pubkeyCache.reset()),
       save: capture(() => pubkeyCache.save("")),
+    });
+    break;
+  }
+  case "xmssPubkeys": {
+    const {xmssPubkeyCache} = await import("../../src/pubkeys.js");
+    const {xmssVerifyMany} = await import("../../src/xmss.js");
+    const {readXmssSets} = await import("./xmss.js");
+    const [{message, signature}] = readXmssSets("known_answer");
+    parentPort.postMessage({
+      pubkey: xmssPubkeyCache.getOrThrow(0),
+      reset: capture(() => xmssPubkeyCache.reset()),
+      valid: xmssVerifyMany([{index: 0, message, signature}]),
     });
     break;
   }

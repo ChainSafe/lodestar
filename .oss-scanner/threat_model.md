@@ -26,6 +26,46 @@ engines or signers have different authority from arbitrary peers. Identify the
 actual trust boundary crossed. Do not assume a public key-manager API or a
 malicious operator without demonstrating a supported deployment path.
 
+## Experimental leanXMSS signing and verification
+
+`src/lean_xmss` uses `src/keccak` for key generation, signing and verification.
+[`@lodestar/native/xmss`](../bindings/src/xmss.d.ts) exposes these operations
+and the persistent signer in `src/lean_xmss_signer` to Node.js. Lodestar's
+validator client and network handlers do not yet call these bindings.
+
+Treat public keys, messages and signatures supplied for verification as
+untrusted, including each entry in a batch. For signing, the caller supplies
+a trusted public key, seed and private local directory. When importing leaf
+history, the caller must verify the key, chain and completeness of the history.
+Check typed array lengths, ownership and lifetime at the NAPI boundary.
+
+Indexed verification uses the process-wide XMSS validator registry in
+[`@lodestar/native/pubkeys`](../bindings/src/pubkeys.d.ts). Only trusted callers
+may populate it. Ordinary bulk sync trusts the cached prefix. Only the Zig
+`syncIzarUpgrade` path can reconcile different keys at an existing index. It
+requires matched pre- and post-upgrade records with a common BLS history.
+When one key matches the legacy derivation, duty lookups prefer the other
+key and both keys resolve to the same candidate index. Check the exact key
+and index against the queried state. For slashings, pass the state's explicit key.
+
+The [beacon node verifier](../packages/beacon-node/src/chain/xmss/verifier.ts)
+copies signature and key views before queueing work. Workers resolve indices
+at verification time. A queue rejection, missing key or worker failure says
+nothing about signature validity. Only a completed verification can return
+an invalid signature result.
+
+The persistent signer must durably reserve a leaf before signing with it.
+A crash can waste leaves. It must never make them available again. The
+directory lock coordinates callers using that directory. Restoring an old
+history or running two copies of the directory can still cause leaf reuse.
+The Node.js signer manages reservations. Callers of the raw Zig signing APIs
+must manage their own reservations.
+
+The tree cache is rebuildable and each subtree is checked against the trusted
+public key. Leaf history is the only record of reservations. Its checksum
+detects accidental corruption but cannot establish freshness. See the
+[signer operating notes](../src/lean_xmss_signer/README.md).
+
 ## Security objectives
 
 - Preserve consensus safety and liveness: reject invalid blocks, attestations,

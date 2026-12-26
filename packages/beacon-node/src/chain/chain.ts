@@ -150,6 +150,7 @@ import {PersistentCheckpointStateCache} from "./stateCache/persistentCheckpoints
 import {CheckpointStateCache} from "./stateCache/types.js";
 import {validateApiProposerSlashing} from "./validation/proposerSlashing.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
+import {IXmssVerifier, XmssMultiThreadWorkerPool, XmssSingleThreadVerifier} from "./xmss/index.js";
 
 /**
  * The maximum number of cached produced results to keep in memory.
@@ -193,6 +194,7 @@ export class BeaconChain implements IBeaconChain {
   readonly anchorStateLatestBlockSlot: Slot;
 
   readonly bls: IBlsVerifier;
+  readonly xmss: IXmssVerifier;
   readonly forkChoice: IForkChoice;
   readonly clock: IClock;
   readonly emitter: ChainEventEmitter;
@@ -357,7 +359,10 @@ export class BeaconChain implements IBeaconChain {
     this.executionBuilder = executionBuilder;
     const signal = this.abortController.signal;
     const emitter = new ChainEventEmitter();
-    // by default, verify signatures on both main threads and worker threads
+    this.xmss =
+      opts.xmssWorkerCount === 0
+        ? new XmssSingleThreadVerifier({metrics})
+        : new XmssMultiThreadWorkerPool(opts, {logger, metrics});
     const bls = opts.blsVerifyAllMainThread
       ? new BlsSingleThreadVerifier({metrics})
       : new BlsMultiThreadWorkerPool(opts, {logger, metrics});
@@ -635,7 +640,7 @@ export class BeaconChain implements IBeaconChain {
   async close(): Promise<void> {
     this.builderApiClient.close();
     await this.archiveStore.close();
-    await this.bls.close();
+    await Promise.all([this.bls.close(), this.xmss.close()]);
 
     // Since we don't persist unfinalized fork-choice,
     // we can abort any ongoing unfinalized block writes.

@@ -19,6 +19,10 @@
       "types": "./src/bls-verifier.d.ts",
       "import": "./src/bls-verifier.js"
     },
+    "./xmss": {
+      "types": "./src/xmss.d.ts",
+      "import": "./src/xmss.js"
+    },
     "./pubkeys": {
       "types": "./src/pubkeys.d.ts",
       "import": "./src/pubkeys.js"
