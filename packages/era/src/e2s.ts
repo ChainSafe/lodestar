@@ -1,7 +1,7 @@
 import type {FileHandle} from "node:fs/promises";
 import {Slot} from "@lodestar/types";
 import {byteArrayEquals} from "@lodestar/utils";
-import {readInt48, readUint16, readUint32, writeInt48, writeUint16, writeUint32} from "./util.js";
+import {readInt64, readUint16, readUint32, writeInt64, writeUint16, writeUint32} from "./util.js";
 
 /**
  * Known entry types in an E2Store (.e2s) file along with their exact 2-byte codes.
@@ -106,7 +106,7 @@ export async function readSlotIndex(fh: FileHandle, offset: number): Promise<Slo
   const recordEnd = offset;
   const countBuffer = new Uint8Array(8);
   await fh.read(countBuffer, 0, 8, recordEnd - 8);
-  const count = readInt48(countBuffer, 0);
+  const count = readInt64(countBuffer, 0);
 
   const recordStart = recordEnd - (8 * count + 24);
 
@@ -128,11 +128,11 @@ export async function readSlotIndex(fh: FileHandle, offset: number): Promise<Slo
   }
 
   // Parse start slot from payload
-  const startSlot = readInt48(entry.data, 0);
+  const startSlot = readInt64(entry.data, 0);
 
   const offsets: number[] = [];
   for (let i = 0; i < count; i++) {
-    offsets.push(readInt48(entry.data, 8 * i + 8));
+    offsets.push(readInt64(entry.data, 8 * i + 8));
   }
 
   return {
@@ -164,15 +164,15 @@ export function serializeSlotIndex(slotIndex: SlotIndex): Uint8Array {
   const payload = new Uint8Array(count * 8 + 16);
 
   // startSlot
-  writeInt48(payload, 0, slotIndex.startSlot);
+  writeInt64(payload, 0, slotIndex.startSlot);
 
   // offsets
   let off = 8;
   for (let i = 0; i < count; i++, off += 8) {
-    writeInt48(payload, off, slotIndex.offsets[i]);
+    writeInt64(payload, off, slotIndex.offsets[i]);
   }
 
   // trailing count
-  writeInt48(payload, 8 + count * 8, count);
+  writeInt64(payload, 8 + count * 8, count);
   return payload;
 }
