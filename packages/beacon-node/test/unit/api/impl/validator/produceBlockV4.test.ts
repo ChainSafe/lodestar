@@ -5,7 +5,11 @@ import {BUILDER_INDEX_SELF_BUILD, ForkName, MAX_EXECUTION_PAYMENT} from "@lodest
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {gloas, ssz} from "@lodestar/types";
 import {defer, fromHex, toRootHex} from "@lodestar/utils";
-import {EngineBlockSelectionReason, getValidatorApi} from "../../../../../src/api/impl/validator/index.js";
+import {
+  BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS,
+  EngineBlockSelectionReason,
+  getValidatorApi,
+} from "../../../../../src/api/impl/validator/index.js";
 import {defaultApiOptions} from "../../../../../src/api/options.js";
 import {BlockType, ProduceFullGloas} from "../../../../../src/chain/produceBlock/produceBlockBody.js";
 import {validateBuilderApiExecutionPayloadBid} from "../../../../../src/execution/builder/validateBid.js";
@@ -394,8 +398,115 @@ describe("api/validator - produceBlockV4", () => {
       builderConfig: {minBid: 0n, builderBoostFactor: 100n, builders: [entry]},
     });
 
+    const expectedBidCutoffMs =
+      config.getSlotComponentDurationMs(ForkName.gloas, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS) - 100;
+    expect(modules.chain.builderApiClient.getExecutionPayloadBids).toHaveBeenCalledWith(
+      [entry],
+      slot,
+      expect.any(Uint8Array),
+      expect.any(Uint8Array),
+      expect.any(Uint8Array),
+      expectedBidCutoffMs
+    );
     expect(modules.chain.produceBlock).toHaveBeenCalledWith(expect.objectContaining({builderBid}));
     expect(block).toEqual(bidBlock);
+  });
+
+  it("selects a builder API bid that arrives right after the advertised deadline of a late proposal", async () => {
+    vi.useFakeTimers();
+    try {
+      const builderUrl = "https://builder.example.com";
+      const entry = {
+        url: new TextEncoder().encode(builderUrl),
+        auth: ssz.gloas.SignedBuilderRequestAuth.defaultValue(),
+        builderPubkeys: [],
+        maxExecutionPayment: 0n,
+        minBid: 0n,
+        builderBoostFactor: 100n,
+      };
+      const apiBid = ssz.gloas.SignedExecutionPayloadBid.defaultValue();
+      apiBid.message.value = 2;
+      apiBid.message.builderIndex = 7;
+      const apiBidsDeferred =
+        defer<{url: string; entry: typeof entry; signedBid: typeof apiBid; receivedMs: number}[]>();
+
+      (modules.chain.builderApiClient as {bidDeadline: number}).bidDeadline = 500;
+      modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
+      modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
+      modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
+      vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+      modules.chain.builderApiClient.getExecutionPayloadBids.mockReturnValue(apiBidsDeferred.promise);
+
+      // Start 200 ms before the race cutoff (100 ms before the advertised bid cutoff)
+      const raceCutoffMs = config.getSlotComponentDurationMs(ForkName.gloas, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
+      vi.mocked(modules.chain.clock.msFromSlot).mockReturnValue(raceCutoffMs - 200);
+
+      const blockPromise = api.produceBlockV4({
+        slot,
+        randaoReveal,
+        graffiti,
+        feeRecipient,
+        includePayload: false,
+        builderConfig: {minBid: 0n, builderBoostFactor: 100n, builders: [entry]},
+      });
+
+      // The builder used all of its time, the response arrives 10 ms after the deadline
+      await vi.advanceTimersByTimeAsync(110);
+      apiBidsDeferred.resolve([{url: builderUrl, entry, signedBid: apiBid, receivedMs: raceCutoffMs - 90}]);
+
+      const {data: block} = await blockPromise;
+
+      expect(modules.chain.produceBlock).toHaveBeenCalledWith(expect.objectContaining({builderBid: apiBid}));
+      expect(block).toEqual(bidBlock);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses a pooled p2p bid ahead of the race cutoff if a builder does not respond to a late proposal", async () => {
+    vi.useFakeTimers();
+    try {
+      const entry = {
+        url: new TextEncoder().encode("https://builder.example.com"),
+        auth: ssz.gloas.SignedBuilderRequestAuth.defaultValue(),
+        builderPubkeys: [],
+        maxExecutionPayment: 0n,
+        minBid: 0n,
+        builderBoostFactor: 100n,
+      };
+
+      (modules.chain.builderApiClient as {bidDeadline: number}).bidDeadline = 500;
+      modules.chain.builderCircuitBreaker.isActive.mockReturnValue(false);
+      modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));
+      modules.chain.getHeadState.mockReturnValue({getBeaconProposer: () => 1} as never);
+      vi.spyOn(modules.chain.pubkeyCache, "getOrThrow").mockReturnValue({toBytes: () => new Uint8Array(48)} as never);
+      modules.chain.builderApiClient.getExecutionPayloadBids.mockReturnValue(defer<never[]>().promise);
+      // Start 200 ms before the race cutoff, the builder is given up 50 ms before it
+      const raceCutoffMs = config.getSlotComponentDurationMs(ForkName.gloas, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
+      vi.mocked(modules.chain.clock.msFromSlot).mockReturnValue(raceCutoffMs - 200);
+
+      const blockPromise = api.produceBlockV4({
+        slot,
+        randaoReveal,
+        graffiti,
+        feeRecipient,
+        includePayload: false,
+        builderConfig: {minBid: 0n, builderBoostFactor: 100n, builders: [entry]},
+      });
+
+      await vi.advanceTimersByTimeAsync(149);
+      expect(modules.chain.produceBlock).not.toHaveBeenCalledWith(expect.objectContaining({builderBid}));
+
+      await vi.advanceTimersByTimeAsync(1);
+      const {data: block} = await blockPromise;
+
+      expect(modules.chain.produceBlock).toHaveBeenCalledWith(expect.objectContaining({builderBid}));
+      expect(block).toEqual(bidBlock);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   });
 
   it("counts a builder API bid's execution payment only up to its entry cap", async () => {

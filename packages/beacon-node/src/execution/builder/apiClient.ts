@@ -103,14 +103,16 @@ export class BuilderApiClient {
   /**
    * Fan out bid requests to the builders named by the entries, one request per unique
    * `(url, auth.message.data)` pair. Errors and empty responses (204) are logged and filtered
-   * out so a single unresponsive builder never fails block production.
+   * out so a single unresponsive builder never fails block production. Builders are given `bidDeadline`
+   * over HTTP, capped at the time left until `cutoffMs` into the slot.
    */
   async getExecutionPayloadBids(
     entries: routes.validator.BuilderEntry[],
     slot: Slot,
     parentHash: Root,
     parentRoot: Root,
-    proposerPubkey: BLSPubkey
+    proposerPubkey: BLSPubkey,
+    cutoffMs: number
   ): Promise<BuilderApiBid[]> {
     const seenRequests = new Set<string>();
     const requests: {url: BuilderUrl; entry: routes.validator.BuilderEntry}[] = [];
@@ -173,6 +175,10 @@ export class BuilderApiClient {
         this.metrics?.builderApi.bidRequests.inc();
         try {
           const client = await this.getOrCreateClient(url, proposerPubkey, entry.auth);
+          // Creating a client may wait for the auth signature check, the builder gets the time left after it.
+          // Past the cutoff nothing waits for the bid, it is only used if no other block could be produced
+          const msToCutoff = Math.floor(cutoffMs - this.clock.msFromSlot(slot));
+          const timeoutMs = msToCutoff > 0 ? Math.min(this.bidDeadline, msToCutoff) : this.bidDeadline;
           const res = await client.getExecutionPayloadBid(
             {
               slot,
@@ -181,10 +187,10 @@ export class BuilderApiClient {
               proposerPubkey,
               requestAuth: entry.auth,
               dateMilliseconds: Date.now(),
-              timeoutMs: this.bidDeadline,
+              timeoutMs,
             },
             // Event loop lag must not discard bids that arrived in time
-            {timeoutMs: this.bidDeadline + BUILDER_BID_LAG_BUFFER_MS}
+            {timeoutMs: timeoutMs + BUILDER_BID_LAG_BUFFER_MS}
           );
           const signedBid = res.value();
           if (signedBid === undefined) {

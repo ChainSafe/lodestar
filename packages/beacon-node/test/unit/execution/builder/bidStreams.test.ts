@@ -146,7 +146,8 @@ describe("execution/builder/bidStreams", () => {
         ctx.slot,
         ctx.parentHash,
         ctx.parentRoot,
-        ctx.proposerPubkey
+        ctx.proposerPubkey,
+        2000
       );
       return bids.map(({signedBid}) => signedBid.message.value);
     };
