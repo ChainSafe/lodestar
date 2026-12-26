@@ -2064,7 +2064,7 @@ export class ForkChoice implements IForkChoice {
     blockRootHex: string,
     targetEpoch: Epoch,
     attDataRoot: string,
-    // forceImport attestation even if too old, mostly used in spec tests
+    // Import the attestation even if too old, used for attestations from blocks
     forceImport?: boolean
   ): void {
     // There is no point in processing an attestation with an empty bitfield. Reject
@@ -2081,8 +2081,22 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
+    // Attestation must be from the current or previous epoch. Not part of the cached validation because
+    // attestations from blocks with the same data are exempt.
+    const currentEpoch = computeEpochAtSlot(this.fcStore.currentSlot);
+    if (!forceImport && targetEpoch + 1 < currentEpoch) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {
+          code: InvalidAttestationCode.PAST_EPOCH,
+          attestationEpoch: targetEpoch,
+          currentEpoch,
+        },
+      });
+    }
+
     if (!this.validatedAttestationDatas.has(attDataRoot)) {
-      this.validateAttestationData(indexedAttestation.data, slot, blockRootHex, targetEpoch, attDataRoot, forceImport);
+      this.validateAttestationData(indexedAttestation.data, slot, blockRootHex, targetEpoch, attDataRoot);
     }
   }
 
@@ -2091,30 +2105,16 @@ export class ForkChoice implements IForkChoice {
     slot: Slot,
     beaconBlockRootHex: string,
     targetEpoch: Epoch,
-    attDataRoot: string,
-    // forceImport attestation even if too old, mostly used in spec tests
-    forceImport?: boolean
+    attDataRoot: string
   ): void {
     const epochNow = computeEpochAtSlot(this.fcStore.currentSlot);
     const targetRootHex = toRootHex(attestationData.target.root);
 
-    // Attestation must be from the current of previous epoch.
     if (targetEpoch > epochNow) {
       throw new ForkChoiceError({
         code: ForkChoiceErrorCode.INVALID_ATTESTATION,
         err: {
           code: InvalidAttestationCode.FUTURE_EPOCH,
-          attestationEpoch: targetEpoch,
-          currentEpoch: epochNow,
-        },
-      });
-    }
-
-    if (!forceImport && targetEpoch + 1 < epochNow) {
-      throw new ForkChoiceError({
-        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
-        err: {
-          code: InvalidAttestationCode.PAST_EPOCH,
           attestationEpoch: targetEpoch,
           currentEpoch: epochNow,
         },

@@ -21770,7 +21770,7 @@
 - name: validate_target_epoch_against_current_time#phase0
   sources:
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
-      search: // Attestation must be from the current of previous epoch.
+      search: // Attestation must be from the current or previous epoch.
   spec: |
     <spec fn="validate_target_epoch_against_current_time" fork="phase0" hash="3d71a97e">
     def validate_target_epoch_against_current_time(store: Store, attestation: Attestation) -> None:
