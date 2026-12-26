@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {expect, it} from "vitest";
 import {config} from "@lodestar/config/default";
-import {ACTIVE_PRESET} from "@lodestar/params";
+import {ACTIVE_PRESET, PresetName} from "@lodestar/params";
 import {bigIntToBytes, loadYaml} from "@lodestar/utils";
 import {computeColumnsForCustodyGroup, getCustodyGroups} from "../../../src/util/dataColumns.js";
 import {ethereumConsensusSpecsTests} from "../specTestVersioning.js";
@@ -59,25 +59,61 @@ function runNetworkingFnTests(testHandler: string, testSuite: string, testSuiteD
   }
 }
 
-/** Matched against `<handler>/<testCase>` */
+/** Matched against `<fork>/<testCase>` */
 const skippedGossipTests: RegExp[] = [
-  // Lodestar marks the proposer of every imported block as seen, so a block reusing the slot and proposer of
-  // its anchor parent is ignored as a repeat proposal before the parent slot check rejects it
-  /^gossip_beacon_block\/gossip_beacon_block__reject_slot_not_higher_than_parent$/,
+  // Broken vectors, to be fixed in consensus-specs
+
+  // The block that is marked as failed is valid, see https://github.com/ethereum/consensus-specs/pull/6097
+  /gossip_beacon_(attestation|aggregate_and_proof)__reject_block_failed_validation$/,
+  /gossip_beacon_block__(ignore|reject)_parent_consensus_failed_execution_(known|not_verified)$/,
+  /^(phase0|altair|bellatrix|fulu)\/.+__reject_parent_failed_validation$/,
+  // The finalized checkpoint is made up: the finalized block does not exist or a chain cannot finalize that early, see
+  // https://github.com/ethereum/consensus-specs/pull/6099
+  /gossip_beacon_(attestation|aggregate_and_proof)__ignore_finalized_not_ancestor$/,
+  /gossip_beacon_block__(ignore_slot_not_greater_than_finalized|reject_finalized_checkpoint_not_ancestor)$/,
+  /gossip_data_column_sidecar__(ignore_not_later_than_finalized_slot|reject_non_ancestor_finalized_checkpoint)$/,
+  /gossip_execution_payload_envelope__ignore_pre_finalized$/,
+  // The finalized checkpoint is made up, or the setup already imports the payload that is also sent as a message, most
+  // vectors do both, see https://github.com/ethereum/consensus-specs/pull/6098 and
+  // https://github.com/ethereum/consensus-specs/pull/6099
+  /gossip_execution_payload_bid__/,
+  // The state and the blocks are from Gloas but at slots before the fork, see
+  // https://github.com/ethereum/consensus-specs/pull/5932
+  /gossip_proposer_preferences__(ignore_pre_gloas_epoch|valid_at_gloas_fork_epoch)$/,
+
+  // Lodestar bugs
+
+  // `SeenAttesters` only allows the last 2 epochs, but 32 slots are 4 epochs with the minimal preset
+  ...(ACTIVE_PRESET === PresetName.minimal ? [/gossip_beacon_attestation__valid_within_clock_disparity_old$/] : []),
+
+  // Deliberate deviations
+
+  // The bid arrives when its slot is already over and nobody can use it anymore. Lodestar ignores it, the proposer
+  // preferences of a slot are dropped once the slot is over.
+  /gossip_execution_payload_bid__valid_slot_at_upper_disparity$/,
+  // The block reuses the slot and proposer of its parent. Lodestar marks the proposer of every imported block as seen,
+  // so the block is ignored as a repeat proposal before the parent slot check rejects it. Before Deneb, the vector also
+  // hits a Lodestar bug: `handleValidBeaconBlock` throws a TypeError, so blocks from gossip are never imported.
+  /gossip_beacon_block__reject_slot_not_higher_than_parent$/,
+  // Lodestar ignores sync committee messages for an unknown block ahead of the spec, and these vectors sign the zero
+  // root, see https://github.com/ChainSafe/lodestar/pull/10842 and https://github.com/ethereum/consensus-specs/pull/4015
+  /gossip_sync_committee_(message|contribution_and_proof)__(?!missed_period_boundary_slot$)/,
   // A slot or epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the message is rejected instead of ignored.
-  // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241
-  /^gossip_voluntary_exit\/gossip_voluntary_exit__ignore_far_future_epoch$/,
-  /^(gossip_(?:beacon_block|beacon_aggregate_and_proof|sync_committee_message))\/\1__ignore_far_future_slot$/,
-  // The pinned vectors sign the zero root, which is ignored as an unknown block. Unskip with the spec release
-  // whose vectors sign a known block.
-  /^gossip_sync_committee_(message|contribution_and_proof)\//,
+  // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241 and
+  // https://github.com/ChainSafe/lodestar/pull/10861
+  /__ignore_far_future_(slot|epoch)$/,
+  // Lodestar ignores attestations more than `maxSkipSlots` (32) after their head block, which only the epoch window of
+  // the mainnet preset allows, see https://github.com/ChainSafe/lodestar/pull/5390
+  ...(ACTIVE_PRESET === PresetName.mainnet
+    ? [/gossip_beacon_(attestation|aggregate_and_proof)__accepts_(first|last)_slot_/]
+    : []),
 ];
 
 const networking: TestRunnerCustom = (fork, testHandler, testSuite, testSuiteDirpath) => {
   if (isGossipValidationHandler(testHandler)) {
     for (const testCaseName of readdirSyncSpec(testSuiteDirpath)) {
       const testCaseDir = path.join(testSuiteDirpath, testCaseName);
-      const skip = skippedGossipTests.some((skippedMatch) => `${testHandler}/${testCaseName}`.match(skippedMatch));
+      const skip = skippedGossipTests.some((skippedMatch) => `${fork}/${testCaseName}`.match(skippedMatch));
       it.skipIf(skip)(
         testCaseName,
         async () => {

@@ -94,14 +94,12 @@ export const defaultSkipOpts: SkipOpts = {
     /^(deneb|electra)\/fork_choice\/on_block\/pyspec_tests\/invalid_(incorrect_proof|data_unavailable|wrong_blobs_length|wrong_proofs_length)$/,
   ],
   skippedRunners: [],
-  // Gossip handlers not implemented in the spec runner.
   skippedHandlers: [
+    // Lodestar does not follow the head before Fulu, the validation of blob sidecars was removed in
+    // https://github.com/ChainSafe/lodestar/pull/9957
     "gossip_blob_sidecar",
-    "gossip_data_column_sidecar",
+    // Lodestar does not support partial data columns, unskip it when cell level DAS is ready
     "gossip_partial_data_column_sidecar",
-    "gossip_execution_payload_bid",
-    "gossip_payload_attestation_message",
-    "gossip_proposer_preferences",
   ],
 };
 
