@@ -678,9 +678,10 @@ export function getBeaconBlockApi(
           };
         }
 
-        // Needs the root of the previous slot as well, block_roots repeats the previous root for an empty slot
-        if (slot > 0 && slot < head.slot && head.slot < slot + SLOTS_PER_HISTORICAL_ROOT) {
-          const state = chain.getHeadState();
+        // Needs the root of the previous slot as well, block_roots repeats the previous root for an empty slot.
+        // The head state can be a checkpoint state ahead of the head block, it holds the roots of its own window.
+        const state = slot > 0 && slot < head.slot ? chain.getHeadState() : null;
+        if (state !== null && state.slot < slot + SLOTS_PER_HISTORICAL_ROOT) {
           const root = state.getBlockRootAtSlot(slot);
           if (byteArrayEquals(root, state.getBlockRootAtSlot(slot - 1))) {
             throw new ApiError(404, `No block found for slot ${slot}`);

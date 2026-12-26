@@ -31,6 +31,7 @@ describe("getBlockRoot", () => {
     });
     modules.forkChoice.getFinalizedBlock.mockReturnValue(generateProtoBlock({slot: 8}));
     modules.chain.getHeadState.mockReturnValue({
+      slot: 10,
       getBlockRootAtSlot: vi.fn((slot: number) => (slot === 0 ? slotZeroRoot : Buffer.alloc(32, slot))),
     } as never);
   });
@@ -124,9 +125,24 @@ describe("getBlockRoot", () => {
     expect(getRootHex(res)).not.toBe(toRootHex(slotZeroRoot));
   });
 
+  it("uses the slow path if the previous slot is outside the window of a head state ahead of the head block", async () => {
+    // A checkpoint state dialed forward past the head block no longer holds the root of the oldest slot of the head
+    const headSlot = 10 + SLOTS_PER_HISTORICAL_ROOT;
+    modules.forkChoice.getHead.mockReturnValue(generateProtoBlock({slot: headSlot, blockRoot: headRoot}));
+    modules.chain.getHeadState.mockReturnValue({slot: headSlot + 1, getBlockRootAtSlot: vi.fn()} as never);
+    const block = generateSignedBlockAtSlot(11);
+    modules.chain.getCanonicalBlockAtSlot.mockResolvedValue({block, executionOptimistic: false, finalized: true});
+
+    await api.getBlockRoot({blockId: 11});
+
+    expect(modules.chain.getHeadState().getBlockRootAtSlot).not.toHaveBeenCalled();
+    expect(modules.chain.getCanonicalBlockAtSlot).toHaveBeenCalledWith(11);
+  });
+
   it("loads a slot older than the historical root window from the block archive", async () => {
     const slot = 10 + SLOTS_PER_HISTORICAL_ROOT;
     modules.forkChoice.getHead.mockReturnValue(generateProtoBlock({slot, blockRoot: headRoot}));
+    modules.chain.getHeadState.mockReturnValue({slot, getBlockRootAtSlot: vi.fn()} as never);
     const block = generateSignedBlockAtSlot(1);
     modules.chain.getCanonicalBlockAtSlot.mockResolvedValue({block, executionOptimistic: true, finalized: true});
 
