@@ -1353,7 +1353,8 @@ pub fn loadOtherState(
         new_state,
         old_cached_state.config,
         old_cached_state.epoch_cache.builder_deposit_signature_cache,
-        true,
+        // The XMSS keys of all branches are cached
+        new_state.forkSeq().lt(.izar),
     );
     new_cached_state_initialized = true;
 
