@@ -7,13 +7,14 @@ import {
   BLSPubkey,
   BuilderIndex,
   Epoch,
+  PubkeyHex,
   RootHex,
   Slot,
   ValidatorIndex,
   getValidatorStatus,
   phase0,
 } from "@lodestar/types";
-import {fromHex, isRootHex, toHex} from "@lodestar/utils";
+import {byteArrayEquals, fromHex, isRootHex, toHex, toPubkeyHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../chain/index.js";
 import {GENESIS_EPOCH} from "../../../../constants/index.js";
 import {IBeaconSync} from "../../../../sync/index.js";
@@ -181,12 +182,15 @@ export function filterStateValidatorsByStatus(
 ): routes.beacon.ValidatorResponse[] {
   const responses: routes.beacon.ValidatorResponse[] = [];
   const validators = state.getValidatorsByStatus(new Set(statuses), currentEpoch);
+  // The cache does not have the last validators of the state if they are not activated
+  const uncachedIndices = new Map<PubkeyHex, ValidatorIndex>();
+  for (let i = pubkeyCache.size; i < state.validatorCount; i++) {
+    uncachedIndices.set(toPubkeyHex(state.getValidator(i).pubkey), i);
+  }
   for (const validator of validators) {
-    const resp = getStateValidatorIndex(validator.pubkey, state, pubkeyCache);
-    if (resp.valid) {
-      responses.push(
-        toValidatorResponse(resp.validatorIndex, validator, state.getBalance(resp.validatorIndex), currentEpoch)
-      );
+    const validatorIndex = pubkeyCache.getIndex(validator.pubkey) ?? uncachedIndices.get(toPubkeyHex(validator.pubkey));
+    if (validatorIndex !== undefined && validatorIndex < state.validatorCount) {
+      responses.push(toValidatorResponse(validatorIndex, validator, state.getBalance(validatorIndex), currentEpoch));
     }
   }
   return responses;
@@ -227,7 +231,11 @@ export function getStateValidatorIndex(
   }
 
   // typeof id === Uint8Array
-  const validatorIndex = pubkeyCache.getIndex(id);
+  let validatorIndex = pubkeyCache.getIndex(id);
+  // The cache does not have the last validators of the state if they are not activated
+  for (let i = pubkeyCache.size; validatorIndex === null && i < state.validatorCount; i++) {
+    if (byteArrayEquals(state.getValidator(i).pubkey, id)) validatorIndex = i;
+  }
   if (validatorIndex === null) {
     return {valid: false, code: 404, reason: "Validator pubkey not found in state"};
   }

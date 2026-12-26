@@ -5,6 +5,7 @@ import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {
+  filterStateValidatorsByStatus,
   getBuilderIndexByPubkey,
   getStateBuilderIndex,
   getStateResponseWithRegen,
@@ -86,6 +87,17 @@ describe("beacon state api utils", () => {
       } else {
         expect.fail("validator index should be found - Uint8Array input");
       }
+    });
+
+    it("should find a validator that is not in the pubkey cache", () => {
+      const index = state.validatorCount - 1;
+      const {pubkey} = state.getValidator(index);
+      const smallerCache = {size: index - 1, getIndex: () => null} as unknown as typeof pubkeyCache;
+      expect(getStateValidatorIndex(pubkey, state, smallerCache)).toEqual({valid: true, validatorIndex: index});
+      expect(getStateValidatorIndex(new Uint8Array(48), state, smallerCache).valid).toBe(false);
+      const statuses = ["active", "pending", "exited", "withdrawal"];
+      const validators = filterStateValidatorsByStatus(statuses, state, smallerCache, 0);
+      expect(validators.map((validator) => validator.index)).toEqual([index - 1, index]);
     });
   });
 
