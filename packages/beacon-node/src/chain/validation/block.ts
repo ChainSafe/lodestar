@@ -12,7 +12,7 @@ import {
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from "@lodestar/types";
-import {byteArrayEquals, sleep, toRootHex} from "@lodestar/utils";
+import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
 import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
@@ -334,11 +334,13 @@ export async function validateGossipBlock(
 
   // Simple implementation of a pending block queue. Keeping the block here recycles the queue logic, and keeps the
   // gossip validation promise without any extra infrastructure.
-  // Do the sleep at the end, since regen and signature validation can already take longer than `msToBlockSlot`.
+  // Do the wait at the end, since regen and signature validation can already take longer than `msToBlockSlot`.
   const msToBlockSlot = computeTimeAtSlot(config, blockSlot, chain.genesisTime) * 1000 - Date.now();
   if (msToBlockSlot <= config.MAXIMUM_GOSSIP_CLOCK_DISPARITY && msToBlockSlot > 0) {
     // If block is between 0 and 500 ms early, hold it in a promise. Equivalent to a pending queue.
-    await sleep(msToBlockSlot);
+    // Wait for the clock instead of a timer. A timer can fire just before the slot starts, and the import would then
+    // fail with FUTURE_SLOT.
+    await chain.clock.waitForSlot(blockSlot);
   }
 
   // Check again after all async validation and the early-block delay so concurrent proposals cannot both pass
