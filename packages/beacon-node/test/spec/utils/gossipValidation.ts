@@ -432,7 +432,7 @@ export async function runGossipValidationTest(
       maxSkipSlots: undefined,
       blsVerifyAllMainThread: true,
       disableArchiveOnCheckpoint: true,
-      disableLightClientServerOnImportBlockHead: true,
+      disableLightClientServerCollection: true,
       disableOnBlockError: true,
       disablePrepareNextSlot: true,
       proposerBoost: true,

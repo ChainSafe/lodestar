@@ -63,7 +63,7 @@ export async function getNetworkForTest(
       blsVerifyAllMainThread: true,
       disableOnBlockError: true,
       disableArchiveOnCheckpoint: true,
-      disableLightClientServerOnImportBlockHead: true,
+      disableLightClientServerCollection: true,
       disablePrepareNextSlot: true,
       minSameMessageSignatureSetsToBatch: 32,
       archiveMode: ArchiveMode.Frequency,
