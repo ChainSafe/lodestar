@@ -12,18 +12,19 @@ import {defer} from "@lodestar/utils";
 import {getNodeApi} from "../../../../src/api/impl/node/index.js";
 import type {ApiModules} from "../../../../src/api/impl/types.js";
 import {defaultApiOptions} from "../../../../src/api/options.js";
-import {Libp2pEvent} from "../../../../src/constants/index.js";
+import {GoodByeReasonCode, Libp2pEvent} from "../../../../src/constants/index.js";
 import {NetworkCore} from "../../../../src/network/core/networkCore.js";
 import type {Discv5Worker} from "../../../../src/network/discv5/index.js";
 import type {LodestarDiscv5Opts} from "../../../../src/network/discv5/types.js";
-import {NetworkEventBus} from "../../../../src/network/events.js";
+import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
 import type {Eth2Gossipsub} from "../../../../src/network/gossip/gossipsub.js";
 import type {Libp2p} from "../../../../src/network/interface.js";
 import type {NetworkConfig} from "../../../../src/network/networkConfig.js";
 import {PeerDiscovery} from "../../../../src/network/peers/discover.js";
 import {type IReqRespBeaconNodePeerManager, PeerManager} from "../../../../src/network/peers/peerManager.js";
 import {PeersData} from "../../../../src/network/peers/peersData.js";
-import {PeerRpcScoreStore} from "../../../../src/network/peers/score/index.js";
+import {PeerAction, PeerRpcScoreStore} from "../../../../src/network/peers/score/index.js";
+import {ReqRespMethod} from "../../../../src/network/reqresp/types.js";
 import {LocalStatusCache} from "../../../../src/network/statusCache.js";
 import {type SubnetsService, computeNodeId} from "../../../../src/network/subnets/index.js";
 import {ClockStopped} from "../../../mocks/clock.js";
@@ -48,6 +49,7 @@ function createConnection(peerId: PeerId): Connection {
     status: "open",
     remotePeer: peerId,
     remoteAddr: multiaddr("/ip4/127.0.0.1/tcp/9000"),
+    timeline: {open: Date.now()},
   } as Connection;
 }
 
@@ -69,7 +71,9 @@ describe("network / peers / PeerManager ENRs", () => {
     const libp2pEvents = new EventTarget();
     const connectionEvents = new EventTarget();
     const connections = new Map<string, {key: PeerId; value: Connection[]}>();
+    const hangUp = vi.fn<Libp2p["hangUp"]>().mockResolvedValue(undefined);
     const libp2p = {
+      hangUp,
       addEventListener: libp2pEvents.addEventListener.bind(libp2pEvents),
       removeEventListener: libp2pEvents.removeEventListener.bind(libp2pEvents),
       peerStore: {merge: vi.fn().mockResolvedValue(undefined)},
@@ -118,16 +122,18 @@ describe("network / peers / PeerManager ENRs", () => {
       });
     }
     const subnetsService = {getActiveSubnets: () => []} as unknown as SubnetsService;
+    const reqResp = {
+      sendPing: vi.fn<IReqRespBeaconNodePeerManager["sendPing"]>(),
+      sendStatus: vi.fn<IReqRespBeaconNodePeerManager["sendStatus"]>(),
+      sendMetadata: vi.fn<IReqRespBeaconNodePeerManager["sendMetadata"]>(),
+      sendGoodbye: vi.fn<IReqRespBeaconNodePeerManager["sendGoodbye"]>(),
+    };
+    const events = new NetworkEventBus();
     const manager = new PeerManager(
       {
         ...modules,
-        events: new NetworkEventBus(),
-        reqResp: {
-          sendPing: vi.fn<IReqRespBeaconNodePeerManager["sendPing"]>(),
-          sendStatus: vi.fn<IReqRespBeaconNodePeerManager["sendStatus"]>(),
-          sendMetadata: vi.fn<IReqRespBeaconNodePeerManager["sendMetadata"]>(),
-          sendGoodbye: vi.fn<IReqRespBeaconNodePeerManager["sendGoodbye"]>(),
-        },
+        events,
+        reqResp,
         gossip: {scoreParams: {}, isDirectPeer: () => false, getScore: () => 0} as unknown as Eth2Gossipsub,
         attnetsService: subnetsService,
         syncnetsService: subnetsService,
@@ -167,6 +173,10 @@ describe("network / peers / PeerManager ENRs", () => {
 
     return {
       manager,
+      events,
+      reqResp,
+      hangUp,
+      peerRpcScores: modules.peerRpcScores,
       discovery,
       peersData,
       networkCore,
@@ -178,6 +188,86 @@ describe("network / peers / PeerManager ENRs", () => {
       churn,
     };
   }
+
+  it("sends one goodbye to a banned peer when heartbeats overlap and disconnects after it", async () => {
+    const {manager, reqResp, hangUp, peerRpcScores, connect} = setup();
+    const goodbye = defer<void>();
+    reqResp.sendGoodbye.mockReturnValue(goodbye.promise);
+    const peerId = createEnr(1).peerId;
+    connect(peerId);
+    peerRpcScores.applyAction(peerId, PeerAction.Fatal, "test");
+    manager.onCommitteeSubscriptions();
+    manager.onCommitteeSubscriptions();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(reqResp.sendGoodbye).toHaveBeenCalledOnce();
+    expect(hangUp).not.toHaveBeenCalled();
+
+    goodbye.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hangUp).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the longer cooldown when a goodbye joins one already in flight", async () => {
+    const {manager, reqResp, peerRpcScores, connect} = setup();
+    const goodbye = defer<void>();
+    reqResp.sendGoodbye.mockReturnValue(goodbye.promise);
+    const peerId = createEnr(1).peerId;
+    connect(peerId);
+    const first = manager.goodbyeAndDisconnect(peerId, GoodByeReasonCode.TOO_MANY_PEERS);
+    const second = manager.goodbyeAndDisconnect(peerId, GoodByeReasonCode.IRRELEVANT_NETWORK);
+    goodbye.resolve();
+    await Promise.all([first, second]);
+    expect(reqResp.sendGoodbye).toHaveBeenCalledOnce();
+
+    const disconnectedAt = Date.now();
+    vi.setSystemTime(disconnectedAt + 240 * 60_000 - 1);
+    expect(peerRpcScores.isCoolingDown(peerId.toString())).toBe(true);
+    vi.setSystemTime(disconnectedAt + 240 * 60_000);
+    expect(peerRpcScores.isCoolingDown(peerId.toString())).toBe(false);
+  });
+
+  it("does not send another goodbye to a banned peer that reconnects within the goodbye rate limit", async () => {
+    const {manager, reqResp, peerRpcScores, connect} = setup();
+    const peerId = createEnr(1).peerId;
+    connect(peerId);
+    peerRpcScores.applyAction(peerId, PeerAction.Fatal, "test");
+    manager.onCommitteeSubscriptions();
+    await vi.advanceTimersByTimeAsync(0);
+
+    connect(peerId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reqResp.sendGoodbye).toHaveBeenCalledOnce();
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    connect(peerId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reqResp.sendGoodbye).toHaveBeenCalledTimes(2);
+  });
+
+  it.for([
+    {reason: GoodByeReasonCode.TOO_MANY_PEERS, coolDownMin: 5},
+    {reason: GoodByeReasonCode.SCORE_TOO_LOW, coolDownMin: 30},
+    {reason: GoodByeReasonCode.BANNED, coolDownMin: 30},
+  ])(
+    "does not redial a peer that disconnects us with goodbye $reason for $coolDownMin min",
+    ({reason, coolDownMin}) => {
+      const {events, peerRpcScores, connect} = setup();
+      const peerId = createEnr(1).peerId;
+      connect(peerId);
+      const receivedAt = Date.now();
+      events.emit(NetworkEvent.reqRespRequest, {
+        peer: peerId,
+        peerClient: "",
+        request: {method: ReqRespMethod.Goodbye, body: BigInt(reason)},
+      });
+
+      vi.setSystemTime(receivedAt + coolDownMin * 60_000 - 1);
+      expect(peerRpcScores.isCoolingDown(peerId.toString())).toBe(true);
+      vi.setSystemTime(receivedAt + coolDownMin * 60_000);
+      expect(peerRpcScores.isCoolingDown(peerId.toString())).toBe(false);
+    }
+  );
 
   it("keeps a connected peer ENR in API responses after discovery cache eviction", async () => {
     const {networkCore, discover, connect, churn} = setup();
