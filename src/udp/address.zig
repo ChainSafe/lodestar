@@ -54,6 +54,66 @@ pub const Address = union(enum) {
         return std.mem.allEqual(u8, ip[0..10], 0) and ip[10] == 0xff and ip[11] == 0xff;
     }
 
+    pub fn isIp6LinkLocal(ip: [16]u8) bool {
+        return ip[0] == 0xfe and ip[1] & 0xc0 == 0x80;
+    }
+
+    /// LAN contacts do not need routing diversity quotas. This does not change relay scope
+    /// or the distinct-subnet requirement for address observations.
+    pub fn isLan(self: Address) bool {
+        if (!self.isUsable()) return false;
+        return switch (self.class()) {
+            .private, .loopback, .link_local => true,
+            .public, .invalid => false,
+        };
+    }
+
+    /// Groups discovery contacts by IPv4 /24 or IPv6 /48, the longest globally routed prefixes,
+    /// ignoring ports and interface scopes. `AddressPrefix` is the narrower /32 or /64 grouping.
+    pub fn sameRoutedSubnet(self: Address, other: Address) bool {
+        return switch (self) {
+            .ip4 => |ip| other == .ip4 and std.mem.eql(u8, ip.octets[0..3], other.ip4.octets[0..3]),
+            .ip6 => |ip| other == .ip6 and std.mem.eql(u8, ip.octets[0..6], other.ip6.octets[0..6]),
+        };
+    }
+
+    pub fn relayAllowed(source: Address, candidate: Address) bool {
+        const source_class = source.class();
+        if (source_class == .invalid) return false;
+        return switch (candidate.class()) {
+            .invalid => false,
+            .public => true,
+            .loopback => source_class == .loopback,
+            .private, .link_local => source_class != .public,
+        };
+    }
+
+    fn class(self: Address) enum { invalid, public, private, loopback, link_local } {
+        switch (self) {
+            .ip4 => |value| {
+                const ip = value.octets;
+                if (ip[0] == 0 or ip[0] >= 224) return .invalid;
+                if (ip[0] == 127) return .loopback;
+                if (ip[0] == 169 and ip[1] == 254) return .link_local;
+                if (ip[0] == 10 or
+                    (ip[0] == 100 and ip[1] >= 64 and ip[1] <= 127) or
+                    (ip[0] == 172 and ip[1] >= 16 and ip[1] <= 31) or
+                    (ip[0] == 192 and ip[1] == 168)) return .private;
+            },
+            .ip6 => |value| {
+                const ip = value.octets;
+                if (ip[0] == 0xff) return .invalid;
+                if (std.mem.allEqual(u8, ip[0..15], 0) and ip[15] == 1) return .loopback;
+                if (isIp4Mapped(ip)) return .invalid;
+                if (std.mem.allEqual(u8, ip[0..12], 0)) return .invalid;
+                if (isIp6LinkLocal(ip)) return .link_local;
+                if (ip[0] & 0xfe == 0xfc or
+                    (ip[0] == 0xfe and ip[1] & 0xc0 == 0xc0)) return .private;
+            },
+        }
+        return .public;
+    }
+
     pub fn normalized(self: *const Address) Address {
         if (self.* == .ip6 and isIp4Mapped(self.ip6.octets))
             return .{ .ip4 = .{ .octets = self.ip6.octets[12..16].*, .port = self.ip6.port } };
@@ -82,12 +142,6 @@ pub const Address = union(enum) {
     }
 };
 
-test "parseIpText accepts hex groups after a mapped-looking prefix" {
-    const spelled = try Address.parseIpText("::ffff:ffee", 1);
-    try std.testing.expect(spelled == .ip6);
-    try std.testing.expectEqual([16]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xee }, spelled.ip6.bytes);
-    const mapped = try Address.parseIpText("::ffff:127.0.0.1", 1);
-    try std.testing.expect(mapped == .ip6 and Address.isIp4Mapped(mapped.ip6.bytes));
-    try std.testing.expectError(error.InvalidAddress, Address.parseIpText("::ffff:zz", 1));
-    try std.testing.expect((try Address.parseIpText("10.0.0.1", 1)) == .ip4);
+test {
+    _ = @import("address_test.zig");
 }
