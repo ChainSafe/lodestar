@@ -21,7 +21,7 @@ import {INetworkEventBus, NetworkEvent} from "../events.js";
 import {MetadataController} from "../metadata.js";
 import {ClientKind} from "../peers/client.js";
 import {PeersData} from "../peers/peersData.js";
-import {IPeerRpcScoreStore, PeerAction} from "../peers/score/index.js";
+import {IPeerRpcScoreStore} from "../peers/score/index.js";
 import {StatusCache} from "../statusCache.js";
 import * as protocols from "./protocols.js";
 import {onOutgoingReqRespError} from "./score.js";
@@ -87,7 +87,6 @@ export class ReqRespBeaconNode extends ReqResp {
         ...options,
         onRateLimit(peerId, method) {
           logger.debug("Do not serve request due to rate limit", {peerId: peerId.toString()});
-          peerRpcScores.applyAction(peerId, PeerAction.Fatal, "rate_limit_rpc");
           metrics?.reqResp.rateLimitErrors.inc({method});
         },
         getPeerLogMetadata(peerId) {

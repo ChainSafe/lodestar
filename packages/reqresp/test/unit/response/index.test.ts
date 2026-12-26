@@ -5,7 +5,7 @@ import {config} from "@lodestar/config/default";
 import {getEmptyLogger} from "@lodestar/logger/empty";
 import {LodestarError, TimeoutError, fromHex} from "@lodestar/utils";
 import {Protocol, RespStatus} from "../../../src/index.js";
-import {ReqRespRateLimiter} from "../../../src/rate_limiter/ReqRespRateLimiter.js";
+import {MAX_RATE_LIMIT_DELAY_MS, ReqRespRateLimiter} from "../../../src/rate_limiter/ReqRespRateLimiter.js";
 import {handleRequest} from "../../../src/response/index.js";
 import {STREAM_DRAIN_TIMEOUT_MS} from "../../../src/utils/stream.js";
 import {sszSnappyPing} from "../../fixtures/messages.js";
@@ -167,6 +167,81 @@ describe("response / handleRequest", () => {
       // the small response is written but close() cannot drain, so handleRequest aborts and resolves
       expect(outcome).toBe("resolved");
       expect(stream.status).toBe("aborted");
+    });
+  });
+
+  describe("rate limit", () => {
+    const payload = sszSnappyPing.binaryPayload;
+    const boundary = config.getForkBoundaryAtEpoch(config.forks[payload.fork].epoch);
+    const quotaTimeMs = MAX_RATE_LIMIT_DELAY_MS / 2;
+    const onRateLimit = vi.fn();
+    let handlerCalls: number;
+    let protocol: Protocol;
+    let rateLimiter: ReqRespRateLimiter;
+
+    function sendRequest(): {stream: SlowReaderStream; result: Promise<void>} {
+      const stream = new SlowReaderStream();
+      stream.drain();
+      stream.onData(new Uint8ArrayList(...sszSnappyPing.chunks));
+      stream.onRemoteCloseWrite();
+      const result = handleRequest({
+        logger,
+        metrics: null,
+        protocol,
+        protocolID: protocol.method,
+        stream,
+        peerId,
+        signal: controller.signal,
+        rateLimiter,
+      });
+      // The caller awaits or asserts on the result later, after advancing the timers
+      result.catch(() => {});
+      return {stream, result};
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      onRateLimit.mockClear();
+      handlerCalls = 0;
+      protocol = pingProtocol(async function* () {
+        handlerCalls++;
+        yield {...payload, boundary};
+      });
+      rateLimiter = new ReqRespRateLimiter({onRateLimit});
+      rateLimiter.setRateLimits(protocol.method, {byPeer: {quota: 1, quotaTimeMs}});
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("holds a request over quota until capacity is available, then serves it", async () => {
+      await sendRequest().result;
+      expect(handlerCalls).toBe(1);
+
+      const {stream, result} = sendRequest();
+      await vi.advanceTimersByTimeAsync(quotaTimeMs - 1);
+      expect(handlerCalls).toBe(1);
+      expect(stream.writtenBytes).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toBeUndefined();
+      expect(handlerCalls).toBe(2);
+      expect(stream.writtenBytes).toBeGreaterThan(0);
+      expect(onRateLimit).not.toHaveBeenCalled();
+    });
+
+    it("refuses a request that cannot be served within the max delay", async () => {
+      // One request served now and two held for quotaTimeMs and 2 * quotaTimeMs = MAX_RATE_LIMIT_DELAY_MS
+      const held = [sendRequest(), sendRequest(), sendRequest()];
+      const refused = sendRequest();
+
+      await expect(refused.result).rejects.toMatchObject({status: RespStatus.RATE_LIMITED});
+      expect(onRateLimit).toHaveBeenCalledExactlyOnceWith(peerId, protocol.method);
+
+      await vi.advanceTimersByTimeAsync(MAX_RATE_LIMIT_DELAY_MS);
+      await Promise.all(held.map(({result}) => result));
+      expect(handlerCalls).toBe(3);
     });
   });
 });

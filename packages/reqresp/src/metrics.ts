@@ -62,6 +62,12 @@ export function getMetrics(register: MetricsRegisterExtra) {
       labelNames: ["method"],
       buckets: [0.1, 0.2, 0.5, 1, 5, 10],
     }),
+    incomingRequestRateLimitDelay: register.histogram<{method: string}>({
+      name: "beacon_reqresp_incoming_request_rate_limit_delay_seconds",
+      help: "Histogram of the time incoming requests over quota were held before being served",
+      labelNames: ["method"],
+      buckets: [0.1, 0.5, 1, 2, 4],
+    }),
     incomingErrors: register.gauge<{method: string}>({
       name: "beacon_reqresp_incoming_requests_error_total",
       help: "Counts total failed responses handled per method",

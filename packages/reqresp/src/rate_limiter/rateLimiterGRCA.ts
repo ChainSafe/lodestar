@@ -44,35 +44,44 @@ export class RateLimiterGRCA<Key> {
   }
 
   allows(key: Key, tokens: number): boolean {
-    // Defense in depth: a non-positive count must still be charged, not skipped.
-    const chargedTokens = Math.max(1, tokens);
+    if (this.msUntilAllowed(key, tokens) > 0) {
+      return false;
+    }
+    this.consume(key, tokens);
+    return true;
+  }
 
-    const msSinceStart = Date.now() - this.startTimeMs;
-
-    /** how long does it take to replenish these tokens */
-    const additionalTime = this.msPerToken * chargedTokens;
+  /**
+   * Time until `tokens` are available for `key`, 0 if they are available now. Does not charge the tokens.
+   * Returns Infinity if `tokens` is more than a full bucket, which can never be served.
+   */
+  msUntilAllowed(key: Key, tokens: number): MiliSeconds {
+    const additionalTime = this.msToReplenish(tokens);
 
     if (additionalTime > this.msPerBucket) {
       // the time required to process this amount of tokens is longer than the time that makes the bucket full.
-      return false;
+      return Infinity;
     }
 
+    const msSinceStart = Date.now() - this.startTimeMs;
     // If the key is new, we consider their bucket full (which means, their request will be allowed)
-    let resetTimeForKey = this.tatPerKey.get(key);
-    if (resetTimeForKey === undefined) {
-      resetTimeForKey = msSinceStart;
-      this.tatPerKey.set(key, resetTimeForKey);
-    }
+    const resetTimeForKey = this.tatPerKey.get(key) ?? msSinceStart;
 
     // check how soon could the request be made
     const earliestTime = resetTimeForKey + additionalTime - this.msPerBucket;
-    if (msSinceStart < earliestTime) {
-      return false;
-    }
+    return Math.max(0, earliestTime - msSinceStart);
+  }
+
+  /**
+   * Charge `tokens` to `key`. The caller must not use them before `msUntilAllowed()` has elapsed: charging ahead of
+   * time queues the request behind the ones already charged.
+   */
+  consume(key: Key, tokens: number): void {
+    const msSinceStart = Date.now() - this.startTimeMs;
+    const resetTimeForKey = this.tatPerKey.get(key) ?? msSinceStart;
 
     // calculate the new TAT
-    this.tatPerKey.set(key, Math.max(msSinceStart, resetTimeForKey) + additionalTime);
-    return true;
+    this.tatPerKey.set(key, Math.max(msSinceStart, resetTimeForKey) + this.msToReplenish(tokens));
   }
 
   /** Removes keys for which their bucket is full by `time_limit` */
@@ -87,5 +96,11 @@ export class RateLimiterGRCA<Key> {
 
   pruneByKey(key: Key): void {
     this.tatPerKey.delete(key);
+  }
+
+  /** how long does it take to replenish these tokens */
+  private msToReplenish(tokens: number): MiliSeconds {
+    // Defense in depth: a non-positive count must still be charged, not skipped.
+    return this.msPerToken * Math.max(1, tokens);
   }
 }
