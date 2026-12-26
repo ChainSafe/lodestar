@@ -244,7 +244,7 @@ export declare class ForkChoice {
   attestationScores(): BigUint64Array;
   /** Best child of each node id, `NO_NODE` for a node without a viable child */
   bestChildren(): Uint32Array;
-  /** Worst engine verdict in each node id's payload chain. Still returned when the justified block's chain has an invalidated payload and there is no head */
+  /** Worst engine verdict in each node id's payload chain. Does not compute the head, so it never calls the state provider */
   executionStatuses(): Uint8Array;
   viableHeads(): {root: Uint8Array; payloadStatus: PayloadStatus; weight: bigint}[];
 

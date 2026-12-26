@@ -597,8 +597,9 @@ pub fn bestChildren(self: *ForkChoice) !js.Uint32Array {
 pub fn executionStatuses(self: *ForkChoice) !js.Uint8Array {
     try self.enter();
     const store = &self.inner.store;
-    fork_choice.head.ensureComputed(store) catch |err| if (err != error.InvalidJustifiedPayload) return err;
-    return js.Uint8Array.from(@ptrCast(store.head_cache.execution.items));
+    const out = try js.Uint8Array.alloc(store.blockCount() * fork_choice.store.NODES_PER_BLOCK);
+    fork_choice.head.writeExecutionStatuses(store, @ptrCast(try out.toSlice()));
+    return out;
 }
 
 /// Leaves of the filtered block tree as `{root, payloadStatus, weight}`.

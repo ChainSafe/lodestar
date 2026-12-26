@@ -151,6 +151,26 @@ pub fn ensureComputed(store: *Store) !void {
     try compute(store);
 }
 
+/// Writes one verdict per node id, parents before children, without computing the head.
+pub fn writeExecutionStatuses(store: *const Store, out: []ExecutionStatus) void {
+    std.debug.assert(out.len == store.blockCount() * NODES_PER_BLOCK);
+    for (0..store.blockCount()) |i| writeBlockExecutionStatuses(store, out, @intCast(i));
+}
+
+fn writeBlockExecutionStatuses(store: *const Store, exec: []ExecutionStatus, index: BlockIndex) void {
+    const parent = store.blocks.items(.parent)[index];
+    const parent_status = store.blocks.items(.parent_payload_status)[index];
+    const gloas = store.blocks.items(.fork)[index].gte(.gloas);
+
+    // A node's status is the worst of its parent node's status and, before Gloas or for `.full`
+    // nodes, the block's own payload.
+    const base = if (parent == NO_BLOCK) store.root_base_status else exec[nodeId(.{ .block = parent, .payload_status = parent_status })];
+    const with_own = base.worst(store.ownPayloadStatus(index));
+    exec[nodeId(Store.pendingNode(index))] = if (gloas) base else with_own;
+    exec[nodeId(.{ .block = index, .payload_status = .empty })] = if (gloas) base else with_own;
+    exec[nodeId(.{ .block = index, .payload_status = .full })] = with_own;
+}
+
 fn compute(store: *Store) !void {
     const allocator = store.allocator;
     const cache = &store.head_cache;
@@ -187,13 +207,7 @@ fn compute(store: *Store) !void {
         const empty = nodeId(.{ .block = index, .payload_status = .empty });
         const full = nodeId(.{ .block = index, .payload_status = .full });
 
-        // A node's status is the worst of its parent node's status and, before Gloas or for `.full`
-        // nodes, the block's own payload.
-        const base: ExecutionStatus = if (parent == NO_BLOCK) store.root_base_status else exec[nodeId(.{ .block = parent, .payload_status = parent_statuses[i] })];
-        const with_own = base.worst(store.ownPayloadStatus(index));
-        exec[pending] = if (gloas) base else with_own;
-        exec[empty] = if (gloas) base else with_own;
-        exec[full] = with_own;
+        writeBlockExecutionStatuses(store, exec, index);
 
         // A block after the finalized slot has the same checkpoint block as its parent.
         flags[pending].finalized_descendant = if (slots[i] <= finalized_slot or parent == NO_BLOCK)
