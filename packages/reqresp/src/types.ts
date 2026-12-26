@@ -88,6 +88,8 @@ export interface ProtocolAttributes {
 export interface ProtocolDescriptor extends Omit<ProtocolAttributes, "protocolPrefix"> {
   contextBytes: ContextBytesFactory;
   ignoreResponse?: boolean;
+  /** Default for `SendRequestOpts.respTimeoutMs` if this protocol needs more than `DEFAULT_RESP_TIMEOUT` */
+  respTimeoutMs?: number;
 }
 
 // `protocolPrefix` is added runtime so not part of definition

@@ -4,7 +4,13 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {getEmptyLogger} from "@lodestar/logger/empty";
 import {LodestarError, sleep} from "@lodestar/utils";
 import {RespStatus} from "../../../src/interface.js";
-import {RequestError, RequestErrorCode, SendRequestOpts, sendRequest} from "../../../src/request/index.js";
+import {
+  RESP_CHUNK_TIMEOUT,
+  RequestError,
+  RequestErrorCode,
+  SendRequestOpts,
+  sendRequest,
+} from "../../../src/request/index.js";
 import {MixedProtocol, Protocol, ResponseIncoming} from "../../../src/types.js";
 import {getEmptyHandler, sszSnappyPing} from "../../fixtures/messages.js";
 import {pingProtocol} from "../../fixtures/protocols.js";
@@ -41,6 +47,7 @@ describe("request / sendRequest", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     controller.abort();
   });
@@ -388,6 +395,46 @@ describe("request / sendRequest", () => {
           ),
           error as LodestarError<any>
         );
+      });
+    }
+
+    // Peer sends 4 chunks, each 1s before the chunk timeout, then stalls
+    for (const {id, respTimeoutMs, timeoutAfterMs} of [
+      {
+        id: "times out once no chunk arrives anymore",
+        respTimeoutMs: RESP_CHUNK_TIMEOUT * 5,
+        timeoutAfterMs: 4 * (RESP_CHUNK_TIMEOUT - 1000) + RESP_CHUNK_TIMEOUT,
+      },
+      {
+        id: "times out after protocol respTimeoutMs even if chunks keep arriving",
+        respTimeoutMs: RESP_CHUNK_TIMEOUT * 3,
+        timeoutAfterMs: RESP_CHUNK_TIMEOUT * 3,
+      },
+    ]) {
+      it(id, async () => {
+        const protocol = {...emptyProtocol, respTimeoutMs} as Protocol;
+        const chunk = {status: RespStatus.SUCCESS, payload: sszSnappyPing.binaryPayload} as const;
+        const encodedChunk = Buffer.concat(await Array.fromAsync(responseEncode([chunk], protocol)));
+        vi.useFakeTimers();
+        const source = (async function* () {
+          for (let i = 0; i < 4; i++) {
+            await sleep(RESP_CHUNK_TIMEOUT - 1000);
+            yield encodedChunk;
+          }
+          await sleep(100000, controller.signal);
+        })();
+        const {stream} = await createMockStream({protocol: testMethod, source});
+        libp2p = {dialProtocol: vi.fn().mockResolvedValue(stream)} as unknown as Libp2p;
+
+        const startMs = Date.now();
+        const timedOutAfterMs = expectRejectedWithLodestarError(
+          Array.fromAsync(
+            sendRequest({logger, libp2p, metrics: null}, peerId, [protocol], [testMethod], EMPTY_REQUEST)
+          ),
+          new RequestError({code: RequestErrorCode.RESP_TIMEOUT})
+        ).then(() => Date.now() - startMs);
+        await vi.advanceTimersByTimeAsync(RESP_CHUNK_TIMEOUT * 6);
+        expect(await timedOutAfterMs).toBe(timeoutAfterMs);
       });
     }
   });
