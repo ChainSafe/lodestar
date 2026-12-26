@@ -44,6 +44,8 @@ export interface PubkeyCache {
   syncPubkeys(validators: {pubkey: Uint8Array}[]): void;
   /** Current number of cached entries. */
   readonly size: number;
+  /** Number of validators whose XMSS key was loaded, including those that `getXmssPubkey()` returns no key for. */
+  readonly xmssSize: number;
   /** Number of entries the current native allocation can hold without growing. */
   readonly capacity: number;
   /**

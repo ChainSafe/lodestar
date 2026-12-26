@@ -271,6 +271,13 @@ pub const PubkeyCache = struct {
         return self.xmss_indices.getContext(.{ .pubkey = pubkey, .ordinal = ordinal }, .{ .hash_key = self.hash_key }) orelse return null;
     }
 
+    /// Number of validator indices whose XMSS public key was loaded, including those that `getXmssPubkey` has no key for
+    pub fn xmssCount(self: *const PubkeyCache, io: std.Io) u32 {
+        self.lockShared(io);
+        defer self.unlockShared(io);
+        return @intCast(self.xmss_pubkeys.items.len);
+    }
+
     pub fn getXmssPubkey(self: *const PubkeyCache, io: std.Io, index: u64) ?PqPubkey {
         self.lockShared(io);
         defer self.unlockShared(io);

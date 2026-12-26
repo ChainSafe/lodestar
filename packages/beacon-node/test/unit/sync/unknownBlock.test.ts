@@ -1524,6 +1524,7 @@ describe("UnknownBlockSync", () => {
         sendBeaconBlocksByRoot.mockResolvedValueOnce([block as unknown as phase0.SignedBeaconBlock]);
       }
       const getXmssPubkey = vi.spyOn(pubkeyCache, "getXmssPubkey");
+      const xmssSize = vi.spyOn(pubkeyCache, "xmssSize", "get");
 
       try {
         connect(peer);
@@ -1534,6 +1535,7 @@ describe("UnknownBlockSync", () => {
         expect(pendingBlocks.get(rootHex)?.status).toBe(PendingBlockInputStatus.pending);
 
         getXmssPubkey.mockReturnValue(key.publicKey());
+        xmssSize.mockReturnValue(1);
         await vi.advanceTimersByTimeAsync(1_000);
         expect(sendBeaconBlocksByRoot).toHaveBeenCalledTimes(2);
         expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
@@ -1550,6 +1552,7 @@ describe("UnknownBlockSync", () => {
         expect(pendingBlocks.has(rootHex)).toBe(false);
       } finally {
         getXmssPubkey.mockRestore();
+        xmssSize.mockRestore();
         svc.close();
       }
     });
