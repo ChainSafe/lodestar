@@ -348,17 +348,12 @@ export class SyncChain {
 
         // Returns true if SyncChain has processed all possible blocks with slot <= target.slot
         if (isSyncChainDone(toArr(this.batches), this.lastEpochWithProcessBlocks, this.target.slot)) {
-          // A 0-block terminal batch is only trusted once the target block is known, otherwise a peer returning no
-          // blocks for the last range ends the chain short of its target
+          // A legal partial response can end before the target even when the terminal batch contains blocks.
           const lastAwaitingValidation = toArr(this.batches).findLast(
             (b) => b.state.status === BatchStatus.AwaitingValidation
           );
-          if (
-            lastAwaitingValidation !== undefined &&
-            lastAwaitingValidation.getBlocks().length === 0 &&
-            !this.hasBlock(this.target.root)
-          ) {
-            this.logger.verbose("Terminal 0-block batch without target block", {
+          if (lastAwaitingValidation !== undefined && !this.hasBlock(this.target.root)) {
+            this.logger.verbose("Terminal batch without target block", {
               id: this.logId,
               ...lastAwaitingValidation.getMetadata(),
             });
