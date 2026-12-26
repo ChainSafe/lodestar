@@ -369,4 +369,92 @@ describe("computeDeltas", () => {
       "only the honest validator counts; all slashed validators must be discounted"
     );
   });
+
+  it("visiting only the changed validators matches a full pass", () => {
+    // Deterministic pseudo-random operations, so a failure is reproducible
+    let seed = 7;
+    const random = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return Math.floor((seed / 0x80000000) * n);
+    };
+    const validatorCount = 200;
+    let numProtoNodes = 30;
+    const voteNextIndices = Array.from({length: validatorCount}, () => NULL_VOTE_INDEX);
+    const fullCurrentIndices = Array.from({length: validatorCount}, () => NULL_VOTE_INDEX);
+    const changedCurrentIndices = Array.from({length: validatorCount}, () => NULL_VOTE_INDEX);
+    const equivocatingIndices = new Set<number>();
+    let oldBalances = new Uint16Array(validatorCount).fill(32);
+    let newBalances = oldBalances;
+    let changedVotes = new Uint32Array(Math.ceil((validatorCount + 10) / 32));
+    const markChanged = (vIndex: number): void => {
+      changedVotes[vIndex >>> 5] |= 1 << (vIndex & 31);
+    };
+    let changedPasses = 0;
+    let fullPasses = 0;
+
+    for (let step = 0; step < 1000; step++) {
+      numProtoNodes += random(3);
+      for (let i = random(validatorCount / 4); i > 0; i--) {
+        const vIndex = random(validatorCount);
+        const nextIndex = random(10) === 0 ? NULL_VOTE_INDEX : random(numProtoNodes);
+        if (voteNextIndices[vIndex] !== nextIndex) {
+          voteNextIndices[vIndex] = nextIndex;
+          markChanged(vIndex);
+        }
+      }
+      if (random(10) === 0) {
+        // May exceed the vote arrays, as an equivocator that never voted does
+        const vIndex = random(validatorCount + 10);
+        if (!equivocatingIndices.has(vIndex)) {
+          equivocatingIndices.add(vIndex);
+          markChanged(vIndex);
+        }
+      }
+      if (random(10) === 0) {
+        newBalances = oldBalances.slice();
+        for (let i = random(20); i > 0; i--) {
+          newBalances[random(validatorCount)] = random(3) * 16;
+        }
+      }
+      if (random(20) === 0) {
+        // Pruning shifts every vote by the same offset without recording a change
+        const prunedCount = Math.min(random(4) + 1, numProtoNodes - 1);
+        numProtoNodes -= prunedCount;
+        for (const indices of [voteNextIndices, fullCurrentIndices, changedCurrentIndices]) {
+          for (let i = 0; i < indices.length; i++) {
+            if (indices[i] !== NULL_VOTE_INDEX) {
+              indices[i] = indices[i] >= prunedCount ? indices[i] - prunedCount : NULL_VOTE_INDEX;
+            }
+          }
+        }
+      }
+
+      const fullDeltas = computeDeltas(
+        numProtoNodes,
+        fullCurrentIndices,
+        voteNextIndices,
+        oldBalances,
+        newBalances,
+        equivocatingIndices
+      ).attestationDeltas.slice();
+      const {attestationDeltas, isFullPass} = computeDeltas(
+        numProtoNodes,
+        changedCurrentIndices,
+        voteNextIndices,
+        oldBalances,
+        newBalances,
+        equivocatingIndices,
+        changedVotes
+      );
+      expect(attestationDeltas).toEqualWithMessage(fullDeltas, `deltas differ at step ${step}`);
+      expect(changedCurrentIndices).toEqualWithMessage(fullCurrentIndices, `current votes differ at step ${step}`);
+
+      if (isFullPass) fullPasses++;
+      else changedPasses++;
+      oldBalances = newBalances;
+      changedVotes = new Uint32Array(changedVotes.length);
+    }
+    expect(changedPasses).toBeGreaterThan(500);
+    expect(fullPasses).toBeGreaterThan(50);
+  });
 });
