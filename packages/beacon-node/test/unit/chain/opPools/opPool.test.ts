@@ -1,9 +1,10 @@
 import {describe, expect, it, vi} from "vitest";
+import {digest} from "@chainsafe/as-sha256";
 import {BeaconConfig, createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
 import {SecretKey, aggregateSignatures} from "@lodestar/native/blst";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {SLOTS_PER_EPOCH, SYNC_COMMITTEE_SIZE} from "@lodestar/params";
+import {BLS_WITHDRAWAL_PREFIX, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SIZE} from "@lodestar/params";
 import {
   BeaconStateView,
   ISignatureSet,
@@ -702,6 +703,51 @@ describe("persisted voluntary exits and bls to execution changes", () => {
     } finally {
       await close();
     }
+  });
+});
+
+describe("bls to execution changes on different branches", () => {
+  const beaconConfig = forkTransitions[1].beaconConfig;
+  const fromBlsPubkey = SecretKey.fromKeygen(Buffer.alloc(32, 1)).toPublicKey().toBytes();
+
+  function getBlsCredentials(pubkey: Uint8Array): Uint8Array {
+    const withdrawalCredentials = digest(pubkey);
+    withdrawalCredentials[0] = BLS_WITHDRAWAL_PREFIX;
+    return withdrawalCredentials;
+  }
+
+  function makePool(validatorIndex: number): {pool: OpPool; change: capella.SignedBLSToExecutionChange} {
+    const change = ssz.capella.SignedBLSToExecutionChange.defaultValue();
+    change.message = {validatorIndex, fromBlsPubkey, toExecutionAddress: Buffer.alloc(20, 1)};
+    const pool = new OpPool(beaconConfig);
+    pool.insertBlsToExecutionChange(change);
+    return {pool, change};
+  }
+
+  function pruneAll(pool: OpPool, headState: BeaconStateView): void {
+    const headBlock = beaconConfig.getForkTypes(headState.slot).SignedBeaconBlock.defaultValue();
+    headBlock.message.slot = headState.slot;
+    pool.pruneAll(headBlock, headState, null);
+  }
+
+  it("only includes a change if the withdrawal key matches the validator", () => {
+    const {pool, change} = makePool(0);
+    const state = makeState(afterSlot, beaconConfig, {withdrawalCredentials: getBlsCredentials(fromBlsPubkey)});
+    const otherPubkey = SecretKey.fromKeygen(Buffer.alloc(32, 2)).toPublicKey().toBytes();
+    const otherState = makeState(afterSlot, beaconConfig, {withdrawalCredentials: getBlsCredentials(otherPubkey)});
+
+    expect(pool.getSlashingsAndExits(otherState, BlockType.Full, null)[3]).toEqual([]);
+    pruneAll(pool, otherState);
+    expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[3]).toEqual([change]);
+  });
+
+  it("skips but keeps a change if the validator does not exist", () => {
+    const state = makeState(afterSlot, beaconConfig);
+    const {pool} = makePool(state.validatorCount);
+
+    expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[3]).toEqual([]);
+    pruneAll(pool, state);
+    expect(pool.blsToExecutionChangeSize).toBe(1);
   });
 });
 

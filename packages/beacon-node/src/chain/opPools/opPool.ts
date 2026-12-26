@@ -363,7 +363,7 @@ export class OpPool {
     const endBlsToExecutionChanges = stepsMetrics?.startTimer();
     const blsToExecutionChanges: capella.SignedBLSToExecutionChange[] = [];
     for (const blsToExecutionChange of this.blsToExecutionChanges.values()) {
-      if (isValidBlsToExecutionChangeForBlockInclusion(state, blsToExecutionChange.data)) {
+      if (isValidBlsToExecutionChangeForBlockInclusion(this.config, state, blsToExecutionChange.data)) {
         blsToExecutionChanges.push(blsToExecutionChange.data);
         if (blsToExecutionChanges.length >= MAX_BLS_TO_EXECUTION_CHANGES) {
           break;
@@ -493,7 +493,7 @@ export class OpPool {
 
     for (const [key, blsToExecutionChange] of this.blsToExecutionChanges.entries()) {
       const {validatorIndex} = blsToExecutionChange.data.message;
-      if (!recentBlsToExecutionChangeIndexes.has(validatorIndex)) {
+      if (!recentBlsToExecutionChangeIndexes.has(validatorIndex) && validatorIndex < headState.validatorCount) {
         const validator = headState.getValidator(validatorIndex);
         if (validator.withdrawalCredentials[0] !== BLS_WITHDRAWAL_PREFIX) {
           this.blsToExecutionChanges.delete(key);
