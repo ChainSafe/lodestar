@@ -547,6 +547,21 @@ pub fn getProposerHead(self: *ForkChoice, head: js.Number, slot: js.Number, ms_i
     };
 }
 
+pub fn predictProposerHead(self: *ForkChoice, head: js.Number, current_slot: js.Number, ms_into_slot: js.Number) !js.Value {
+    try self.enter();
+    const env = js.env();
+    const decision = try fork_choice.proposer_head.predict(
+        &self.inner.store,
+        try self.nodeArg(head),
+        try current_slot.toSafeInteger(),
+        try toU64(ms_into_slot.toValue()),
+    );
+    return switch (decision) {
+        .reorg => |node| js_types.wrap(js.Value, nodeNumber(node).toValue()),
+        .keep => |reason| js_types.wrap(js.Value, try env.createStringUtf8(@tagName(reason))),
+    };
+}
+
 pub fn isHeadWeak(self: *ForkChoice, block: js.Number) !js.Boolean {
     try self.enter();
     const store = &self.inner.store;

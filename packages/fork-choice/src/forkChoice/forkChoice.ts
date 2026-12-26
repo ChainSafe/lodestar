@@ -84,6 +84,12 @@ export type ForkChoiceOpts = {
 
 const EFFECTIVE_BALANCE_INCREMENT_BIGINT = BigInt(EFFECTIVE_BALANCE_INCREMENT);
 
+enum SubtreeRelation {
+  None = 0,
+  Parent = 1,
+  Head = 2,
+}
+
 export enum UpdateHeadOpt {
   GetCanonicalHead = "getCanonicalHead", // Skip getProposerHead
   GetProposerHead = "getProposerHead", // With getProposerHead
@@ -130,6 +136,8 @@ export class ForkChoice implements IForkChoice {
   private readonly voteCurrentIndices: VoteIndex[];
   private readonly voteNextIndices: VoteIndex[];
   private readonly voteNextSlots: Slot[];
+  /** Validators whose `voteNextIndices` changed since the last `updateHead()` */
+  private readonly pendingVoteValidators = new Set<ValidatorIndex>();
 
   /**
    * Attestations that arrived at the current slot and must be queued for later processing.
@@ -339,7 +347,7 @@ export class ForkChoice implements IForkChoice {
     }
   }
 
-  // Called by `predictProposerHead` and `importBlock`. If the result is not same as blockRoot's block, return true else false
+  // Called by pre-Gloas `importBlock`. If the result is not same as blockRoot's block, return true else false
   // See https://github.com/ethereum/consensus-specs/blob/v1.5.0/specs/bellatrix/fork-choice.md#should_override_forkchoice_update
   // Return true if the given block passes all criteria to be re-orged out
   // Return false otherwise.
@@ -436,14 +444,9 @@ export class ForkChoice implements IForkChoice {
   }
 
   /**
-   * To predict the proposer head of the next slot. That is, to predict if proposer-boost-reorg could happen.
-   * Reason why we can't be certain is because information of the head block is not fully available yet
-   * since the current slot hasn't ended especially the attesters' votes.
-   *
-   * There is a chance we mispredict.
-   *
-   * By calling this function, we assume we are the proposer of next slot
-   *
+   * Predict the proposer head of the next slot before the current slot ends, projecting queued
+   * attestations with `slot < headBlock.slot + 1` onto `isHeadWeak` and `isParentStrong` without
+   * mutating fork choice state.
    */
   predictProposerHead(headBlock: ProtoBlock, msFromSlot: number, currentSlot: Slot): ProtoBlock {
     const {proposerBoost, proposerBoostReorg} = this.opts ?? {};
@@ -457,25 +460,106 @@ export class ForkChoice implements IForkChoice {
       return headBlock;
     }
 
-    const blockRoot = headBlock.blockRoot;
-    const result = this.shouldOverrideForkChoiceUpdate(headBlock, msFromSlot, currentSlot);
-
-    if (result.shouldOverrideFcu) {
-      this.logger?.verbose("Current head is weak. Predicting next block to be built on parent of head.", {
-        slot: currentSlot,
-        proposerHead: result.parentBlock.blockRoot,
-        weakHead: blockRoot,
-      });
-      return result.parentBlock;
+    const parentBlock = this.protoArray.getBlock(
+      headBlock.parentRoot,
+      this.protoArray.getParentPayloadStatus(headBlock)
+    );
+    if (parentBlock === undefined) {
+      return headBlock;
     }
 
-    this.logger?.verbose("Current head is strong. Predicting next block to be built on head", {
-      slot: currentSlot,
-      head: headBlock.blockRoot,
-      reason: result.reason,
-    });
+    const keepHead = (reason: NotReorgedReason): ProtoBlock => {
+      this.logger?.verbose("Current head is strong. Predicting next block to be built on head", {
+        slot: currentSlot,
+        head: headBlock.blockRoot,
+        reason,
+      });
+      return headBlock;
+    };
+    const predictReorg = (): ProtoBlock => {
+      this.logger?.verbose("Current head is weak. Predicting next block to be built on parent of head.", {
+        slot: currentSlot,
+        proposerHead: parentBlock.blockRoot,
+        weakHead: headBlock.blockRoot,
+      });
+      return parentBlock;
+    };
 
-    return headBlock;
+    const proposalSlot = headBlock.slot + 1;
+    const currentTimeOk =
+      headBlock.slot === currentSlot ||
+      (proposalSlot === currentSlot && this.isProposingOnTime(msFromSlot, currentSlot));
+
+    let projected: {headWeight: bigint; parentWeight: bigint} | null = null;
+    let headThreshold: bigint | null = null;
+    const getHeadThreshold = (): bigint => {
+      if (headThreshold === null) {
+        headThreshold = getCommitteeFraction(this.fcStore.justified.totalBalance, {
+          slotsPerEpoch: SLOTS_PER_EPOCH,
+          committeePercent: this.config.REORG_HEAD_WEIGHT_THRESHOLD,
+        });
+      }
+      return headThreshold;
+    };
+
+    if (currentTimeOk && this.isProposerEquivocation(headBlock)) {
+      projected = this.tryGetProjectedReorgWeights(headBlock, parentBlock, currentSlot);
+      if (projected === null) {
+        return headBlock;
+      }
+      if (projected.headWeight < getHeadThreshold()) {
+        return predictReorg();
+      }
+    }
+
+    // Account for the epoch-boundary pull-up of unrealizedFinalizedCheckpoint that updateTime()
+    // runs before getProposerHead(). Weights and thresholds stay on current justified balances so
+    // they remain consistent with applied scores.
+    const effectiveFinalizedEpoch =
+      computeEpochAtSlot(proposalSlot) > computeEpochAtSlot(this.fcStore.currentSlot)
+        ? Math.max(this.fcStore.finalizedCheckpoint.epoch, this.fcStore.unrealizedFinalizedCheckpoint.epoch)
+        : this.fcStore.finalizedCheckpoint.epoch;
+    const {prelimProposerHead, prelimNotReorgedReason} = this.getPreliminaryProposerHead(
+      headBlock,
+      parentBlock,
+      proposalSlot,
+      effectiveFinalizedEpoch
+    );
+    if (prelimProposerHead === headBlock) {
+      return keepHead(prelimNotReorgedReason ?? NotReorgedReason.Unknown);
+    }
+
+    if (!currentTimeOk) {
+      return keepHead(
+        proposalSlot === currentSlot ? NotReorgedReason.NotProposingOnTime : NotReorgedReason.ReorgMoreThanOneSlot
+      );
+    }
+
+    if (projected === null) {
+      projected = this.tryGetProjectedReorgWeights(headBlock, parentBlock, currentSlot);
+      if (projected === null) {
+        return headBlock;
+      }
+    }
+
+    if (projected.headWeight >= getHeadThreshold()) {
+      return keepHead(NotReorgedReason.HeadBlockNotWeak);
+    }
+
+    // Pre-Gloas aggregates are due at 6667 bps (same as prepareNextSlot), so non-proposing nodes
+    // lack slot N's aggregates at prediction time; enforce the parent-strong gate from Gloas on
+    // (aggregates due at 5000 bps).
+    if (isForkPostGloas(this.config.getForkName(headBlock.slot))) {
+      const parentThreshold = getCommitteeFraction(this.fcStore.justified.totalBalance, {
+        slotsPerEpoch: SLOTS_PER_EPOCH,
+        committeePercent: this.config.REORG_PARENT_WEIGHT_THRESHOLD,
+      });
+      if (projected.parentWeight <= parentThreshold) {
+        return keepHead(NotReorgedReason.ParentBlockNotStrong);
+      }
+    }
+
+    return predictReorg();
   }
 
   /**
@@ -634,6 +718,7 @@ export class ForkChoice implements IForkChoice {
     computeDeltasMetrics?.newVoteValidators.set(newVoteValidators);
 
     this.balances = newBalances;
+    this.pendingVoteValidators.clear();
 
     const currentSlot = this.fcStore.currentSlot;
     const checkpoints = {
@@ -1751,6 +1836,217 @@ export class ForkChoice implements IForkChoice {
     return headDependentRoot === blockDependentRoot;
   }
 
+  private getEquivocatingHeadWeight(node: ProtoNode): bigint {
+    const {equivocatingIndices} = this.fcStore;
+    // Equivocators are extremely rare (none in normal operation), and with none the added weight is
+    // always 0. Return before fetching the state and walking the block's committees.
+    if (equivocatingIndices.size === 0) {
+      return 0n;
+    }
+
+    const state = this.fcStore.stateGetter({stateRoot: node.stateRoot});
+    // Only ever called on the head or the boosted block's parent, so the state is always cached.
+    // A miss is a broken invariant, not a recoverable state.
+    if (state === null) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.BEACON_STATE_ERROR,
+        error: new Error(`Missing state for isHeadWeak, blockRoot=${node.blockRoot} stateRoot=${node.stateRoot}`),
+      });
+    }
+
+    let extraWeight = 0n;
+    const epoch = computeEpochAtSlot(node.slot);
+    for (let index = 0; index < state.getBeaconCommitteeCountPerSlot(epoch); index++) {
+      for (const validatorIndex of state.getBeaconCommittee(node.slot, index)) {
+        if (equivocatingIndices.has(validatorIndex)) {
+          // the spec specifies to use effective_balance of the justified state
+          let balance = this.fcStore.justified.balances[validatorIndex];
+          if (!balance) {
+            // 0 (zeroed by getEffectiveBalanceIncrementsZeroInactive) or undefined (validator not in
+            // the justified state) - fall back to the head state's effective balance
+            balance = state.effectiveBalanceIncrements[validatorIndex];
+          }
+          extraWeight += BigInt(balance) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
+        }
+      }
+    }
+    return extraWeight;
+  }
+
+  private tryGetProjectedReorgWeights(
+    headBlock: ProtoBlock,
+    parentBlock: ProtoBlock,
+    currentSlot: Slot
+  ): {headWeight: bigint; parentWeight: bigint} | null {
+    try {
+      return this.getProjectedReorgWeights(headBlock, parentBlock);
+    } catch (e) {
+      if (!(e instanceof ForkChoiceError && e.type.code === ForkChoiceErrorCode.BEACON_STATE_ERROR)) {
+        throw e;
+      }
+      this.logger?.warn(
+        "Proposer reorg prediction skipped, head state not available",
+        {slot: currentSlot, head: headBlock.blockRoot},
+        e
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Read-only projection of `isHeadWeak` and `isParentStrong` weights if pending `voteNextIndices`
+   * and queued attestations for `headBlock.slot` were applied without mutating fork choice state.
+   */
+  private getProjectedReorgWeights(
+    headBlock: ProtoBlock,
+    parentBlock: ProtoBlock
+  ): {headWeight: bigint; parentWeight: bigint} {
+    const headNodeIndex = this.protoArray.getDefaultNodeIndex(headBlock.blockRoot);
+    if (headNodeIndex === undefined) {
+      throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: headBlock.blockRoot});
+    }
+    const parentNodeIndex = this.protoArray.getDefaultNodeIndex(parentBlock.blockRoot);
+    if (parentNodeIndex === undefined) {
+      throw new ForkChoiceError({code: ForkChoiceErrorCode.MISSING_PROTO_ARRAY_BLOCK, root: parentBlock.blockRoot});
+    }
+
+    const nodes = this.protoArray.nodes;
+    const headNode = nodes[headNodeIndex];
+    const parentNode = nodes[parentNodeIndex];
+    let headDeltaInc = 0;
+    let parentDeltaInc = 0;
+
+    const classifyNodeIndex = (nodeIndex: number): SubtreeRelation => {
+      const startNode = nodes[nodeIndex];
+      if (startNode === undefined || startNode.executionStatus === ExecutionStatus.Invalid) {
+        return SubtreeRelation.None;
+      }
+      let curIndex: number | undefined = nodeIndex;
+      let steps = 0;
+      while (curIndex !== undefined && steps < nodes.length) {
+        if (curIndex === headNodeIndex) return SubtreeRelation.Head;
+        if (curIndex === parentNodeIndex) return SubtreeRelation.Parent;
+        const curNode: ProtoNode | undefined = nodes[curIndex];
+        if (curNode === undefined || curNode.slot < parentBlock.slot) {
+          return SubtreeRelation.None;
+        }
+        // A Gloas EMPTY/FULL node at parentBlock.slot walks one hop to parentBlock's PENDING node.
+        if (curNode.slot === parentBlock.slot && curNode.blockRoot !== parentBlock.blockRoot) {
+          return SubtreeRelation.None;
+        }
+        curIndex = curNode.parent;
+        steps++;
+      }
+      return SubtreeRelation.None;
+    };
+
+    const classifyRootAndStatus = (blockRoot: RootHex, payloadStatus: PayloadStatus): SubtreeRelation => {
+      const idx = this.protoArray.getNodeIndexByRootAndStatus(blockRoot, payloadStatus);
+      return idx === undefined ? SubtreeRelation.None : classifyNodeIndex(idx);
+    };
+
+    const {equivocatingIndices} = this.fcStore;
+    const appliedBalances = this.balances;
+    const justifiedBalances = this.fcStore.justified.balances;
+
+    // Discount any equivocator whose slashing arrived after the last updateHead()
+    if (equivocatingIndices.size > 0) {
+      for (const validatorIndex of equivocatingIndices) {
+        const appliedIndex = this.voteCurrentIndices[validatorIndex];
+        if (appliedIndex === undefined || appliedIndex === NULL_VOTE_INDEX) continue;
+        const appliedBalance = appliedBalances[validatorIndex] ?? 0;
+        if (appliedBalance === 0) continue;
+        const rel = classifyNodeIndex(appliedIndex);
+        if (rel === SubtreeRelation.None) continue;
+        parentDeltaInc -= appliedBalance;
+        if (rel === SubtreeRelation.Head) headDeltaInc -= appliedBalance;
+      }
+    }
+
+    const applyProjectedVote = (validatorIndex: ValidatorIndex, nextRelation: SubtreeRelation): void => {
+      const appliedIndex = this.voteCurrentIndices[validatorIndex];
+      if (appliedIndex !== undefined && appliedIndex !== NULL_VOTE_INDEX) {
+        const appliedBalance = appliedBalances[validatorIndex] ?? 0;
+        if (appliedBalance > 0) {
+          const appliedRelation = classifyNodeIndex(appliedIndex);
+          if (appliedRelation !== SubtreeRelation.None) {
+            parentDeltaInc -= appliedBalance;
+            if (appliedRelation === SubtreeRelation.Head) headDeltaInc -= appliedBalance;
+          }
+        }
+      }
+
+      if (nextRelation !== SubtreeRelation.None) {
+        const nextBalance = justifiedBalances[validatorIndex] ?? 0;
+        if (nextBalance > 0) {
+          parentDeltaInc += nextBalance;
+          if (nextRelation === SubtreeRelation.Head) headDeltaInc += nextBalance;
+        }
+      }
+    };
+
+    const hasPendingVotes = this.pendingVoteValidators.size > 0;
+    const overriddenPending = hasPendingVotes ? new Set<ValidatorIndex>() : null;
+
+    // Queued attestations only hold slots >= fcStore.currentSlot and headBlock.slot <= currentSlot,
+    // so headBlock.slot is the only queued slot that can satisfy slot < proposalSlot.
+    const queuedSlot = headBlock.slot;
+    const byRoot = this.queuedAttestations.get(queuedSlot);
+    if (byRoot !== undefined) {
+      const isSlotGloas = isForkPostGloas(this.config.getForkName(queuedSlot));
+      const queuedEpoch = isSlotGloas ? 0 : computeEpochAtSlot(queuedSlot);
+      for (const [blockRoot, validatorVotes] of byRoot.entries()) {
+        const hasBlock = this.protoArray.hasBlock(blockRoot);
+        let pendingRel: SubtreeRelation | undefined;
+        let emptyRel: SubtreeRelation | undefined;
+        let fullRel: SubtreeRelation | undefined;
+        for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
+          if (equivocatingIndices.has(validatorIndex)) continue;
+          const existingNextSlot = this.voteNextSlots[validatorIndex] ?? INIT_VOTE_SLOT;
+          const isNewer =
+            existingNextSlot === INIT_VOTE_SLOT ||
+            (isSlotGloas ? queuedSlot > existingNextSlot : queuedEpoch > computeEpochAtSlot(existingNextSlot));
+          if (!isNewer) continue;
+          let queuedRel: SubtreeRelation;
+          if (!hasBlock) {
+            queuedRel = SubtreeRelation.None;
+          } else if (payloadStatus === PayloadStatus.PENDING) {
+            queuedRel = pendingRel ??= classifyRootAndStatus(blockRoot, payloadStatus);
+          } else if (payloadStatus === PayloadStatus.EMPTY) {
+            queuedRel = emptyRel ??= classifyRootAndStatus(blockRoot, payloadStatus);
+          } else {
+            queuedRel = fullRel ??= classifyRootAndStatus(blockRoot, payloadStatus);
+          }
+          applyProjectedVote(validatorIndex, queuedRel);
+          if (overriddenPending !== null && this.pendingVoteValidators.has(validatorIndex)) {
+            overriddenPending.add(validatorIndex);
+          }
+        }
+      }
+    }
+
+    // Project votes recorded in voteNextIndices since the last updateHead() (e.g. drained on tick
+    // or past-slot attestations) that were not replaced by a newer queued vote above.
+    if (hasPendingVotes) {
+      for (const validatorIndex of this.pendingVoteValidators) {
+        if (equivocatingIndices.has(validatorIndex) || overriddenPending?.has(validatorIndex)) continue;
+        const nextIndex = this.voteNextIndices[validatorIndex];
+        const nextRel =
+          nextIndex !== undefined && nextIndex !== NULL_VOTE_INDEX
+            ? classifyNodeIndex(nextIndex)
+            : SubtreeRelation.None;
+        applyProjectedVote(validatorIndex, nextRel);
+      }
+    }
+
+    const headWeight =
+      headNode.attestationScore +
+      BigInt(headDeltaInc) * EFFECTIVE_BALANCE_INCREMENT_BIGINT +
+      this.getEquivocatingHeadWeight(headNode);
+    const parentWeight = parentNode.attestationScore + BigInt(parentDeltaInc) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
+    return {headWeight, parentWeight};
+  }
+
   /**
    * Return true if the block is "weak" ie. its weight is below REORG_HEAD_WEIGHT_THRESHOLD of the
    * total attester weight per slot.
@@ -1774,38 +2070,7 @@ export class ForkChoice implements IForkChoice {
       committeePercent: this.config.REORG_HEAD_WEIGHT_THRESHOLD,
     });
 
-    let headWeight = node.attestationScore;
-
-    const {equivocatingIndices} = this.fcStore;
-    // Equivocators are extremely rare (none in normal operation), and with none the added weight is
-    // always 0. Return before fetching the state and walking the block's committees.
-    if (equivocatingIndices.size > 0) {
-      const state = this.fcStore.stateGetter({stateRoot: node.stateRoot});
-      // Only ever called on the head or the boosted block's parent, so the state is always cached.
-      // A miss is a broken invariant, not a recoverable state.
-      if (state === null) {
-        throw new ForkChoiceError({
-          code: ForkChoiceErrorCode.BEACON_STATE_ERROR,
-          error: new Error(`Missing state for isHeadWeak, blockRoot=${blockRoot} stateRoot=${node.stateRoot}`),
-        });
-      }
-
-      const epoch = computeEpochAtSlot(node.slot);
-      for (let index = 0; index < state.getBeaconCommitteeCountPerSlot(epoch); index++) {
-        for (const validatorIndex of state.getBeaconCommittee(node.slot, index)) {
-          if (equivocatingIndices.has(validatorIndex)) {
-            // the spec specifies to use effective_balance of the justified state
-            let balance = this.fcStore.justified.balances[validatorIndex];
-            if (!balance) {
-              // 0 (zeroed by getEffectiveBalanceIncrementsZeroInactive) or undefined (validator not in
-              // the justified state) - fall back to the head state's effective balance
-              balance = state.effectiveBalanceIncrements[validatorIndex];
-            }
-            headWeight += BigInt(balance) * EFFECTIVE_BALANCE_INCREMENT_BIGINT;
-          }
-        }
-      }
-    }
+    const headWeight = node.attestationScore + this.getEquivocatingHeadWeight(node);
 
     return headWeight < reorgThreshold;
   }
@@ -2280,6 +2545,7 @@ export class ForkChoice implements IForkChoice {
       // nextIndex is transfered to currentIndex in computeDeltas()
       this.voteNextIndices[validatorIndex] = nextIndex;
       this.voteNextSlots[validatorIndex] = nextSlot;
+      this.pendingVoteValidators.add(validatorIndex);
     }
     // else its an old vote, don't count it
   }
@@ -2361,7 +2627,8 @@ export class ForkChoice implements IForkChoice {
   private getPreliminaryProposerHead(
     headBlock: ProtoBlock,
     parentBlock: ProtoBlock,
-    slot: Slot
+    slot: Slot,
+    finalizedEpoch = this.getFinalizedCheckpoint().epoch
   ): {prelimProposerHead: ProtoBlock; prelimNotReorgedReason?: NotReorgedReason} {
     let prelimProposerHead = headBlock;
     // No reorg if headBlock is on time
@@ -2387,7 +2654,7 @@ export class ForkChoice implements IForkChoice {
 
     // No reorg if chain is not finalizing within REORG_MAX_EPOCHS_SINCE_FINALIZATION
     // https://github.com/ethereum/consensus-specs/blob/v1.4.0-beta.4/specs/phase0/fork-choice.md#is_finalization_ok
-    const epochsSinceFinalization = computeEpochAtSlot(slot) - this.getFinalizedCheckpoint().epoch;
+    const epochsSinceFinalization = computeEpochAtSlot(slot) - finalizedEpoch;
     const isFinalizationOk = epochsSinceFinalization <= this.config.REORG_MAX_EPOCHS_SINCE_FINALIZATION;
     if (!isFinalizationOk) {
       return {prelimProposerHead, prelimNotReorgedReason: NotReorgedReason.ChainLongUnfinality};

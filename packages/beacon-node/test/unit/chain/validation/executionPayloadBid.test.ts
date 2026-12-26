@@ -371,4 +371,47 @@ describe("validateGossipExecutionPayloadBid", () => {
     signedBid.message.slot = 2 * SLOTS_PER_EPOCH;
     expect(await validateGossipExecutionPayloadBid(chain, signedBid)).toEqual({proposerIndex});
   });
+
+  describe("epoch-boundary parent-branch compatibility", () => {
+    it("uses getPredictedEpochBoundaryProposerHeadRoot for late-head parent bids at epoch boundaries", async () => {
+      const boundarySlot = SLOTS_PER_EPOCH;
+      const headRootHex = toRootHex(Buffer.alloc(32, 0xaa));
+      const parentRootHex = toRootHex(parentBlockRoot);
+      const parentHashHex = toRootHex(parentBlockHash);
+      const parentBlock = generateProtoBlock({
+        slot: boundarySlot - 2,
+        blockRoot: parentRootHex,
+        executionPayloadBlockHash: parentHashHex,
+        executionPayloadGasLimit: 0,
+      });
+      const lateHead = generateProtoBlock({
+        slot: boundarySlot - 1,
+        blockRoot: headRootHex,
+        parentRoot: parentRootHex,
+        parentBlockHash: parentHashHex,
+        executionPayloadBlockHash: toRootHex(Buffer.alloc(32, 0xbb)),
+        timeliness: false,
+      });
+      chain.forkChoice.getHead.mockReturnValue(lateHead);
+      chain.forkChoice.getBlockHexDefaultStatus.mockReturnValue(parentBlock);
+      chain.forkChoice.getBlockHexAndBlockHash.mockReturnValue(parentBlock);
+      signedBid.message.slot = boundarySlot;
+
+      // Prediction keeps head -> parent-branch bid is ignored
+      chain.getPredictedEpochBoundaryProposerHeadRoot.mockReturnValue(headRootHex);
+      await expect(validateGossipExecutionPayloadBid(chain, signedBid)).rejects.toMatchObject({
+        type: {code: ExecutionPayloadBidErrorCode.INCOMPATIBLE_WITH_HEAD},
+      });
+      expect(chain.getPredictedEpochBoundaryProposerHeadRoot).toHaveBeenCalledExactlyOnceWith(
+        boundarySlot,
+        headRootHex,
+        false
+      );
+      expect(chain.predictProposerHead).not.toHaveBeenCalled();
+
+      // Prediction reorgs onto parent -> parent-branch bid is accepted
+      chain.getPredictedEpochBoundaryProposerHeadRoot.mockReturnValue(parentRootHex);
+      expect(await validateGossipExecutionPayloadBid(chain, signedBid)).toEqual({proposerIndex});
+    });
+  });
 });

@@ -25,6 +25,7 @@ import {
   getBeaconCommittees,
   isStatePostAltair,
   isStatePostBellatrix,
+  isStatePostGloas,
 } from "@lodestar/state-transition";
 import {
   Attestation,
@@ -392,7 +393,12 @@ export async function importBlock(
   // and the block is weak and can potentially be reorged out.
   let shouldOverrideFcu = false;
 
-  if (blockSlot >= currentSlot && isStatePostBellatrix(postState) && postState.isExecutionStateType) {
+  if (
+    blockSlot >= currentSlot &&
+    isStatePostBellatrix(postState) &&
+    !isStatePostGloas(postState) &&
+    postState.isExecutionStateType
+  ) {
     let notOverrideFcuReason = NotReorgedReason.Unknown;
     const proposalSlot = blockSlot + 1;
     try {

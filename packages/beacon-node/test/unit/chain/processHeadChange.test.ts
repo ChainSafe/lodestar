@@ -6,6 +6,7 @@ import {
   ForkChoiceErrorCode,
   NotReorgedReason,
   PayloadStatus,
+  ProposerHeadPredictionResult,
   ProtoBlock,
 } from "@lodestar/fork-choice";
 import {IBeaconStateView} from "@lodestar/state-transition";
@@ -210,6 +211,7 @@ describe("chain / processHeadChange", () => {
     function setupProposerWithMetrics(cachedHeads: ProtoBlock[], updateAndGetHead: () => unknown) {
       const ctx = setupProposer(cachedHeads, updateAndGetHead);
       const notReorgedReasonInc = vi.fn();
+      const proposerHeadPredictionInc = vi.fn();
       Object.assign(ctx.chain, {
         metrics: {
           forkChoice: {
@@ -217,10 +219,11 @@ describe("chain / processHeadChange", () => {
             findHead: {startTimer: () => vi.fn()},
             errors: {inc: vi.fn()},
             notReorgedReason: {inc: notReorgedReasonInc},
+            proposerHeadPrediction: {inc: proposerHeadPredictionInc},
           },
         },
       });
-      return {...ctx, notReorgedReasonInc};
+      return {...ctx, notReorgedReasonInc, proposerHeadPredictionInc};
     }
 
     it("processes the canonical head change and returns the proposal parent", () => {
@@ -291,6 +294,141 @@ describe("chain / processHeadChange", () => {
         throw Error("regen failed");
       });
       expect(() => chain.getProposerHead(3)).toThrow(error);
+    });
+  });
+
+  describe("predictProposerHead and prediction metrics", () => {
+    const cRoot = `0x${"cc".repeat(32)}`;
+    const headC = generateProtoBlock({slot: 2, blockRoot: cRoot, payloadStatus: PayloadStatus.EMPTY});
+
+    function setupPrediction(initialHead: ProtoBlock, predictedHead: ProtoBlock) {
+      let currentHead = initialHead;
+      const updateAndGetHead = vi.fn().mockImplementation((opt: {mode: string}) => {
+        if (opt.mode === "getPredictedProposerHead") {
+          return {head: predictedHead};
+        }
+        return {head: currentHead};
+      });
+      const isProposerEquivocation = vi.fn().mockReturnValue(false);
+      const ctx = setup([]);
+      const proposerHeadPredictionInc = vi.fn();
+      Object.assign(ctx.chain, {
+        clock: {currentSlot: 2, secFromSlot: () => 0, msFromSlot: () => 8000},
+        preparedProposerHead: null,
+        epochBoundaryPrediction: null,
+        lastRecordedPredictionSlot: null,
+        metrics: {
+          headSlot: {set: vi.fn()},
+          forkChoice: {
+            requests: {inc: vi.fn()},
+            findHead: {startTimer: () => vi.fn()},
+            errors: {inc: vi.fn()},
+            changedHead: {inc: vi.fn()},
+            reorg: {inc: vi.fn()},
+            reorgDistance: {observe: vi.fn()},
+            notReorgedReason: {inc: vi.fn()},
+            proposerHeadPrediction: {inc: proposerHeadPredictionInc},
+          },
+        },
+      });
+      ctx.getHead.mockImplementation(() => currentHead);
+      Object.assign(ctx.chain.forkChoice, {updateAndGetHead, isProposerEquivocation});
+      return {
+        ...ctx,
+        updateAndGetHead,
+        isProposerEquivocation,
+        proposerHeadPredictionInc,
+        setCurrentHead: (h: ProtoBlock) => {
+          currentHead = h;
+        },
+      };
+    }
+
+    it("reuses cached prediction in O(1), refreshes on head or equivocation change, and keeps prepared prediction separate", () => {
+      const {chain, updateAndGetHead, proposerHeadPredictionInc, setCurrentHead} = setupPrediction(headB, headB);
+      expect(chain.predictProposerHead(3)).toBe(headB);
+      expect(updateAndGetHead).toHaveBeenCalledTimes(1);
+
+      // Matching (bidSlot, headRoot, isEquivocation=false) hits the cache without calling forkChoice again
+      expect(chain.getPredictedEpochBoundaryProposerHeadRoot(3, headB.blockRoot, false)).toBe(headB.blockRoot);
+      expect(updateAndGetHead).toHaveBeenCalledTimes(1);
+
+      // Equivocation arriving without changing the canonical head invalidates the bid cache
+      updateAndGetHead.mockReturnValue({head: headA});
+      expect(chain.getPredictedEpochBoundaryProposerHeadRoot(3, headB.blockRoot, true)).toBe(headA.blockRoot);
+      expect(updateAndGetHead).toHaveBeenCalledTimes(2);
+      expect(chain.getPredictedEpochBoundaryProposerHeadRoot(3, headB.blockRoot, true)).toBe(headA.blockRoot);
+      expect(updateAndGetHead).toHaveBeenCalledTimes(2);
+
+      // Different headRoot triggers a single refresh and caches the new result
+      setCurrentHead(headC);
+      updateAndGetHead.mockReturnValue({head: headC});
+      expect(chain.getPredictedEpochBoundaryProposerHeadRoot(3, headC.blockRoot, false)).toBe(headC.blockRoot);
+      expect(updateAndGetHead).toHaveBeenCalledTimes(3);
+
+      // Gossip fallback must NOT overwrite prepareNextSlot's preparedProposerHead for the accuracy metric
+      setCurrentHead(headB);
+      updateAndGetHead.mockReturnValue({head: headB});
+      chain.getProposerHead(3);
+      expect(proposerHeadPredictionInc).toHaveBeenCalledExactlyOnceWith({
+        result: ProposerHeadPredictionResult.MatchHead,
+      });
+    });
+
+    it.each([
+      {
+        name: "match_head",
+        predicted: headB,
+        finalCanonical: headB,
+        actual: headB,
+        expected: ProposerHeadPredictionResult.MatchHead,
+      },
+      {
+        name: "match_reorg",
+        predicted: headA,
+        finalCanonical: headB,
+        actual: headA,
+        expected: ProposerHeadPredictionResult.MatchReorg,
+      },
+      {
+        name: "match_reorg when predicted parent also became canonical head",
+        predicted: headA,
+        finalCanonical: headA,
+        actual: headA,
+        expected: ProposerHeadPredictionResult.MatchReorg,
+      },
+      {
+        name: "false_positive_reorg",
+        predicted: headA,
+        finalCanonical: headB,
+        actual: headB,
+        expected: ProposerHeadPredictionResult.FalsePositiveReorg,
+      },
+      {
+        name: "false_negative_reorg",
+        predicted: headB,
+        finalCanonical: headB,
+        actual: headA,
+        expected: ProposerHeadPredictionResult.FalseNegativeReorg,
+      },
+      {
+        name: "head_changed",
+        predicted: headB,
+        finalCanonical: headC,
+        actual: headC,
+        expected: ProposerHeadPredictionResult.HeadChanged,
+      },
+    ])("records $name once per slot", ({predicted, finalCanonical, actual, expected}) => {
+      const {chain, updateAndGetHead, proposerHeadPredictionInc, setCurrentHead} = setupPrediction(headB, predicted);
+      chain.predictProposerHead(3);
+
+      setCurrentHead(finalCanonical);
+      updateAndGetHead.mockReturnValue({head: actual});
+      chain.getProposerHead(3);
+      // Second call in the same slot must not double-count
+      chain.getProposerHead(3);
+
+      expect(proposerHeadPredictionInc).toHaveBeenCalledExactlyOnceWith({result: expected});
     });
   });
 });

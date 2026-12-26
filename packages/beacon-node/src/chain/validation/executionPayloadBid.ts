@@ -36,17 +36,28 @@ function isBidCompatibleWithHead(
 
   if (buildsOnParentBlock && buildsOnParentPayload) {
     const bidSlotOk = head.slot + 1 === bidSlot;
-    const headLate = !head.timeliness;
-    if (!bidSlotOk || !(headLate || chain.forkChoice.isProposerEquivocation(head))) {
+    if (!bidSlotOk) {
       return false;
+    }
+    const headLate = !head.timeliness;
+    let isEquivocation = false;
+    if (!headLate) {
+      isEquivocation = chain.forkChoice.isProposerEquivocation(head);
+      if (!isEquivocation) {
+        return false;
+      }
     }
     if (!isStartSlotOfEpoch(bidSlot)) {
       return true;
     }
-    // Epoch-boundary reorgs are allowed, but only propagate the bid if its parent matches the block
-    // we predict a proposer would reorg onto — predictProposerHead returns the strong parent only
-    // when the head is weak.
-    return chain.predictProposerHead().blockRoot === bidParentBlockRoot;
+    if (headLate) {
+      isEquivocation = chain.forkChoice.isProposerEquivocation(head);
+    }
+    // Epoch-boundary reorgs are allowed, but only propagate the bid if its parent matches the
+    // predicted proposer head (reusing prepareNextSlot's prediction when available).
+    return (
+      chain.getPredictedEpochBoundaryProposerHeadRoot(bidSlot, head.blockRoot, isEquivocation) === bidParentBlockRoot
+    );
   }
 
   if (bidParentBlockRoot !== head.blockRoot) {

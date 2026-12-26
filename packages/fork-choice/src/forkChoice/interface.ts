@@ -74,6 +74,14 @@ export enum NotReorgedReason {
   Unknown = "unknown", // A placeholder in case reason is not provided
 }
 
+export enum ProposerHeadPredictionResult {
+  MatchHead = "match_head",
+  MatchReorg = "match_reorg",
+  FalsePositiveReorg = "false_positive_reorg",
+  FalseNegativeReorg = "false_negative_reorg",
+  HeadChanged = "head_changed",
+}
+
 export type ShouldOverrideForkChoiceUpdateResult =
   | {shouldOverrideFcu: true; parentBlock: ProtoBlock}
   | {shouldOverrideFcu: false; reason: NotReorgedReason};
@@ -117,9 +125,8 @@ export interface IForkChoice {
     notReorgedReason?: NotReorgedReason;
   };
   /**
-   * This is called during block import when proposerBoostReorg is enabled
-   * fcu call in `importBlock()` will be suppressed if this returns true. It is also
-   * called by `predictProposerHead()` during `prepareNextSlot()`.
+   * This is called during pre-Gloas block import when proposerBoostReorg is enabled.
+   * The fcU call in `importBlock()` is suppressed if this returns true.
    */
   shouldOverrideForkChoiceUpdate(
     headBlock: ProtoBlock,

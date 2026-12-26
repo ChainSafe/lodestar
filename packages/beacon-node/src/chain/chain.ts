@@ -12,6 +12,7 @@ import {
   ForkChoiceStateGetter,
   IForkChoice,
   PayloadStatus,
+  ProposerHeadPredictionResult,
   ProtoBlock,
   UpdateHeadOpt,
 } from "@lodestar/fork-choice";
@@ -273,6 +274,16 @@ export class BeaconChain implements IBeaconChain {
   private _earliestAvailableSlot: Slot;
   /** First slot from which data columns of the current custody groups are persisted */
   private custodyUpdateSlot: Slot;
+  /** Latest prediction acted on by prepareNextSlot, measured against getProposerHead */
+  private preparedProposerHead: {slot: Slot; canonicalHeadRoot: RootHex; proposerHeadRoot: RootHex} | null = null;
+  /** Cached prediction for O(1) epoch-boundary bid checks, kept separate from preparedProposerHead */
+  private epochBoundaryPrediction: {
+    slot: Slot;
+    canonicalHeadRoot: RootHex;
+    isEquivocation: boolean;
+    proposerHeadRoot: RootHex;
+  } | null = null;
+  private lastRecordedPredictionSlot: Slot | null = null;
 
   get earliestAvailableSlot(): Slot {
     return this._earliestAvailableSlot;
@@ -1614,20 +1625,62 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  predictProposerHead(): ProtoBlock {
+  private computePredictedProposerHead(): {canonicalHead: ProtoBlock; predicted: ProtoBlock} {
     this.metrics?.forkChoice.requests.inc();
     const timer = this.metrics?.forkChoice.findHead.startTimer({caller: FindHeadFnName.predictProposerHead});
     const slot = this.clock.currentSlot;
     const msFromSlot = this.clock.msFromSlot(slot);
 
     try {
-      return this.forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetPredictedProposerHead, msFromSlot, slot}).head;
+      const canonicalHead = this.forkChoice.getHead();
+      const predicted = this.forkChoice.updateAndGetHead({
+        mode: UpdateHeadOpt.GetPredictedProposerHead,
+        msFromSlot,
+        slot,
+      }).head;
+      return {canonicalHead, predicted};
     } catch (e) {
       this.metrics?.forkChoice.errors.inc({entrypoint: UpdateHeadOpt.GetPredictedProposerHead});
       throw e;
     } finally {
       timer?.();
     }
+  }
+
+  predictProposerHead(prepareSlot: Slot): ProtoBlock {
+    const {canonicalHead, predicted} = this.computePredictedProposerHead();
+    this.preparedProposerHead = {
+      slot: prepareSlot,
+      canonicalHeadRoot: canonicalHead.blockRoot,
+      proposerHeadRoot: predicted.blockRoot,
+    };
+    this.epochBoundaryPrediction = {
+      slot: prepareSlot,
+      canonicalHeadRoot: canonicalHead.blockRoot,
+      isEquivocation: this.forkChoice.isProposerEquivocation(canonicalHead),
+      proposerHeadRoot: predicted.blockRoot,
+    };
+    return predicted;
+  }
+
+  getPredictedEpochBoundaryProposerHeadRoot(bidSlot: Slot, headRoot: RootHex, isEquivocation: boolean): RootHex {
+    const cached = this.epochBoundaryPrediction;
+    if (
+      cached != null &&
+      cached.slot === bidSlot &&
+      cached.canonicalHeadRoot === headRoot &&
+      cached.isEquivocation === isEquivocation
+    ) {
+      return cached.proposerHeadRoot;
+    }
+    const {canonicalHead, predicted} = this.computePredictedProposerHead();
+    this.epochBoundaryPrediction = {
+      slot: bidSlot,
+      canonicalHeadRoot: canonicalHead.blockRoot,
+      isEquivocation,
+      proposerHeadRoot: predicted.blockRoot,
+    };
+    return predicted.blockRoot;
   }
 
   getProposerHead(slot: Slot): ProtoBlock {
@@ -1645,6 +1698,24 @@ export class BeaconChain implements IBeaconChain {
 
       if (notReorgedReason !== undefined) {
         this.metrics?.forkChoice.notReorgedReason.inc({reason: notReorgedReason});
+      }
+
+      const predicted = this.preparedProposerHead;
+      if (predicted != null && predicted.slot === slot && this.lastRecordedPredictionSlot !== slot) {
+        this.lastRecordedPredictionSlot = slot;
+        const canonicalHead = this.forkChoice.getHead();
+        const predictedReorg = predicted.proposerHeadRoot !== predicted.canonicalHeadRoot;
+        let result: ProposerHeadPredictionResult;
+        if (predicted.proposerHeadRoot === head.blockRoot) {
+          result = predictedReorg ? ProposerHeadPredictionResult.MatchReorg : ProposerHeadPredictionResult.MatchHead;
+        } else if (predicted.canonicalHeadRoot !== canonicalHead.blockRoot) {
+          result = ProposerHeadPredictionResult.HeadChanged;
+        } else if (predictedReorg) {
+          result = ProposerHeadPredictionResult.FalsePositiveReorg;
+        } else {
+          result = ProposerHeadPredictionResult.FalseNegativeReorg;
+        }
+        this.metrics?.forkChoice.proposerHeadPrediction.inc({result});
       }
       return head;
     } catch (e) {
