@@ -85,8 +85,9 @@
 //! - `schedule()` reports runnable work and the earliest deadline without advancing
 //!   state. Recompute it when state or output capacity changes.
 //! - Handle connection closure in `transportEvents()` or `connectionClosed()`.
-//!   Use `shutdown()` or `cancelAll()` to cancel outstanding streams before
-//!   `deinit()` frees their storage.
+//! - On shutdown, cancel each handler's streams, then call
+//!   `router.negotiator.cancelAll(engine)` to close any streams still
+//!   owned by the negotiator before `deinit()` frees their storage.
 
 pub const logging = @import("logging.zig");
 pub const stream_trace = @import("stream_trace.zig");
