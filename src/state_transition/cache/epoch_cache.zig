@@ -661,6 +661,7 @@ pub const EpochCache = struct {
         errdefer next_shuffling_rc.unref();
 
         const next_decision_root = try calculateShufflingDecisionRoot(state, epoch_after_upcoming);
+        try self.addActivatedPubkeys(io, state, null);
 
         self.previous_shuffling.unref();
         self.previous_shuffling = self.current_shuffling;
@@ -693,7 +694,6 @@ pub const EpochCache = struct {
         self.current_target_unslashed_balance_increments = 0;
         self.epoch = computeEpochAtSlot(slot);
         self.sync_period = computeSyncPeriodAtEpoch(self.epoch);
-        try self.addActivatedPubkeys(io, state, null);
     }
 
     /// At fork boundary, this runs post-fork logic and after `upgradeState*`.

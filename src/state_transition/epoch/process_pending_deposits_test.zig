@@ -8,6 +8,8 @@ const interop = @import("../test_utils/interop_pubkeys.zig");
 const CachedBeaconState = @import("../cache/state_cache.zig").CachedBeaconState;
 const processPendingDeposits = @import("process_pending_deposits.zig").processPendingDeposits;
 const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").EpochTransitionCache;
+const processSlots = @import("../state_transition.zig").processSlots;
+const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 
 const BLSPubkey = types.primitive.BLSPubkey.Type;
 
@@ -216,5 +218,7 @@ test "branches can add different validators at the same index until one is activ
     try canonical.epoch_cache.addActivatedPubkeys(io, canonical.state, null);
     try std.testing.expectEqual(new_index, pubkey_cache.get(io, pubkeys[validator_count + 1]));
     // The orphaned branch conflicts with finality now
-    try std.testing.expectError(error.ConflictingPubkey, orphaned.epoch_cache.addActivatedPubkeys(io, orphaned.state, null));
+    const next_epoch_slot = computeStartSlotAtEpoch(orphaned.epoch_cache.epoch + 1);
+    try std.testing.expectError(error.ConflictingPubkey, processSlots(allocator, io, orphaned, next_epoch_slot, null, null));
+    try std.testing.expect(orphaned.epoch_cache.getNextEpochShuffling().active_indices.len > 0);
 }
