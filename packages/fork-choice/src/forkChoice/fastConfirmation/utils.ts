@@ -294,10 +294,15 @@ export function getBalanceSource(
       : store.currentEpochObservedJustifiedCheckpoint;
   const fallbackBalances =
     kind === "previous" ? store.previousEpochObservedJustifiedBalances : store.currentEpochObservedJustifiedBalances;
+  const fallbackActiveBalances =
+    kind === "previous"
+      ? store.previousEpochObservedJustifiedActiveBalances
+      : store.currentEpochObservedJustifiedActiveBalances;
   const state = getCheckpointState(store, cache, checkpoint);
   return {
     state,
     balances: state?.effectiveBalanceIncrements ?? fallbackBalances,
+    activeBalances: state ? null : fallbackActiveBalances,
   };
 }
 
@@ -326,6 +331,24 @@ function getZeroInactiveBalances(balanceSource: FastConfirmationBalanceSource): 
 }
 
 /**
+ * Effective balances of the validators active in `state`, slashed included, their sum, and the sum over
+ * the unslashed ones.
+ */
+export function computeActiveBalances(state: IBeaconStateView): ActiveBalances {
+  const {effectiveBalanceIncrements} = state;
+  const unslashedBalances = state.getEffectiveBalanceIncrementsZeroInactive();
+  const balances = new Uint16Array(state.validatorCount);
+  let total = 0;
+  let unslashedTotal = 0;
+  for (const i of state.getCurrentShuffling().activeIndices) {
+    balances[i] = effectiveBalanceIncrements[i];
+    total += balances[i];
+    unslashedTotal += unslashedBalances[i];
+  }
+  return {balances, total, unslashedTotal};
+}
+
+/**
  * Balances read by `get_total_active_balance` and `compute_committee_weight_between_slots`. Unlike the
  * vote scans, these keep slashed validators: the maximum support and the adversarial budget they bound
  * must cover slashed equivocators, whose weight `getEquivocationScore` subtracts. `unslashedTotal` serves
@@ -340,17 +363,10 @@ function getActiveBalances(balanceSource: FastConfirmationBalanceSource, cache: 
 
   let active: ActiveBalances;
   if (balanceSource.state) {
-    const {effectiveBalanceIncrements} = balanceSource.state;
-    const unslashedBalances = balanceSource.state.getEffectiveBalanceIncrementsZeroInactive();
-    const balances = new Uint16Array(balanceSource.state.validatorCount);
-    let total = 0;
-    let unslashedTotal = 0;
-    for (const i of balanceSource.state.getCurrentShuffling().activeIndices) {
-      balances[i] = effectiveBalanceIncrements[i];
-      total += balances[i];
-      unslashedTotal += unslashedBalances[i];
-    }
-    active = {balances, total, unslashedTotal};
+    active = computeActiveBalances(balanceSource.state);
+  } else if (balanceSource.activeBalances) {
+    // The checkpoint state left the cache: use its active balances taken while it was cached
+    active = balanceSource.activeBalances;
   } else {
     // Fallback balances come from the justified-balance path, which also zeroes slashed validators
     const total = computeTotalBalance(balanceSource.balances);
