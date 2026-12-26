@@ -454,15 +454,13 @@ pub fn onSendFailure(self: *Engine, handle: ActiveCalls.Handle, local_fault: boo
     self.releaseCall(call_source, handle);
 }
 
-/// Cancels a live call that cannot proceed and reports the failure to its source.
-pub fn failCall(self: *Engine, handle: ActiveCalls.Handle, reason: Error) Failed {
+/// Cancels a live call that cannot proceed and reports the failure to its source. A local fault
+/// is not counted against the peer, as in `onSendFailure`.
+pub fn failCall(self: *Engine, handle: ActiveCalls.Handle, reason: Error, local_fault: bool) Failed {
     const entry = self.calls.get(handle).?;
-    const peer = entry.peer;
-    const call_source = entry.source;
-    const cancelled = self.calls.cancel(handle);
-    std.debug.assert(cancelled);
-    self.releaseCall(call_source, handle);
-    return .{ .handle = handle, .peer = peer, .source = call_source, .reason = reason };
+    const failed: Failed = .{ .handle = handle, .peer = entry.peer, .source = entry.source, .reason = reason };
+    self.onSendFailure(handle, local_fault);
+    return failed;
 }
 
 fn releaseCall(self: *Engine, source: CallSource, handle: ActiveCalls.Handle) void {
@@ -525,7 +523,7 @@ fn recoverCall(
         .random = self.csprng.random(),
         .now_ms = now_ms,
     }) catch |err| {
-        return .{ .accepted = .{ .event = .{ .failed = self.failCall(handle, err) } } };
+        return .{ .accepted = .{ .event = .{ .failed = self.failCall(handle, err, false) } } };
     };
     return .{ .accepted = .{ .packet_length = sealed.packet_length, .call = handle } };
 }

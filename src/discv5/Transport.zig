@@ -233,10 +233,10 @@ fn processDatagram(
         // An unsent handshake fails its call now, so the owner records a local failure rather
         // than a remote timeout later. A local fault still fails the step.
         const sent = self.reply(io, datagram.from, datagram.to, packet) catch |err| {
-            result.datagram = .{ .accepted = .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent)) } };
+            result.datagram = .{ .accepted = .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent, true)) } };
             return err;
         };
-        result.datagram = .{ .accepted = if (sent) .handshake else .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent)) } };
+        result.datagram = .{ .accepted = if (sent) .handshake else .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent, false)) } };
         return;
     }
     std.debug.assert((packet.len > 0) == (accepted.event == .none));
