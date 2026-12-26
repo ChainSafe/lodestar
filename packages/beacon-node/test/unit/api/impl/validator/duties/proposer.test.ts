@@ -13,6 +13,7 @@ import {toRootHex} from "@lodestar/utils";
 import {SYNC_TOLERANCE_EPOCHS} from "../../../../../../src/api/impl/utils.js";
 import {getValidatorApi} from "../../../../../../src/api/impl/validator/index.js";
 import {defaultApiOptions} from "../../../../../../src/api/options.js";
+import {RegenCaller} from "../../../../../../src/chain/regen/index.js";
 import {FAR_FUTURE_EPOCH} from "../../../../../../src/constants/index.js";
 import {SyncState} from "../../../../../../src/sync/interface.js";
 import {ApiTestModules, getApiTestModules} from "../../../../../utils/api.js";
@@ -83,6 +84,7 @@ describe("get proposers api impl", () => {
       const boundarySlot = nextEpoch * SLOTS_PER_EPOCH;
       initializeState(boundarySlot);
       modules.chain.regen.getCheckpointStateSync.mockReturnValue(new BeaconStateView(cachedState));
+      modules.chain.getHeadStateAtEpoch.mockResolvedValue(new BeaconStateView(cachedState));
       vi.spyOn(config, "getForkName").mockImplementation((slot) =>
         slot < boundarySlot ? ForkName.fulu : ForkName.gloas
       );
@@ -105,6 +107,18 @@ describe("get proposers api impl", () => {
         epoch: nextEpoch,
         rootHex: zeroProtoBlock.blockRoot,
       });
+      expect(modules.chain.getHeadStateAtEpoch).toHaveBeenCalledWith(nextEpoch, RegenCaller.getDuties);
+
+      vi.setSystemTime(boundarySlot * 12000 - 250);
+      await api.getProposerDutiesV2({epoch: nextEpoch + 1});
+      expect(modules.chain.getHeadStateAtEpoch).toHaveBeenLastCalledWith(nextEpoch, RegenCaller.getDuties);
+      expect(modules.chain.getHeadStateAtEpoch).not.toHaveBeenCalledWith(nextEpoch + 1, RegenCaller.getDuties);
+      const {data: currentProposers} = (await api.getProposerDutiesV2({epoch: currentEpoch})) as {
+        data: routes.validator.ProposerDutyList;
+      };
+      expect(currentProposers.map((p) => p.slot)).toEqual(
+        Array.from({length: SLOTS_PER_EPOCH}, (_, i) => currentEpoch * SLOTS_PER_EPOCH + i)
+      );
     }
   );
 
