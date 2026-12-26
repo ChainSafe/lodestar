@@ -390,10 +390,27 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
             },
             err
           );
+          const slot = err.signedBlock.message.slot;
+          const parentBlock = segmentBlocks.findLast((b) => b.slot < slot);
+          const downloadedSlots = Array.from(downloadedPayloadEnvelopes?.keys() ?? []);
+          // A peer may end its response early, but it has to send the first envelope and must not leave gaps
+          if (
+            err.type.code === BlockErrorCode.NON_LINEAR_PAYLOAD_ROOTS &&
+            parentBlock !== undefined &&
+            payloadEnvelopes?.get(parentBlock.slot)?.getBlockHashHex() === err.type.parentBlockHash &&
+            downloadedSlots.length > 0 &&
+            downloadedSlots.every((downloadedSlot) => downloadedSlot < parentBlock.slot)
+          ) {
+            throw new DownloadByRangeError({
+              code: DownloadByRangeErrorCode.LIMITED_ENVELOPES,
+              slot: parentBlock.slot,
+            });
+          }
+
           // with this error, the peer will be penalized inside SyncChain
           throw new DownloadByRangeError({
             code: DownloadByRangeErrorCode.INVALID_CHAIN_SEGMENT,
-            slot: err.signedBlock.message.slot,
+            slot,
             reason: err.type.code,
           });
         }
