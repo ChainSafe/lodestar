@@ -5,7 +5,7 @@ import {config as mainnetConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {ssz} from "@lodestar/types";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
-import {ValidatorEventEmitter} from "../../../src/services/emitter.js";
+import {ValidatorEvent, ValidatorEventEmitter} from "../../../src/services/emitter.js";
 import {SyncCommitteeService, SyncCommitteeServiceOpts} from "../../../src/services/syncCommittee.js";
 import {SyncDutyAndProofs} from "../../../src/services/syncCommitteeDuties.js";
 import {SyncingStatusTracker} from "../../../src/services/syncingStatusTracker.js";
@@ -70,6 +70,11 @@ describe("SyncCommitteeService", () => {
   for (const [title, opts] of testContexts) {
     describe(title, () => {
       it("Should produce, sign, and publish a sync committee + contribution", async () => {
+        const {ValidatorEventEmitter: ActualEventEmitter} = await vi.importActual<
+          typeof import("../../../src/services/emitter.js")
+        >("../../../src/services/emitter.js");
+        // No block is received, the message is due at the deadline
+        const emitter = new ActualEventEmitter();
         const clock = new ClockMock();
         const syncCommitteeService = new SyncCommitteeService(
           config,
@@ -144,6 +149,7 @@ describe("SyncCommitteeService", () => {
         expect(api.validator.publishContributionAndProofs).toHaveBeenCalledWith({
           contributionAndProofs: [contributionAndProof],
         });
+        expect(emitter.listenerCount(ValidatorEvent.chainHead)).toBe(0);
       });
 
       it("Should not participate in sync committees while the node is optimistic", async () => {

@@ -9,7 +9,7 @@ import {ssz} from "@lodestar/types";
 import {AttestationService, AttestationServiceOpts} from "../../../src/services/attestation.js";
 import {AttDutyAndProof} from "../../../src/services/attestationDuties.js";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
-import {ValidatorEventEmitter} from "../../../src/services/emitter.js";
+import {ValidatorEvent, ValidatorEventEmitter} from "../../../src/services/emitter.js";
 import {SyncingStatusTracker} from "../../../src/services/syncingStatusTracker.js";
 import {ValidatorStore} from "../../../src/services/validatorStore.js";
 import {getApiClientStub, mockApiResponse} from "../../utils/apiStub.js";
@@ -164,4 +164,68 @@ describe("AttestationService", () => {
       });
     });
   }
+
+  it.each([
+    ["block", 12_000],
+    ["deadline", 1000],
+  ])("Should perform duties fetched after the slot started but before the %s", async (event, slotDurationMs) => {
+    const {ValidatorEventEmitter: ActualEventEmitter} = await vi.importActual<
+      typeof import("../../../src/services/emitter.js")
+    >("../../../src/services/emitter.js");
+    const emitter = new ActualEventEmitter();
+    const slot = 0;
+    const clock = new ClockMock();
+    new AttestationService(
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      emitter,
+      chainHeadTracker,
+      syncingStatusTracker,
+      null,
+      createChainForkConfig({...defaultConfig, ELECTRA_FORK_EPOCH: 0, SLOT_DURATION_MS: slotDurationMs})
+    );
+    const duty = {
+      slot,
+      committeeIndex: 6,
+      committeeLength: 120,
+      committeesAtSlot: 120,
+      validatorCommitteeIndex: 1,
+      validatorIndex: 0,
+      pubkey: pubkeys[0],
+    };
+    const singleAttestation = ssz.electra.SingleAttestation.defaultValue();
+
+    validatorStore.getAllLocalIndices.mockReturnValue([duty.validatorIndex]);
+    validatorStore.pollValidatorIndices.mockResolvedValue([]);
+    validatorStore.isDoppelgangerSafe.mockReturnValue(true);
+    validatorStore.signAttestation.mockResolvedValue(singleAttestation);
+    api.validator.getAttesterDuties.mockResolvedValue(
+      mockApiResponse({data: [duty], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+    );
+    api.validator.prepareBeaconCommitteeSubnet.mockResolvedValue(mockApiResponse({}));
+    api.validator.produceAttestationData.mockResolvedValue(mockApiResponse({data: singleAttestation.data}));
+    api.beacon.submitPoolAttestationsV2.mockResolvedValue(mockApiResponse({}));
+
+    // At a start of the validator client the tasks of the slot run while the duties are still being fetched
+    const slotTask = clock.tickSlotFns(slot, controller.signal);
+    await clock.tickEpochFns(0, controller.signal);
+    if (event === "block") {
+      emitter.emit(ValidatorEvent.chainHead, {
+        slot,
+        head: ZERO_HASH_HEX,
+        previousDutyDependentRoot: ZERO_HASH_HEX,
+        currentDutyDependentRoot: ZERO_HASH_HEX,
+      });
+    }
+
+    await vi.waitFor(() =>
+      expect(api.beacon.submitPoolAttestationsV2).toHaveBeenCalledWith({signedAttestations: [singleAttestation]})
+    );
+    expect(emitter.listenerCount(ValidatorEvent.chainHead)).toBe(0);
+    // Do not wait until aggregates are due
+    controller.abort();
+    await slotTask;
+  });
 });

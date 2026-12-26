@@ -86,10 +86,15 @@ export class SyncCommitteeService {
       // especially with lodestar, it's very busy at ATTESTATION_DUE_BPS of the slot
       // see https://github.com/ChainSafe/lodestar/issues/4608
       const syncMessageDueMs = this.config.getSyncMessageDueMs(fork);
-      await Promise.race([
-        sleep(syncMessageDueMs - this.clock.msFromSlot(slot), signal),
-        this.emitter.waitForBlockSlot(slot),
-      ]);
+      const blockReceived = new AbortController();
+      try {
+        await Promise.race([
+          sleep(syncMessageDueMs - this.clock.msFromSlot(slot), signal),
+          this.emitter.waitForBlockSlot(slot, blockReceived.signal),
+        ]);
+      } finally {
+        blockReceived.abort();
+      }
       this.metrics?.syncCommitteeStepCallProduceMessage.observe(this.clock.secFromSlot(slot) - syncMessageDueMs / 1000);
 
       const head = await this.getHeadForSyncCommitteeMessage(slot);

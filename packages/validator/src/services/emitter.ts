@@ -31,9 +31,9 @@ export class ValidatorEventEmitter extends (EventEmitter as {
   new (): StrictEventEmitter<EventEmitter, ValidatorEvents>;
 }) {
   /**
-   * Wait for the first block to come with slot >= provided slot.
+   * Wait for the first block to come with slot >= provided slot. Stops listening once `signal` is aborted.
    */
-  async waitForBlockSlot(slot: Slot): Promise<void> {
+  async waitForBlockSlot(slot: Slot, signal: AbortSignal): Promise<void> {
     let headListener: (head: HeadEventData) => void;
 
     const onDone = (): void => {
@@ -47,6 +47,7 @@ export class ValidatorEventEmitter extends (EventEmitter as {
           resolve();
         }
       };
+      signal.addEventListener("abort", onDone, {once: true});
       this.on(ValidatorEvent.chainHead, headListener);
     });
   }
