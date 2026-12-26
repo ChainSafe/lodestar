@@ -48,6 +48,21 @@ export async function validateAttesterSlashing(
     });
   }
 
+  // Stricter than the spec: before a fork, a signature for an epoch of that fork is verified with the domain of the
+  // current fork and becomes invalid once the fork activates. Such a slashing must not mark validators as
+  // equivocating in fork choice.
+  const currentSlot = chain.clock.currentSlot;
+  const currentForkSeq = chain.config.getForkSeq(currentSlot);
+  for (const {data} of [attesterSlashing.attestation1, attesterSlashing.attestation2]) {
+    const targetEpoch = Number(data.target.epoch);
+    if (chain.config.getForkSeqAtEpoch(targetEpoch) > currentForkSeq) {
+      throw new AttesterSlashingError(GossipAction.IGNORE, {
+        code: AttesterSlashingErrorCode.TARGET_EPOCH_IN_FUTURE_FORK,
+        targetEpoch,
+      });
+    }
+  }
+
   const state = chain.getHeadState();
 
   // [REJECT] All of the conditions within process_attester_slashing pass validation.
@@ -70,7 +85,6 @@ export async function validateAttesterSlashing(
   }
 
   // Head state may lag behind a fork transition, verify against the fork of the clock slot
-  const currentSlot = chain.clock.currentSlot;
   const signatureSets = getAttesterSlashingSignatureSets(chain.config, currentSlot, attesterSlashing);
   const verifiedDomains = getAttesterSlashingSignatureDomains(chain.config, currentSlot, attesterSlashing);
   if (!(await chain.bls.verifySignatureSets(signatureSets, {batchable: true, priority: prioritizeBls}))) {
