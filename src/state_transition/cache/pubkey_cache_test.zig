@@ -337,3 +337,39 @@ test "a derived XMSS key does not replace the registered key of another branch" 
     try testing.expectEqual(@as(?u64, count), cache.getXmss(testing.io, registered, 1));
     try testing.expectEqual(null, cache.getXmss(testing.io, registered, 2));
 }
+
+test "a derived XMSS key does not replace the registered key of a validator without a cached BLS key" {
+    const izar = @import("../utils/izar.zig");
+    const IzarValidator = types.izar.Validator.Type;
+    const fork_epoch = 5;
+    var pubkeys: [2]types.primitive.BLSPubkey.Type = undefined;
+    try interop.interopPubkeysCached(2, &pubkeys);
+    var validators: [2]Validator = undefined;
+    var validator_ptrs: [2]*const Validator = undefined;
+    validatorsForPubkeys(&pubkeys, &validators, &validator_ptrs);
+
+    // Validator 1 is not activated at the fork
+    const registered: [40]u8 = @splat(0x11);
+    var registered_validator = types.izar.Validator.default_value;
+    registered_validator.pubkey = registered;
+    registered_validator.exit_epoch = std.math.maxInt(u64);
+    var derived_validator = types.izar.Validator.default_value;
+    derived_validator.pubkey = izar.computeLegacyXmssPubkey(&pubkeys[1]);
+    derived_validator.exit_epoch = fork_epoch;
+    var other_validator = types.izar.Validator.default_value;
+    other_validator.pubkey = izar.computeLegacyXmssPubkey(&pubkeys[0]);
+    other_validator.exit_epoch = fork_epoch;
+    const registered_ptrs = [_]*const IzarValidator{ &other_validator, &registered_validator };
+    const derived_ptrs = [_]*const IzarValidator{ &other_validator, &derived_validator };
+
+    for ([_]bool{ false, true }) |derived_last| {
+        var cache = PubkeyCache.init(testing.allocator, testing.io);
+        defer cache.deinit();
+        try cache.syncPubkeys(testing.allocator, testing.io, validator_ptrs[0..1]);
+        try cache.addXmssPubkeys(testing.io, if (derived_last) &registered_ptrs else &derived_ptrs, fork_epoch);
+        try cache.addXmssPubkeys(testing.io, if (derived_last) &derived_ptrs else &registered_ptrs, fork_epoch);
+        try testing.expectEqual(registered, cache.getXmssPubkey(testing.io, 1));
+        try testing.expectEqual(@as(?u64, 1), cache.getXmss(testing.io, registered, 0));
+        try testing.expectEqual(@as(?u64, 1), cache.getXmss(testing.io, derived_validator.pubkey, 0));
+    }
+}
