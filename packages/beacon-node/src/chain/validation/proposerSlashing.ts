@@ -3,13 +3,13 @@ import {assertValidProposerSlashing, getProposerSlashingSignatureSets} from "@lo
 import {Domain, phase0} from "@lodestar/types";
 import {GossipAction, ProposerSlashingError, ProposerSlashingErrorCode} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
-import {getProposerSlashingSignatureDomain} from "../opPools/utils.js";
+import {SlashingVerification, getProposerSlashingSignatureDomain, getSlashableXmssPubkeys} from "../opPools/utils.js";
 import {toStateXmssSignatureSet, verifyXmssSignatureSet} from "../xmss.js";
 
 export async function validateApiProposerSlashing(
   chain: IBeaconChain,
   proposerSlashing: phase0.ProposerSlashing
-): Promise<Domain> {
+): Promise<SlashingVerification<[Domain]>> {
   const prioritizeBls = true;
   return validateProposerSlashing(chain, proposerSlashing, prioritizeBls);
 }
@@ -17,7 +17,7 @@ export async function validateApiProposerSlashing(
 export async function validateGossipProposerSlashing(
   chain: IBeaconChain,
   proposerSlashing: phase0.ProposerSlashing
-): Promise<Domain> {
+): Promise<SlashingVerification<[Domain]>> {
   return validateProposerSlashing(chain, proposerSlashing);
 }
 
@@ -25,7 +25,7 @@ async function validateProposerSlashing(
   chain: IBeaconChain,
   proposerSlashing: phase0.ProposerSlashing,
   prioritizeBls = false
-): Promise<Domain> {
+): Promise<SlashingVerification<[Domain]>> {
   // The headers of an Izar proposer slashing carry leanXMSS signatures
   const isXmssSigned = proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
 
@@ -73,5 +73,9 @@ async function validateProposerSlashing(
       code: ProposerSlashingErrorCode.INVALID_SIGNATURE,
     });
   }
-  return verifiedDomain;
+  const {proposerIndex} = proposerSlashing.signedHeader1.message;
+  return {
+    domains: [verifiedDomain],
+    xmssPubkeys: isXmssSigned ? getSlashableXmssPubkeys(state, [proposerIndex]) : null,
+  };
 }

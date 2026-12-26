@@ -36,6 +36,7 @@ import {IzarAttestationPool, OpPool} from "../../../../src/chain/opPools/index.j
 import {
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
+  getSlashableXmssPubkeys,
 } from "../../../../src/chain/opPools/utils.js";
 import {defaultChainOptions} from "../../../../src/chain/options.js";
 import {
@@ -86,11 +87,16 @@ function getSignatureCount(attesterSlashings: izar.AttesterSlashing[]): number {
 describe("selection of the slashings of an Izar block", () => {
   const config = getConfig(izarForkEpoch);
 
-  function getState(slashed: ValidatorIndex[] = [], slot = izarSlot): IBeaconStateView {
+  /** `otherKeys` are validators with another key than in the state that the slashings were verified with */
+  function getState(slashed: ValidatorIndex[] = [], otherKeys: ValidatorIndex[] = []): IBeaconStateView {
     return {
-      slot,
+      forkName: ForkName.izar,
+      slot: izarSlot,
+      validatorCount: 1000,
+      finalizedCheckpoint: {epoch: 0, root: Buffer.alloc(32)},
       getValidator: (index: ValidatorIndex): phase0.Validator => ({
         ...ssz.phase0.Validator.defaultValue(),
+        pubkey: Buffer.alloc(48, otherKeys.includes(index) ? 0xff : index),
         slashed: slashed.includes(index),
         exitEpoch: FAR_FUTURE_EPOCH,
         withdrawableEpoch: FAR_FUTURE_EPOCH,
@@ -117,7 +123,10 @@ describe("selection of the slashings of an Izar block", () => {
     pool.insertAttesterSlashing(
       ForkName.izar,
       slashing as unknown as AttesterSlashing,
-      getAttesterSlashingSignatureDomains(config, izarSlot, slashing),
+      {
+        domains: getAttesterSlashingSignatureDomains(config, izarSlot, slashing),
+        xmssPubkeys: getSlashableXmssPubkeys(getState(), slashing.attestation2.attestingIndices),
+      },
       // The signatures of these slashings are too short to be hashed
       Uint8Array.from({length: 32}, () => pool.attesterSlashingsSize)
     );
@@ -126,7 +135,10 @@ describe("selection of the slashings of an Izar block", () => {
   function insertProposerSlashing(pool: OpPool, slashing: phase0.ProposerSlashing, index: ValidatorIndex): void {
     slashing.signedHeader1.message.proposerIndex = index;
     slashing.signedHeader2.message.proposerIndex = index;
-    pool.insertProposerSlashing(slashing, getProposerSlashingSignatureDomain(config, izarSlot, slashing));
+    pool.insertProposerSlashing(slashing, {
+      domains: [getProposerSlashingSignatureDomain(config, izarSlot, slashing)],
+      xmssPubkeys: getSlashableXmssPubkeys(getState(), [index]),
+    });
   }
 
   function select(pool: OpPool, state: IBeaconStateView): [izar.AttesterSlashing[], phase0.ProposerSlashing[]] {
@@ -180,6 +192,23 @@ describe("selection of the slashings of an Izar block", () => {
       insertAttesterSlashing(pool, getAttesterSlashing([index], [index]));
     }
     expect(select(pool, getState())[0]).toHaveLength(MAX_ATTESTER_SLASHINGS_IZAR);
+  });
+
+  it("leaves out validators that have another key or do not exist on the branch of the block", () => {
+    const pool = new OpPool(config);
+    insertProposerSlashing(pool, ssz.izar.ProposerSlashing.defaultValue(), 4);
+    insertAttesterSlashing(pool, getAttesterSlashing([1, 2, 3], [1, 2, 3]));
+    insertAttesterSlashing(pool, getAttesterSlashing([5], [5]));
+
+    const otherBranch = {...getState([], [1, 4]), validatorCount: 3};
+    const headBlock = ssz.izar.SignedBeaconBlock.defaultValue();
+    headBlock.message.slot = izarSlot;
+    pool.pruneAll(headBlock, otherBranch, null);
+    expect(select(pool, otherBranch)).toEqual([[getAttesterSlashing([2], [2])], []]);
+
+    const [attesterSlashings, proposerSlashings] = select(pool, getState());
+    expect(attesterSlashings).toEqual([getAttesterSlashing([1, 2, 3], [1, 2, 3]), getAttesterSlashing([5], [5])]);
+    expect(proposerSlashings).toHaveLength(1);
   });
 
   it("does not select slashings with BLS signatures from before the upgrade", () => {

@@ -26,8 +26,11 @@ describe("api - beacon - pool - slashings", () => {
     modules.forkChoice.onAttesterSlashing = vi.fn();
     modules.network.publishAttesterSlashing = vi.fn().mockResolvedValue(1);
     modules.network.publishProposerSlashing = vi.fn().mockResolvedValue(1);
-    vi.mocked(validateApiAttesterSlashing).mockResolvedValue([Buffer.alloc(32), Buffer.alloc(32)]);
-    vi.mocked(validateApiProposerSlashing).mockResolvedValue(Buffer.alloc(32));
+    vi.mocked(validateApiAttesterSlashing).mockResolvedValue({
+      domains: [Buffer.alloc(32), Buffer.alloc(32)],
+      xmssPubkeys: null,
+    });
+    vi.mocked(validateApiProposerSlashing).mockResolvedValue({domains: [Buffer.alloc(32)], xmssPubkeys: null});
     api = getBeaconPoolApi(modules);
   });
 

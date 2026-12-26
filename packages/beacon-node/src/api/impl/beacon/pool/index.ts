@@ -228,10 +228,10 @@ export function getBeaconPoolApi({
     },
 
     async submitPoolAttesterSlashingsV2({attesterSlashing}) {
-      const verifiedDomains = await validateApiAttesterSlashing(chain, attesterSlashing);
+      const verification = await validateApiAttesterSlashing(chain, attesterSlashing);
       const fork = chain.config.getForkName(Number(attesterSlashing.attestation1.data.slot));
       // Only the attesting indices and the data are read until the slashing is included in a block
-      chain.opPool.insertAttesterSlashing(fork, attesterSlashing as AttesterSlashing, verifiedDomains);
+      chain.opPool.insertAttesterSlashing(fork, attesterSlashing as AttesterSlashing, verification);
       try {
         chain.forkChoice.onAttesterSlashing(attesterSlashing);
       } catch (e) {
@@ -246,8 +246,8 @@ export function getBeaconPoolApi({
     },
 
     async submitPoolProposerSlashings({proposerSlashing}) {
-      const verifiedDomain = await validateApiProposerSlashing(chain, proposerSlashing);
-      chain.opPool.insertProposerSlashing(proposerSlashing, verifiedDomain);
+      const verification = await validateApiProposerSlashing(chain, proposerSlashing);
+      chain.opPool.insertProposerSlashing(proposerSlashing, verification);
       chain.emitter.emit(routes.events.EventType.proposerSlashing, proposerSlashing);
       await network.publishProposerSlashing(proposerSlashing);
     },

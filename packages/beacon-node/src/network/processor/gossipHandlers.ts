@@ -1047,13 +1047,13 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       const {serializedData} = gossipData;
       const {fork} = topic.boundary;
       const attesterSlashing = sszDeserialize(topic, serializedData);
-      const verifiedDomains = await validateGossipAttesterSlashing(chain, attesterSlashing);
+      const verification = await validateGossipAttesterSlashing(chain, attesterSlashing);
 
       // Handler - deferred to next event loop so the validation result propagates first
       callInNextEventLoop(() => {
         try {
           // Only the attesting indices and the data are read until the slashing is included in a block
-          chain.opPool.insertAttesterSlashing(fork, attesterSlashing as AttesterSlashing, verifiedDomains);
+          chain.opPool.insertAttesterSlashing(fork, attesterSlashing as AttesterSlashing, verification);
           chain.forkChoice.onAttesterSlashing(attesterSlashing as AttesterSlashing);
           chain.emitter.emit(routes.events.EventType.attesterSlashing, attesterSlashing);
         } catch (e) {
@@ -1072,12 +1072,12 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
     }: GossipHandlerParamGeneric<GossipType.proposer_slashing>) => {
       const {serializedData} = gossipData;
       const proposerSlashing = sszDeserialize(topic, serializedData);
-      const verifiedDomain = await validateGossipProposerSlashing(chain, proposerSlashing);
+      const verification = await validateGossipProposerSlashing(chain, proposerSlashing);
 
       // Handler - deferred to next event loop so the validation result propagates first
       callInNextEventLoop(() => {
         try {
-          chain.opPool.insertProposerSlashing(proposerSlashing, verifiedDomain);
+          chain.opPool.insertProposerSlashing(proposerSlashing, verification);
           chain.emitter.emit(routes.events.EventType.proposerSlashing, proposerSlashing);
         } catch (e) {
           logger.debug(

@@ -33,6 +33,7 @@ import {
   attesterSlashingsDisabledAtSlot,
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
+  getSlashableXmssPubkeys,
 } from "../../../../src/chain/opPools/utils.js";
 import {validateGossipAttesterSlashing} from "../../../../src/chain/validation/attesterSlashing.js";
 import {validateGossipProposerSlashing} from "../../../../src/chain/validation/proposerSlashing.js";
@@ -397,11 +398,10 @@ describe("attester slashings in block production", () => {
     slashing.attestation1.attestingIndices = [0];
     slashing.attestation2.attestingIndices = [0];
     slashing.attestation2.data.beaconBlockRoot = Buffer.alloc(32, 1);
-    pool.insertAttesterSlashing(
-      beaconConfig.getForkName(slot),
-      slashing,
-      getAttesterSlashingSignatureDomains(beaconConfig, slot, slashing)
-    );
+    pool.insertAttesterSlashing(beaconConfig.getForkName(slot), slashing, {
+      domains: getAttesterSlashingSignatureDomains(beaconConfig, slot, slashing),
+      xmssPubkeys: null,
+    });
     expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual(included ? [slashing] : []);
   });
 
@@ -468,10 +468,10 @@ describe("slashing verification context", () => {
     const before = makeState(3 * SLOTS_PER_EPOCH, beaconConfig);
     const chain = makeChain(before, beaconConfig);
     const slashing = makeAttesterSlashing(3, before.slot, beaconConfig, 0, 2);
-    const verifiedDomains = await validateGossipAttesterSlashing(chain, slashing);
-    expect(verifiedDomains[0]).not.toEqual(verifiedDomains[1]);
+    const verification = await validateGossipAttesterSlashing(chain, slashing);
+    expect(verification.domains[0]).not.toEqual(verification.domains[1]);
     const pool = new OpPool(beaconConfig);
-    pool.insertAttesterSlashing(beaconConfig.getForkName(before.slot), slashing, verifiedDomains);
+    pool.insertAttesterSlashing(beaconConfig.getForkName(before.slot), slashing, verification);
     expect(pool.getSlashingsAndExits(before, BlockType.Full, null)[0]).toEqual([slashing]);
 
     const after = makeState(6 * SLOTS_PER_EPOCH, beaconConfig);
@@ -807,7 +807,10 @@ describe("persisted Izar slashings", () => {
         attesterIndices.map((index) => getKey(index).sign(xmssMessage(signingRoot), i))
       );
     }
-    pool.insertAttesterSlashing(ForkName.izar, slashing as unknown as AttesterSlashing, domains);
+    pool.insertAttesterSlashing(ForkName.izar, slashing as unknown as AttesterSlashing, {
+      domains,
+      xmssPubkeys: getSlashableXmssPubkeys(state, attesterIndices),
+    });
     return slashing;
   }
 
@@ -820,7 +823,10 @@ describe("persisted Izar slashings", () => {
       const signingRoot = computeSigningRoot(ssz.phase0.BeaconBlockHeaderBigint, signedHeader.message, domain);
       signedHeader.signature = await getKey(proposerIndex).sign(xmssMessage(signingRoot), leaf);
     }
-    pool.insertProposerSlashing(slashing, domain);
+    pool.insertProposerSlashing(slashing, {
+      domains: [domain],
+      xmssPubkeys: getSlashableXmssPubkeys(state, [proposerIndex]),
+    });
     return slashing;
   }
 
@@ -908,7 +914,10 @@ describe("persisted Izar slashings", () => {
     slashing.signedHeader1.message.proposerIndex = proposerIndex;
     slashing.signedHeader2.message.proposerIndex = proposerIndex;
     slashing.signedHeader2.message.bodyRoot = Buffer.alloc(32, 1);
-    pool.insertProposerSlashing(slashing, getProposerSlashingSignatureDomain(izarConfig, slot, slashing));
+    pool.insertProposerSlashing(slashing, {
+      domains: [getProposerSlashingSignatureDomain(izarConfig, slot, slashing)],
+      xmssPubkeys: null,
+    });
     const {db, close} = await startIsolatedTmpBeaconDb(izarConfig);
     try {
       await pool.toPersisted(db);

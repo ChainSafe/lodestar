@@ -48,10 +48,13 @@ import {BlockProductionStep} from "../produceBlock/produceBlockBody.js";
 import {isIzarAttesterSlashing, verifyIzarAttesterSlashingSignatures} from "../validation/attesterSlashing.js";
 import {toStateXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
 import {
+  SlashingVerification,
   attesterSlashingsDisabledAtSlot,
   getAttesterSlashingSignatureDomains,
   getProposerSlashingSignatureDomain,
+  getSlashableXmssPubkeys,
   isValidBlsToExecutionChangeForBlockInclusion,
+  isVerifiedWithKeyOfState,
   loadEntries,
   persistDiff,
 } from "./utils.js";
@@ -60,11 +63,11 @@ type HexRoot = string;
 type AttesterSlashingCached = {
   attesterSlashing: AttesterSlashing;
   intersectingIndices: number[];
-  verifiedDomains: [Domain, Domain];
+  verification: SlashingVerification<[Domain, Domain]>;
 };
 type ProposerSlashingCached = {
   proposerSlashing: phase0.ProposerSlashing;
-  verifiedDomain: Domain;
+  verification: SlashingVerification<[Domain]>;
 };
 
 export class OpPool {
@@ -128,7 +131,10 @@ export class OpPool {
               getAttesterSlashingSignatureSets(this.config, currentSlot, attesterSlashing, state)
             );
         if (isValid) {
-          this.insertAttesterSlashing(ForkName.electra, attesterSlashing, verifiedDomains, key);
+          const xmssPubkeys = isIzarAttesterSlashing(value)
+            ? getSlashableXmssPubkeys(state, getAttesterSlashableIndices(value))
+            : null;
+          this.insertAttesterSlashing(ForkName.electra, attesterSlashing, {domains: verifiedDomains, xmssPubkeys}, key);
         }
       } catch (e) {
         logger.debug("Dropped persisted attester slashing", {root: toRootHex(key)}, e as Error);
@@ -150,15 +156,16 @@ export class OpPool {
       try {
         const verifiedDomain = getProposerSlashingSignatureDomain(this.config, currentSlot, proposerSlashing);
         const signatureSets = getProposerSlashingSignatureSets(this.config, currentSlot, proposerSlashing);
-        const isValid =
-          proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE
-            ? await verifyXmssSignatureSets(
-                pubkeyCache,
-                signatureSets.map((set) => toStateXmssSignatureSet(state, set))
-              )
-            : await bls.verifySignatureSets(signatureSets);
+        const isXmssSigned = proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
+        const isValid = isXmssSigned
+          ? await verifyXmssSignatureSets(
+              pubkeyCache,
+              signatureSets.map((set) => toStateXmssSignatureSet(state, set))
+            )
+          : await bls.verifySignatureSets(signatureSets);
         if (isValid) {
-          this.insertProposerSlashing(proposerSlashing, verifiedDomain);
+          const xmssPubkeys = isXmssSigned ? getSlashableXmssPubkeys(state, [header1.proposerIndex]) : null;
+          this.insertProposerSlashing(proposerSlashing, {domains: [verifiedDomain], xmssPubkeys});
         }
       } catch (e) {
         logger.debug("Dropped persisted proposer slashing", {proposerIndex: header1.proposerIndex}, e as Error);
@@ -232,7 +239,7 @@ export class OpPool {
   insertAttesterSlashing(
     fork: ForkName,
     attesterSlashing: AttesterSlashing,
-    verifiedDomains: [Domain, Domain],
+    verification: SlashingVerification<[Domain, Domain]>,
     rootHash?: Uint8Array
   ): void {
     if (!rootHash) {
@@ -244,7 +251,7 @@ export class OpPool {
     this.attesterSlashings.set(toRootHex(rootHash), {
       attesterSlashing,
       intersectingIndices,
-      verifiedDomains,
+      verification,
     });
     for (const index of intersectingIndices) {
       this.attesterSlashingIndexes.add(index);
@@ -252,10 +259,13 @@ export class OpPool {
   }
 
   /** Must be validated beforehand */
-  insertProposerSlashing(proposerSlashing: phase0.ProposerSlashing, verifiedDomain: Domain): void {
+  insertProposerSlashing(
+    proposerSlashing: phase0.ProposerSlashing,
+    verification: SlashingVerification<[Domain]>
+  ): void {
     this.proposerSlashings.set(proposerSlashing.signedHeader1.message.proposerIndex, {
       proposerSlashing,
-      verifiedDomain,
+      verification,
     });
   }
 
@@ -299,16 +309,22 @@ export class OpPool {
         : metrics?.builderBlockProductionTimeSteps;
 
     const endProposerSlashing = stepsMetrics?.startTimer();
-    for (const [key, {proposerSlashing, verifiedDomain}] of this.proposerSlashings) {
+    for (const [key, {proposerSlashing, verification}] of this.proposerSlashings) {
       // A fork can change the required domain even for verified slashings, including those with future-slot headers.
       if (
         !isProposerSlashingSignatureIncludable(stateFork, proposerSlashing) ||
-        !byteArrayEquals(verifiedDomain, getProposerSlashingSignatureDomain(this.config, state.slot, proposerSlashing))
+        !byteArrayEquals(
+          verification.domains[0],
+          getProposerSlashingSignatureDomain(this.config, state.slot, proposerSlashing)
+        )
       ) {
         this.proposerSlashings.delete(key);
         continue;
       }
       const index = proposerSlashing.signedHeader1.message.proposerIndex;
+      if (!isVerifiedWithKeyOfState(state, index, verification)) {
+        continue;
+      }
       const validator = state.getValidator(index);
       if (!validator.slashed && validator.activationEpoch <= stateEpoch && stateEpoch < validator.withdrawableEpoch) {
         proposerSlashings.push(proposerSlashing);
@@ -339,7 +355,7 @@ export class OpPool {
       const domains = getAttesterSlashingSignatureDomains(this.config, state.slot, attesterSlashing.attesterSlashing);
       if (
         !isAttesterSlashingSignatureIncludable(stateFork, attesterSlashing.attesterSlashing) ||
-        !attesterSlashing.verifiedDomains.every((domain, i) => byteArrayEquals(domain, domains[i]))
+        !attesterSlashing.verification.domains.every((domain, i) => byteArrayEquals(domain, domains[i]))
       ) {
         this.attesterSlashings.delete(key);
         continue;
@@ -356,6 +372,9 @@ export class OpPool {
         const index = attesterSlashing.intersectingIndices[i];
         // Covered by an earlier slashing in this block, the remaining indices may still be slashable
         if (toBeSlashedIndices.has(index)) {
+          continue;
+        }
+        if (!isVerifiedWithKeyOfState(state, index, attesterSlashing.verification)) {
           continue;
         }
 
@@ -484,7 +503,7 @@ export class OpPool {
         //
         // We cannot check the `slashed` field since the `head` is not finalized and
         // a fork could un-slash someone.
-        if (headState.getValidator(index).exitEpoch > finalizedEpoch) {
+        if (index >= headState.validatorCount || headState.getValidator(index).exitEpoch > finalizedEpoch) {
           continue attesterSlashing;
         }
       }
