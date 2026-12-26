@@ -625,13 +625,14 @@ export function verifyPropagationSlotRange(fork: ForkName, chain: IBeaconChain, 
     });
   }
 
+  const currentSlot = chain.clock.currentSlot;
+  const withinPastDisparity = currentSlot > 0 && chain.clock.isCurrentSlotGivenGossipDisparity(currentSlot - 1);
+
   // Post deneb the attestations are valid for current as well as previous epoch
   // while pre deneb they are valid for ATTESTATION_PROPAGATION_SLOT_RANGE
   //
   // see: https://github.com/ethereum/consensus-specs/pull/3360
   if (ForkSeq[fork] < ForkSeq.deneb) {
-    const currentSlot = chain.clock.currentSlot;
-    const withinPastDisparity = currentSlot > 0 && chain.clock.isCurrentSlotGivenGossipDisparity(currentSlot - 1);
     const earliestPermissibleSlot = Math.max(
       // Pre-Deneb propagation is time-bounded: an attestation remains valid at the exact old
       // boundary `compute_time_at_slot(slot + range + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY`.
@@ -662,9 +663,7 @@ export function verifyPropagationSlotRange(fork: ForkName, chain: IBeaconChain, 
     }
 
     // lower bound for previous epoch is same as epoch of earliestPermissibleSlot
-    const currentEpochWithPastTolerance = computeEpochAtSlot(
-      chain.clock.slotWithPastTolerance(chain.config.MAXIMUM_GOSSIP_CLOCK_DISPARITY / 1000)
-    );
+    const currentEpochWithPastTolerance = computeEpochAtSlot(withinPastDisparity ? currentSlot - 1 : currentSlot);
 
     const earliestPermissiblePreviousEpoch = Math.max(currentEpochWithPastTolerance - 1, 0);
     if (attestationEpoch < earliestPermissiblePreviousEpoch) {
