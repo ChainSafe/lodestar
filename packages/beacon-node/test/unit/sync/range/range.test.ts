@@ -1,6 +1,7 @@
-import {beforeEach, describe, expect, it, vi} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
+import {CheckpointWithHex, ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName} from "@lodestar/params";
 import {IBeaconStateView, IBeaconStateViewGloas, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
@@ -13,9 +14,10 @@ import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEn
 import {DataColumnSidecarErrorCode} from "../../../../src/chain/errors/index.js";
 import {ZERO_HASH} from "../../../../src/constants/index.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
+import {MAX_BATCH_DOWNLOAD_ATTEMPTS} from "../../../../src/sync/constants.js";
 import {Batch, BatchStatus} from "../../../../src/sync/range/batch.js";
 import {SyncChain} from "../../../../src/sync/range/chain.js";
-import {RangeSync} from "../../../../src/sync/range/range.js";
+import {RangeSync, RangeSyncStatus} from "../../../../src/sync/range/range.js";
 import {
   DownloadByRangeErrorCode,
   cacheByRangeResponses,
@@ -377,5 +379,59 @@ describe("sync / range / envelope of the head block before the first batch", () 
     expect(batch.state.status).toBe(
       requestsHeadEnvelope ? BatchStatus.AwaitingDownload : BatchStatus.AwaitingProcessing
     );
+  });
+});
+
+describe("sync / range / backoff after failed chains", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({now: 0});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("should wait longer for each failed chain unless the head advances", async () => {
+    const {SyncChain: ActualSyncChain} = await vi.importActual<typeof import("../../../../src/sync/range/chain.js")>(
+      "../../../../src/sync/range/chain.js"
+    );
+    vi.mocked(SyncChain).mockImplementation(function ActualChain(...args) {
+      return new ActualSyncChain(...args);
+    });
+    const chain = getMockedBeaconChain({config: createChainForkConfig(config)});
+    Object.assign(chain, {anchorStateLatestBlockSlot: 0, custodyConfig});
+    chain.getHeadState.mockReturnValue({forkName: ForkName.phase0} as IBeaconStateView);
+    chain.forkChoice.getFinalizedCheckpoint.mockReturnValue({epoch: 0} as CheckpointWithHex);
+    chain.forkChoice.getHead.mockReturnValue({slot: 0} as ProtoBlock);
+
+    const downloadTimesSec = new Set<number>();
+    vi.mocked(downloadByRange).mockImplementation(async () => {
+      downloadTimesSec.add(Date.now() / 1000);
+      throw new Error("failed download");
+    });
+
+    const localStatus = ssz.phase0.Status.defaultValue();
+    const addPeers = (peers: string[]): void => {
+      for (const peer of peers) rangeSync.addPeer(peer, localStatus, {...localStatus, finalizedEpoch: 10});
+    };
+    const network = getMockedNetwork();
+    network.getConnectedPeerSyncMeta = vi.fn((peerId) => ({peerId, client: "", custodyColumns: []}));
+    network.reStatusPeers = vi.fn(async (peers) => {
+      setTimeout(() => addPeers(peers), 100);
+    });
+    const rangeSync = new RangeSync({chain, network, config: chain.config, logger: chain.logger, metrics: null});
+    addPeers(Array.from({length: MAX_BATCH_DOWNLOAD_ATTEMPTS + 1}, (_, i) => `peer-${i}`));
+
+    await vi.advanceTimersByTimeAsync(97_000);
+    expect(Array.from(downloadTimesSec)).toEqual([0, 0.1, 5.1, 15.1, 35.1, 65.1, 95.1]);
+    // The node must not look idle while the chain waits
+    expect(rangeSync.state.status).toBe(RangeSyncStatus.Finalized);
+
+    chain.forkChoice.getHead.mockReturnValue({slot: 1} as ProtoBlock);
+    await vi.advanceTimersByTimeAsync(35_000);
+    // No wait after the first chain that fails with the new head
+    expect(Array.from(downloadTimesSec).slice(7)).toEqual([125.1, 125.2, 130.2]);
+    rangeSync.close();
   });
 });
