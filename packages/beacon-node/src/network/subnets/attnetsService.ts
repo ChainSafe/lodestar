@@ -153,7 +153,7 @@ export class AttnetsService implements IAttnetsService {
 
   /**
    * TODO-dll: clarify how many epochs before the fork we should subscribe to the new fork
-   * Call ONLY ONCE: Two epoch before the fork, re-subscribe all existing random subscriptions to the new fork
+   * Call ONLY ONCE: Two epoch before the fork, re-subscribe all long lived and active short lived subscriptions to the new fork
    **/
   subscribeSubnetsNextBoundary(boundary: ForkBoundary): void {
     const shortLivedSubnets = this.shortLivedSubscriptions.getActive(this.clock.currentSlot);
