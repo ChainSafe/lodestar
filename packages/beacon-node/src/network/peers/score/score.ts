@@ -72,6 +72,10 @@ export class RealScore implements IPeerScore {
       case GoodByeReasonCode.IRRELEVANT_NETWORK:
         coolDownMin = 240;
         break;
+      case GoodByeReasonCode.BANNED_BY_PEER:
+        // Assume the peer holds its ban as long as we hold ours
+        coolDownMin = COOL_DOWN_BEFORE_DECAY_MS / 60_000;
+        break;
       case GoodByeReasonCode.BANNED:
       case GoodByeReasonCode.SCORE_TOO_LOW:
         // Score-based disconnects already depend on score decay.

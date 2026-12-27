@@ -1,5 +1,7 @@
 export enum GoodByeReasonCode {
   INBOUND_DISCONNECT = -1,
+  /** Local only, the peer disconnected us with BANNED or SCORE_TOO_LOW */
+  BANNED_BY_PEER = -2,
   CLIENT_SHUTDOWN = 1,
   IRRELEVANT_NETWORK = 2,
   ERROR = 3,
