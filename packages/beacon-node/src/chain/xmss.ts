@@ -15,6 +15,7 @@ import {
   createSingleSignatureSetFromComponents,
 } from "@lodestar/state-transition";
 import {BLSPubkey, Root, ValidatorIndex} from "@lodestar/types";
+import {IBeaconChain} from "./interface.js";
 
 /** The message leanXMSS signs: the signing root followed by zero bytes */
 export function xmssMessage(signingRoot: Root): Uint8Array {
@@ -60,6 +61,14 @@ export function toStateXmssSignatureSet(state: IBeaconStateView, set: ISignature
   }
   const pubkey = state.getValidator(set.index).pubkey.subarray(XMSS_DEPOSIT_PREFIX_LENGTH);
   return createSingleSignatureSetFromComponents(pubkey, set.signingRoot, set.signature);
+}
+
+/**
+ * Whether all branches agree on the XMSS key of each validator. Until the Izar fork epoch is finalized, a validator can
+ * have another key, or none, on the branch of a peer, whose slashings can then be invalid on the branch of the head
+ */
+export function isIzarForkEpochFinalized(chain: IBeaconChain): boolean {
+  return chain.forkChoice.getFinalizedCheckpoint().epoch >= chain.config.IZAR_FORK_EPOCH;
 }
 
 /** Whether the cache has a key of validator `index`, BLS or, from Izar, XMSS */

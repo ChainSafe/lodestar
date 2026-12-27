@@ -38,6 +38,7 @@ import {IBlsVerifier} from "../../../../src/chain/bls/index.js";
 import {BeaconChain} from "../../../../src/chain/chain.js";
 import {AttestationErrorCode} from "../../../../src/chain/errors/attestationError.js";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
+import {GossipAction} from "../../../../src/chain/errors/gossipValidation.js";
 import {PayloadAttestationErrorCode} from "../../../../src/chain/errors/payloadAttestation.js";
 import {ProposerSlashingErrorCode} from "../../../../src/chain/errors/proposerSlashingError.js";
 import {IBeaconChain} from "../../../../src/chain/index.js";
@@ -433,14 +434,15 @@ describe("izar gossip validation", () => {
 
   describe("attester_slashing", () => {
     const slot = computeStartSlotAtEpoch(3);
-    const config = getIzarConfig();
+    const config = getIzarConfig(3);
 
-    function getChain(cache = pubkeyCache): IBeaconChain {
+    function getChain(cache = pubkeyCache, finalizedEpoch = 3): IBeaconChain {
       return {
         config,
         opts: defaultChainOptions,
         clock: new ClockStatic(slot),
         pubkeyCache: cache,
+        forkChoice: {getFinalizedCheckpoint: () => ({epoch: finalizedEpoch})} as Partial<IForkChoice> as IForkChoice,
         opPool: {hasSeenAttesterSlashing: () => false} as Partial<OpPool> as OpPool,
         getHeadState: () =>
           ({
@@ -505,17 +507,27 @@ describe("izar gossip validation", () => {
         AttesterSlashingErrorCode.INVALID_SIGNATURE
       );
     });
+
+    it("ignores a slashing with an invalid signature until the fork epoch is finalized", async () => {
+      const slashing = await getSlashing();
+      slashing.attestation1.signature.reverse();
+      await expect(validateGossipAttesterSlashing(getChain(pubkeyCache, 2), slashing)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: AttesterSlashingErrorCode.INVALID_SIGNATURE},
+      });
+    });
   });
 
   describe("proposer_slashing", () => {
     const slot = computeStartSlotAtEpoch(3);
-    const config = getIzarConfig();
+    const config = getIzarConfig(3);
 
-    function getChain(cache = pubkeyCache): IBeaconChain {
+    function getChain(cache = pubkeyCache, finalizedEpoch = 3): IBeaconChain {
       return {
         config,
         clock: new ClockStatic(slot),
         pubkeyCache: cache,
+        forkChoice: {getFinalizedCheckpoint: () => ({epoch: finalizedEpoch})} as Partial<IForkChoice> as IForkChoice,
         opPool: {hasSeenProposerSlashing: () => false} as Partial<OpPool> as OpPool,
         getHeadState: () =>
           ({
@@ -558,6 +570,16 @@ describe("izar gossip validation", () => {
         validateGossipProposerSlashing(getChain(), slashing),
         ProposerSlashingErrorCode.INVALID_SIGNATURE
       );
+    });
+
+    it("ignores a header signed by another key until the fork epoch is finalized", async () => {
+      const slashing = await getSlashing();
+      slashing.signedHeader2.message.proposerIndex = 11;
+      slashing.signedHeader1.message.proposerIndex = 11;
+      await expect(validateGossipProposerSlashing(getChain(pubkeyCache, 2), slashing)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: ProposerSlashingErrorCode.INVALID_SIGNATURE},
+      });
     });
   });
 

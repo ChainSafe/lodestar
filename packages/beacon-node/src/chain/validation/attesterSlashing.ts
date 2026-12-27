@@ -20,7 +20,7 @@ import {
   getAttesterSlashingSignatureDomains,
   getSlashableXmssPubkeys,
 } from "../opPools/utils.js";
-import {toStateXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
+import {isIzarForkEpochFinalized, toStateXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
 
 export async function validateApiAttesterSlashing(
   chain: IBeaconChain,
@@ -170,7 +170,8 @@ async function validateIzarAttesterSlashing(
   const currentSlot = chain.clock.currentSlot;
   const verifiedDomains = getAttesterSlashingSignatureDomains(chain.config, currentSlot, attesterSlashing);
   if (!(await verifyIzarAttesterSlashingSignatures(chain.pubkeyCache, state, attesterSlashing, verifiedDomains))) {
-    throw new AttesterSlashingError(GossipAction.REJECT, {
+    // [IGNORE] The signatures can be valid on the branch of the peer
+    throw new AttesterSlashingError(isIzarForkEpochFinalized(chain) ? GossipAction.REJECT : GossipAction.IGNORE, {
       code: AttesterSlashingErrorCode.INVALID_SIGNATURE,
     });
   }

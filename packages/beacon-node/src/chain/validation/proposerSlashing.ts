@@ -4,7 +4,7 @@ import {Domain, phase0} from "@lodestar/types";
 import {GossipAction, ProposerSlashingError, ProposerSlashingErrorCode} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
 import {SlashingVerification, getProposerSlashingSignatureDomain, getSlashableXmssPubkeys} from "../opPools/utils.js";
-import {toStateXmssSignatureSet, verifyXmssSignatureSet} from "../xmss.js";
+import {isIzarForkEpochFinalized, toStateXmssSignatureSet, verifyXmssSignatureSet} from "../xmss.js";
 
 export async function validateApiProposerSlashing(
   chain: IBeaconChain,
@@ -69,7 +69,9 @@ async function validateProposerSlashing(
     ? signatureSets.every((set) => verifyXmssSignatureSet(chain.pubkeyCache, toStateXmssSignatureSet(state, set)))
     : await chain.bls.verifySignatureSets(signatureSets, {batchable: true, priority: prioritizeBls});
   if (!isValid) {
-    throw new ProposerSlashingError(GossipAction.REJECT, {
+    // [IGNORE] The signature can be valid on the branch of the peer
+    const isBranchDependent = isXmssSigned && !isIzarForkEpochFinalized(chain);
+    throw new ProposerSlashingError(isBranchDependent ? GossipAction.IGNORE : GossipAction.REJECT, {
       code: ProposerSlashingErrorCode.INVALID_SIGNATURE,
     });
   }
