@@ -1549,6 +1549,26 @@ test "onExecutionPayloadEnvelope applies a valid verdict to every block deliveri
     try expectPayloadsConsistent(&store);
 }
 
+test "onPayloadInvalid invalidates down to the justified checkpoint when the latest valid hash lies below it" {
+    const config = gloasConfig();
+    for ([_]store_mod.InvalidJudged{ .from_block, .child_payload }) |judged| {
+        var store = try bidOnlyStore(testing.allocator, &config);
+        defer store.deinit();
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x30 }));
+        try store.onExecutionPayloadEnvelope(tagRoot(0x50), .syncing);
+        // The checkpoint builds on 0x20's payload, not on 0x30's own.
+        store.justified_checkpoint.root = tagRoot(0x30);
+
+        try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), tagHash(1), judged));
+        try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&store, 0x50));
+        try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&store, 0x30));
+        try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x20));
+        const head = try store.getHead();
+        try testing.expectEqual(store.blockIndex(tagRoot(0x30)).?, head.block);
+        try testing.expectEqual(.empty, head.payload_status);
+    }
+}
+
 test "onBlockSummary rejects a block delivering an invalidated payload" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;

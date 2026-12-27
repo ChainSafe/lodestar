@@ -1752,7 +1752,7 @@ pub const Store = struct {
                 if (justified) |_| shares_justified_payload else false;
             if (!conflict and !protected) continue;
             if (judged == .child_payload and conflict) return .contradiction;
-            count = if (judged == .from_block) @min(i, 1) else i;
+            count = if (conflict) @min(i, 1) else i;
             break;
         }
         if (count == 0) return .nothing_to_invalidate;
