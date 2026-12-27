@@ -1545,6 +1545,8 @@ pub const Store = struct {
             } else if (self.root_base_status == .invalid) {
                 return error.PayloadInvalidToValid;
             }
+        } else {
+            _ = self.validWalk(parent_payload) catch return error.ParentPayloadInvalid;
         }
 
         const payload = delivered orelse self.appendPayloadAssumeCapacity(.{ .hash = hash, .parent = parent_payload, .status = execution_status });
