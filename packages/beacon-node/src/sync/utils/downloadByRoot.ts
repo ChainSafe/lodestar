@@ -340,6 +340,7 @@ export async function fetchAndValidateBlock({
         peer: prettyPrintPeerIdStr(peerIdStr),
         slot,
         blockRoot: blockRootHex,
+        parentRoot: toRootHex(block.message.parentRoot),
         proposerIndex,
       });
     }
@@ -564,10 +565,18 @@ export type DownloadByRootErrorType =
       blockRoot: string;
     }
   | {
-      code: DownloadByRootErrorCode.UNKNOWN_PROPOSER | DownloadByRootErrorCode.PROPOSER_PUBKEY_NOT_LOADED;
+      code: DownloadByRootErrorCode.UNKNOWN_PROPOSER;
       peer: string;
       slot: Slot;
       blockRoot: string;
+      proposerIndex: ValidatorIndex;
+    }
+  | {
+      code: DownloadByRootErrorCode.PROPOSER_PUBKEY_NOT_LOADED;
+      peer: string;
+      slot: Slot;
+      blockRoot: string;
+      parentRoot: string;
       proposerIndex: ValidatorIndex;
     }
   | {

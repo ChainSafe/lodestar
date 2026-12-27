@@ -1554,6 +1554,48 @@ describe("UnknownBlockSync", () => {
       }
     });
 
+    it("imports the ancestors of an izar block if the XMSS key of its proposer is not loaded", async () => {
+      const izarConfig = createBeaconConfig(
+        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
+        Buffer.alloc(32, 0x01)
+      );
+      const peer = await getRandPeerIdStr();
+      const key = await XmssSecretKey.generate(new Uint8Array(32), 0, 0);
+      const parent = ssz.izar.SignedBeaconBlock.defaultValue();
+      parent.message.slot = 1;
+      parent.message.parentRoot = parentRoot;
+      parent.signature = await key.sign(xmssMessage(getBlockProposerSignatureSet(izarConfig, parent).signingRoot), 0);
+      const block = ssz.izar.SignedBeaconBlock.defaultValue();
+      block.message.slot = 2;
+      block.message.proposerIndex = 1;
+      block.message.parentRoot = ssz.izar.BeaconBlock.hashTreeRoot(parent.message);
+      const {svc, connect, emitter, processBlock, reportPeer, sendBeaconBlocksByRoot} = setupSignatureTest(
+        new Map(),
+        0,
+        false,
+        izarConfig
+      );
+      for (const signedBlock of [block, parent]) {
+        sendBeaconBlocksByRoot.mockResolvedValueOnce([signedBlock as unknown as phase0.SignedBeaconBlock]);
+      }
+      const getXmssPubkey = vi
+        .spyOn(pubkeyCache, "getXmssPubkey")
+        .mockImplementation((index) => (index === 0 ? key.publicKey() : undefined));
+
+      try {
+        connect(peer);
+        const rootHex = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(block.message));
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(processBlock).toHaveBeenCalledOnce();
+        expect(processBlock.mock.calls[0][0].blockRootHex).toBe(toRootHex(block.message.parentRoot));
+        expect(reportPeer).not.toHaveBeenCalled();
+      } finally {
+        getXmssPubkey.mockRestore();
+        svc.close();
+      }
+    });
+
     describe("Gloas block with an attester slashing", () => {
       const gloasConfig = createBeaconConfig(
         {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, ATTESTER_SLASHINGS_DISABLED_EPOCH: 0},
