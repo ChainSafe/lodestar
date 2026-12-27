@@ -300,9 +300,15 @@ export class BeaconSync implements IBeaconSync {
   private updateSyncState = (): void => {
     const state = this.state; // Don't run the getter twice
 
-    // We have become synced, subscribe to all the gossip core topics
-    if (state === SyncState.Synced && this.chain.clock.currentEpoch >= MIN_EPOCH_TO_START_GOSSIP) {
-      this.chain.forkChoice.resumeFastConfirmation();
+    // `Stalled` means the network itself is halted at our head. Range sync has nothing to download then, the block that
+    // ends the halt comes over gossip.
+    const atNetworkHead = state === SyncState.Synced || state === SyncState.Stalled;
+
+    // We are at the network's head, subscribe to all the gossip core topics
+    if (atNetworkHead && this.chain.clock.currentEpoch >= MIN_EPOCH_TO_START_GOSSIP) {
+      if (state === SyncState.Synced) {
+        this.chain.forkChoice.resumeFastConfirmation();
+      }
 
       this.setGossipSubscription(true);
 
@@ -313,12 +319,14 @@ export class BeaconSync implements IBeaconSync {
       }
     }
 
-    // If we stopped being synced and fallen significantly behind, stop gossip
-    else if (state !== SyncState.Synced) {
+    // If we stopped being synced and fallen significantly behind, stop gossip unless the network is at our head too
+    if (state !== SyncState.Synced) {
       const syncDiff = this.chain.clock.currentSlot - this.chain.forkChoice.getHead().slot;
       if (syncDiff > this.slotImportTolerance * 2) {
         // Same debounce as gossip: transient blips keep the rule running, only a real gap pauses it
         this.chain.forkChoice.pauseFastConfirmation();
+
+        if (atNetworkHead) return;
 
         if (this.setGossipSubscription(false)) {
           this.logger.warn("Node sync has fallen behind", {slots: syncDiff});
