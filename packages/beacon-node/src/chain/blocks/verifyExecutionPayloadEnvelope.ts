@@ -127,6 +127,15 @@ export async function verifyExecutionPayloadEnvelopeSignature(
   bls: IBlsVerifier,
   pubkeyCache: PubkeyCache
 ): Promise<boolean> {
+  // Only an anchor state is ahead of its block. If the Izar upgrade lies in between, the BLS key of the signer is gone,
+  // but the bid in the state still commits to the payload
+  if (
+    isForkPostIzar(state.forkName) &&
+    !isForkPostIzar(config.getForkName(signedEnvelope.message.payload.slotNumber))
+  ) {
+    return true;
+  }
+
   const signatureSet = getExecutionPayloadEnvelopeSignatureSet(config, state, signedEnvelope, proposerIndex);
   if (isForkPostIzar(state.forkName)) {
     return verifyXmssSignatureSet(pubkeyCache, signatureSet);

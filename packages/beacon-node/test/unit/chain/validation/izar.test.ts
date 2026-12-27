@@ -655,5 +655,19 @@ describe("izar gossip validation", () => {
       ).toBe(true);
       expect(await verifyExecutionPayloadEnvelopeSignature(config, state, built, 10, bls, pubkeyCache)).toBe(false);
     });
+
+    it("does not check the BLS signature of the last payload before izar against an izar anchor state", async () => {
+      const izarForkConfig = getIzarConfig(1);
+      const envelope = ssz.heze.SignedExecutionPayloadEnvelope.defaultValue();
+      envelope.message.builderIndex = BUILDER_INDEX_SELF_BUILD;
+      envelope.message.payload.slotNumber = computeStartSlotAtEpoch(1) - 1;
+      const state = getState(new Uint8Array(XMSS_PUBKEY_SIZE));
+      const verify = (): Promise<boolean> =>
+        verifyExecutionPayloadEnvelopeSignature(izarForkConfig, state, envelope, 10, bls, pubkeyCache);
+
+      expect(await verify()).toBe(true);
+      envelope.message.payload.slotNumber++;
+      expect(await verify()).toBe(false);
+    });
   });
 });
