@@ -1141,10 +1141,10 @@ pub const Store = struct {
         const parent = self.blockIndex(summary.parent_root).?;
 
         const parent_node: ForkChoiceNode = .{ .block = parent, .payload_status = self.parentPayloadStatus(summary, parent) };
-        const head = self.getHead() catch |err| {
+        const head = self.getHead() catch |err| switch (err) {
             // `getHead` derives every execution status before it fails on an invalid justified payload.
-            if (err == error.InvalidJustifiedPayload and head_mod.execution(self, parent_node) == .invalid) return error.ParentPayloadInvalid;
-            return err;
+            error.InvalidJustifiedPayload => pendingNode(self.blockIndex(self.justified_checkpoint.root).?),
+            else => return err,
         };
         if (head_mod.execution(self, parent_node) == .invalid) return error.ParentPayloadInvalid;
 

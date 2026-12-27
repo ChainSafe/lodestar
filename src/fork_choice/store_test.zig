@@ -1130,6 +1130,39 @@ test "onPayloadInvalid invalidates through the merge block when the latest valid
     try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3 })));
 }
 
+test "onBlockSummary imports a block that justifies a higher epoch while the justified checkpoint builds on an invalid payload" {
+    const config = gloasConfig();
+    var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
+    defer store.deinit();
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
+    try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 1, .slot = 3, .fork = .gloas, .bid_parent = 1 }));
+    var justifies_invalid = optimisticSummary(.{ .tag = 0x31, .parent = 0x30, .slot = preset.SLOTS_PER_EPOCH, .fork = .gloas, .bid_parent = 0x20 });
+    justifies_invalid.unrealized_justified_checkpoint = .{ .epoch = 1, .root = tagRoot(0x30) };
+    try store.onBlockSummary(justifies_invalid);
+
+    // The epoch tick realizes the checkpoint after the verdict on a payload it builds on.
+    try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), null, .from_block));
+    const slot = 3 * preset.SLOTS_PER_EPOCH;
+    try store.onTick(store.slotStartMs(slot));
+    try testing.expectEqual(justifies_invalid.unrealized_justified_checkpoint, store.justified_checkpoint);
+    try testing.expectError(error.InvalidJustifiedPayload, store.getHead());
+
+    try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x32, .parent = 0x31, .slot = slot, .fork = .gloas, .bid_parent = 0x20 })));
+    var justifies_higher = optimisticSummary(.{ .tag = 0x41, .parent = 0x40, .slot = slot, .fork = .gloas, .bid_parent = 1 });
+    justifies_higher.justified_checkpoint = .{ .epoch = 2, .root = tagRoot(0x40) };
+    justifies_higher.unrealized_justified_checkpoint = justifies_higher.justified_checkpoint;
+    try store.onBlockSummary(justifies_higher);
+
+    try testing.expectEqual(justifies_higher.justified_checkpoint, store.justified_checkpoint);
+    // The head before the block is the justified block 0x30, whose dependent root differs.
+    try testing.expectEqual(ZERO, store.proposer_boost_root);
+    try testing.expectEqual(store_mod.ForkChoiceNode{ .block = store.blockIndex(tagRoot(0x41)).?, .payload_status = .empty }, try store.getHead());
+}
+
 test "executionStatus skips the parent's own payload across a Gloas empty link" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
