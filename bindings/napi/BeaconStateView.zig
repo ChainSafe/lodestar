@@ -1878,7 +1878,7 @@ pub fn getIndicesInPayloadTimelinessCommittee(self: *BeaconStateView, validator_
     return js_types.wrap(js.Array, result);
 }
 
-/// The attesting set of an epoch from Izar: its core in rank order, its orbit
+/// The attesting set of an epoch from Izar: its core and its orbit, both
 /// sorted by index, and how many candidates the orbit was drawn from.
 pub fn getAttestingSet(self: *BeaconStateView, epoch_arg: js.Number) !js.Value {
     const env = js.env();
