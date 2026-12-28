@@ -235,12 +235,15 @@
                 },
                 "3": {
                   "text": "Synced"
+                },
+                "4": {
+                  "text": "WaitingForPeers"
                 }
               },
               "type": "value"
             }
           ],
-          "max": 3,
+          "max": 4,
           "min": 0,
           "unit": "none"
         },

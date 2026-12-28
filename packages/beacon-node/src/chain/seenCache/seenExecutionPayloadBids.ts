@@ -17,8 +17,8 @@ export type SeenBuilderBids = {
 };
 
 type SeenBranchBids = {
-  /** Value of the highest valid bid */
-  highestValue: number;
+  /** Value of the highest valid bid, unset once all bids were dropped as their builders got banned */
+  highestValue: number | undefined;
   byBuilder: Map<BuilderIndex, SeenBuilderBids>;
 };
 
@@ -47,6 +47,14 @@ export class SeenExecutionPayloadBids {
 
   getHighestValue(slot: Slot, parentBlockHash: RootHex, parentBlockRoot: RootHex): number | undefined {
     return this.bidsByBranchBySlot.get(slot)?.get(branchKey(parentBlockHash, parentBlockRoot))?.highestValue;
+  }
+
+  /** Lower the highest value after bids were removed from the pool as their builder got banned */
+  setHighestValue(slot: Slot, parentBlockHash: RootHex, parentBlockRoot: RootHex, value: number | undefined): void {
+    const branchBids = this.bidsByBranchBySlot.get(slot)?.get(branchKey(parentBlockHash, parentBlockRoot));
+    if (branchBids !== undefined) {
+      branchBids.highestValue = value;
+    }
   }
 
   /** Record a valid bid, its value must be higher than any value seen for the same slot and parent */

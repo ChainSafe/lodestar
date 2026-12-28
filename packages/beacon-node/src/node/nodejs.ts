@@ -290,7 +290,8 @@ export class BeaconNode {
     // Custody raised without a recorded slot, e.g. by a version that did not persist it or by --supernode on restart,
     // or a new node id whose custody columns were never stored
     if (isCustodyIncreased || (storedCustodyUpdate !== null && !isSameNodeId)) {
-      const nextSlot = clock.currentSlot + 1;
+      // The clock slot is negative before genesis
+      const nextSlot = Math.max(clock.currentSlot + 1, 0);
       custodyUpdateSlot = isForkPostFulu(config.getForkName(nextSlot)) ? nextSlot : 0;
     }
     if (isCustodyIncreased || !isSameNodeId) {
@@ -326,6 +327,7 @@ export class BeaconNode {
       builderApiClientOpts: {
         timeout: opts.executionBuilder.timeout,
         bidDeadline: opts.executionBuilder.bidDeadline,
+        bidStreaming: opts.executionBuilder.bidStreaming,
         // Sent with all builder api requests, unless the node runs in private mode
         userAgent: opts.executionBuilder.userAgent,
       },

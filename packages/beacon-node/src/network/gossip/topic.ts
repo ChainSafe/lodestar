@@ -359,7 +359,9 @@ function parseEncodingStr(encodingStr: string): GossipEncoding {
 // TODO: Review which yes, and which not
 export const gossipTopicIgnoreDuplicatePublishError: Record<GossipType, boolean> = {
   [GossipType.beacon_block]: true,
-  [GossipType.data_column_sidecar]: true,
+  // data_column_sidecar: publishDataColumnSidecar() turns the duplicate error into `alreadyPublished`, so a column
+  // that is already propagating is not reported as a publish that reached no peers
+  [GossipType.data_column_sidecar]: false,
   [GossipType.beacon_aggregate_and_proof]: true,
   [GossipType.beacon_attestation]: true,
   [GossipType.voluntary_exit]: true,

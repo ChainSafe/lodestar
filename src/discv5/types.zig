@@ -11,7 +11,7 @@ pub const findnode_result_max: usize = 16;
 pub const findnode_response_packets_max: u8 = 16;
 
 pub const Address = @import("udp").Address;
-pub const Mode = @import("udp").SocketPair.Mode;
+pub const Mode = @import("udp").Mode;
 
 pub const Endpoint = struct {
     node_id: NodeId,
