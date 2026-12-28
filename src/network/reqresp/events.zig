@@ -60,15 +60,17 @@ pub const Event = union(enum) {
         message: [codec.error_message_max]u8 = @splat(0),
 
         pub fn errorMessage(self: *const Failed) []const u8 {
-            return if (self.reason == .peer_error) self.message[0..self.reason.peer_error.message_len] else &.{};
+            return switch (self.reason) {
+                .peer_error => |err| self.message[0..err.message_len],
+                else => &.{},
+            };
         }
     };
 
     pub fn peerFault(self: *const Event) ?*const PeerFault {
         return switch (self.*) {
-            .failed => |*e| if (e.peer_fault) |*fault| fault else null,
-            .served => |*e| if (e.peer_fault) |*fault| fault else null,
-            else => null,
+            inline .failed, .served => |*e| if (e.peer_fault) |*fault| fault else null,
+            .chunk, .done, .request, .chunk_sent => null,
         };
     }
 };

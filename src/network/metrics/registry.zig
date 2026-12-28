@@ -43,7 +43,7 @@ pub const Encoder = struct {
         for (self.descriptors.constSlice()) |previous| {
             if (conflicts(previous, &descriptor)) return error.DuplicateMetric;
         }
-        self.descriptors.push(&descriptor);
+        self.descriptors.appendAssumeCapacity(&descriptor);
         try self.writer.writeAll("# HELP " ++ descriptor.name ++ " ");
         try escape(self.writer, descriptor.help, false);
         try self.writer.writeAll("\n# TYPE " ++ descriptor.name ++ " " ++

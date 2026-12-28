@@ -74,7 +74,8 @@ pub const AdvanceResult = struct {
     expired_calls: usize = 0,
     datagram: DatagramResult = .none,
     lookup_finished: ?Engine.LookupResult = null,
-    /// A local fault that cut the step short. The other fields hold what happened before it.
+    /// The first local fault. A receive fault other than cancellation still drains outbound; any
+    /// other fault ends the step. The other fields hold what happened before it.
     failure: ?Failure = null,
 };
 
@@ -175,7 +176,7 @@ pub fn transmit(
 
 /// Reads at most one datagram without waiting. The returned payload slices into `receive_buffer`
 /// and is valid until the next `receive` call. Pass this result to `advance` even on failure, so
-/// expiry delivery still progresses.
+/// expiry and outbound still progress.
 pub fn receive(self: *Transport, io: std.Io, ready: *[2]bool) Input {
     return self.sockets.receiveReadyDatagram(io, &self.receive_buffer, ready);
 }
@@ -198,9 +199,13 @@ pub fn advance(self: *Transport, io: std.Io, now_ms: u64, input: Input) Error!Ad
             result.datagram = .{ .rejected = .oversized_datagram };
             break :blk null;
         },
-        else => {
+        error.Canceled => {
             result.failure = .{ .stage = .receive, .cause = err };
             return result;
+        },
+        else => blk: {
+            result.failure = .{ .stage = .receive, .cause = err };
+            break :blk null;
         },
     };
     if (datagram) |packet| self.processDatagram(io, packet, &result) catch |err| {
@@ -208,7 +213,7 @@ pub fn advance(self: *Transport, io: std.Io, now_ms: u64, input: Input) Error!Ad
         return result;
     };
     self.drainOutbound(io, now_ms, &result) catch |err| {
-        result.failure = .{ .stage = .outbound, .cause = err };
+        if (result.failure == null) result.failure = .{ .stage = .outbound, .cause = err };
     };
     return result;
 }
@@ -233,10 +238,10 @@ fn processDatagram(
         // An unsent handshake fails its call now, so the owner records a local failure rather
         // than a remote timeout later. A local fault still fails the step.
         const sent = self.reply(io, datagram.from, datagram.to, packet) catch |err| {
-            result.datagram = .{ .accepted = .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent)) } };
+            result.datagram = .{ .accepted = .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent, true)) } };
             return err;
         };
-        result.datagram = .{ .accepted = if (sent) .handshake else .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent)) } };
+        result.datagram = .{ .accepted = if (sent) .handshake else .{ .call_failed = toFailed(self.engine.failCall(handle, error.HandshakeUnsent, false)) } };
         return;
     }
     std.debug.assert((packet.len > 0) == (accepted.event == .none));

@@ -227,7 +227,7 @@ export async function importBlock(
         }
 
         // Note: To avoid slowing down sync, only register attestations within FORK_CHOICE_ATT_EPOCH_LIMIT
-        this.seenBlockAttesters.addIndices(blockEpoch, indexedAttestation.attestingIndices);
+        this.seenBlockAttesters.addIndices(target.epoch, indexedAttestation.attestingIndices);
 
         const correctHead = ssz.Root.equals(rootCache.getBlockRootAtSlot(attestation.data.slot), beaconBlockRoot);
         const missedSlotVote =
@@ -295,7 +295,8 @@ export async function importBlock(
   if (isGloasBeaconBlock(block.message)) {
     for (const payloadAttestation of block.message.body.payloadAttestations) {
       try {
-        // Extract PTC indices from aggregation bits
+        // Unlike the spec, set bits are not expanded to every PTC seat of their validator. That would cost ~0.15ms per
+        // block, while honest aggregators set all seats and a malicious proposer could omit the votes anyway
         const ptcIndices: number[] = [];
         for (let i = 0; i < payloadAttestation.aggregationBits.bitLen; i++) {
           if (payloadAttestation.aggregationBits.get(i)) {

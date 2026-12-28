@@ -63,16 +63,13 @@ export class PqRegistrationPositions {
     return position === 0 ? null : position - 1;
   }
 
-  set(validatorIndex: ValidatorIndex, position: number | null): void {
+  set(validatorIndex: ValidatorIndex, position: number): void {
     if (validatorIndex >= this.positions.length) {
-      if (position === null) {
-        return;
-      }
       const positions = new Uint32Array(Math.max(validatorIndex + 1, this.positions.length * 2));
       positions.set(this.positions);
       this.positions = positions;
     }
-    this.positions[validatorIndex] = position === null ? 0 : position + 1;
+    this.positions[validatorIndex] = position + 1;
   }
 
   clone(): PqRegistrationPositions {

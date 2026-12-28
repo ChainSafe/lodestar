@@ -106,7 +106,7 @@ test "container getValue materializes pending changes to a BitList field" {
 
     var actual = Bits.init;
     defer Bits.value.deinit(allocator, &actual);
-    try parent.getValue(allocator, "bits", &actual);
+    try parent.getValueAlloc(allocator, "bits", &actual);
     try testing.expectEqual(2, actual.bit_len);
     try testing.expect(try actual.get(0));
     try testing.expect(try actual.get(1));

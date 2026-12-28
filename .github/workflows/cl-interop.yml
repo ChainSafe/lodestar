@@ -24,8 +24,6 @@ concurrency:
 env:
   LODESTAR_IMAGE: ${{ inputs.lodestar_image || 'chainsafe/lodestar:next' }}
   EL_IMAGE: ${{ inputs.el_image || 'ethpandaops/geth:master' }}
-  # Pinned by hand so a red run means a client change, not an upstream Kurtosis release
-  KURTOSIS_VERSION: "1.23.0"
 
 jobs:
   interop:
@@ -78,13 +76,10 @@ jobs:
           check-latest: true
 
       - name: Set up Kurtosis
-        run: |
-          echo "deb [trusted=yes] https://sdk.kurtosis.com/kurtosis-cli-release-artifacts/ /" \
-            | sudo tee /etc/apt/sources.list.d/kurtosis.list
-          sudo apt-get update
-          sudo apt-get install -y "kurtosis-cli=${KURTOSIS_VERSION}"
-          kurtosis analytics disable
-          docker info --format 'docker {{.ServerVersion}}, registry mirrors {{.RegistryConfig.Mirrors}}'
+        uses: ./.github/actions/setup-kurtosis
+
+      - name: Docker info
+        run: docker info --format 'docker {{.ServerVersion}}, registry mirrors {{.RegistryConfig.Mirrors}}'
 
       - name: Fulu at genesis
         run: ./scripts/kurtosis/cl-interop/run.sh ${{ matrix.client }} ${{ matrix.bn_image }} ${{ matrix.vc_image }} fulu

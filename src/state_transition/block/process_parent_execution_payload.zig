@@ -148,7 +148,7 @@ pub fn applyParentExecutionPayload(
             .amount = parent_bid_value,
             .builder_index = try parent_bid.get("builder_index"),
         };
-        try parent_bid.getValue(allocator, "fee_recipient", &withdrawal.fee_recipient);
+        try parent_bid.getValue("fee_recipient", &withdrawal.fee_recipient);
         var builder_pending_withdrawals = try state.inner.get("builder_pending_withdrawals");
         try builder_pending_withdrawals.pushValue(&withdrawal);
         try state.inner.set("builder_pending_withdrawals", builder_pending_withdrawals);
@@ -161,12 +161,12 @@ pub fn applyParentExecutionPayload(
 
     for (requests.withdrawals.items, 0..) |*withdrawal, i| {
         errdefer Diagnostics.fallback(diag, "operation=withdrawals index={d} parent_slot={d}", .{ i, parent_slot });
-        try processWithdrawalRequest(fork, io, config, epoch_cache, state, pq_registration_positions, withdrawal, diag);
+        try processWithdrawalRequest(fork, io, config, epoch_cache, state, withdrawal, diag);
     }
 
     for (requests.consolidations.items, 0..) |*consolidation, i| {
         errdefer Diagnostics.fallback(diag, "operation=consolidations index={d} parent_slot={d}", .{ i, parent_slot });
-        try processConsolidationRequest(fork, io, config, epoch_cache, state, pq_registration_positions, consolidation);
+        try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation);
     }
 
     const has_builder_pq_registrations = if (comptime fork.gte(.heze))

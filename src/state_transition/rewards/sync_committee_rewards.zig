@@ -44,7 +44,7 @@ pub fn computeSyncCommitteeRewards(
             else
                 -participant_reward;
         }
-        rewards.push(.{ .validator_index = validator_index, .reward = reward });
+        rewards.appendAssumeCapacity(.{ .validator_index = validator_index, .reward = reward });
     }
 
     return allocator.dupe(SyncCommitteeReward, rewards.constSlice());

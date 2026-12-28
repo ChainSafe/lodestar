@@ -199,7 +199,7 @@ pub const Negotiator = struct {
         assert(negotiation.state == .free);
         const dialer = try multistream.Dialer.init(protocols[0].id);
         negotiation.candidates.clear();
-        negotiation.candidates.appendSlice(protocols);
+        negotiation.candidates.appendSliceAssumeCapacity(protocols);
         negotiation.candidate = 0;
         const hello = try dialer.initialWrite(&negotiation.out_buffer);
         const stream = try engine.openStream(conn);

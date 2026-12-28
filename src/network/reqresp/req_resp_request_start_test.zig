@@ -407,7 +407,6 @@ fn deferredSlot(owner: *rr, connection: u16, which: Protocol, identity: *const P
         .generation = 1,
         .completion = .running,
         .protocol = which,
-        .conn = conn,
         .stream = .{ .conn = conn, .slot = 0, .id = 0 },
         .started_ms = now_ms,
     };

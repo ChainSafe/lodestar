@@ -95,13 +95,6 @@
     BUILDER_PQ_REGISTRATION_REQUEST_TYPE: Bytes1 = "0x06"
     </spec>
 
-- name: BUILDER_PREREGISTRATION_REQUEST_TYPE#izar
-  sources: []
-  spec: |
-    <spec constant_var="BUILDER_PREREGISTRATION_REQUEST_TYPE" fork="izar" hash="e3d32a40">
-    BUILDER_PREREGISTRATION_REQUEST_TYPE: Bytes1 = "0x08"
-    </spec>
-
 - name: BUILDER_WITHDRAWAL_PREFIX#gloas
   sources:
     - file: packages/params/src/index.ts
@@ -244,6 +237,13 @@
   spec: |
     <spec constant_var="DOMAIN_DEPOSIT" fork="phase0" hash="062bb506">
     DOMAIN_DEPOSIT: DomainType = "0x03000000"
+    </spec>
+
+- name: DOMAIN_ORBIT#izar
+  sources: []
+  spec: |
+    <spec constant_var="DOMAIN_ORBIT" fork="izar" hash="43f17a52">
+    DOMAIN_ORBIT: DomainType = "0x12000000"
     </spec>
 
 - name: DOMAIN_PROPOSER_PREFERENCES#gloas
@@ -574,13 +574,6 @@
     SAFE_SLOTS_TO_IMPORT_OPTIMISTICALLY: Slot = 128
     </spec>
 
-- name: SWEEP_THRESHOLD_REQUEST_TYPE#izar
-  sources: []
-  spec: |
-    <spec constant_var="SWEEP_THRESHOLD_REQUEST_TYPE" fork="izar" hash="84da3263">
-    SWEEP_THRESHOLD_REQUEST_TYPE: Bytes1 = "0x0a"
-    </spec>
-
 - name: SYNC_COMMITTEE_SUBNET_COUNT#altair
   sources:
     - file: packages/params/src/index.ts
@@ -724,13 +717,6 @@
     VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE: Bytes1 = "0x05"
     </spec>
 
-- name: VALIDATOR_PREREGISTRATION_REQUEST_TYPE#izar
-  sources: []
-  spec: |
-    <spec constant_var="VALIDATOR_PREREGISTRATION_REQUEST_TYPE" fork="izar" hash="e2fec236">
-    VALIDATOR_PREREGISTRATION_REQUEST_TYPE: Bytes1 = "0x07"
-    </spec>
-
 - name: VERSIONED_HASH_VERSION_KZG#deneb
   sources:
     - file: packages/params/src/index.ts
@@ -738,13 +724,6 @@
   spec: |
     <spec constant_var="VERSIONED_HASH_VERSION_KZG" fork="deneb" hash="21d86f8b">
     VERSIONED_HASH_VERSION_KZG: Bytes1 = "0x01"
-    </spec>
-
-- name: VOLUNTARY_EXIT_REQUEST_TYPE#izar
-  sources: []
-  spec: |
-    <spec constant_var="VOLUNTARY_EXIT_REQUEST_TYPE" fork="izar" hash="30b86609">
-    VOLUNTARY_EXIT_REQUEST_TYPE: Bytes1 = "0x09"
     </spec>
 
 - name: VRF_LEAF_DOMAIN#izar

@@ -32,6 +32,8 @@ const ignoredRemoteConfigFields: (keyof ChainConfig)[] = [
   "GLOAS_FORK_EPOCH",
   "HEZE_FORK_EPOCH",
   "IZAR_FORK_EPOCH",
+  // EIP-8560 activation is set per network
+  "ATTESTER_SLASHINGS_DISABLED_EPOCH",
   // Terminal values are network-specific
   "TERMINAL_TOTAL_DIFFICULTY",
   "TERMINAL_BLOCK_HASH",
@@ -54,6 +56,10 @@ const ignoredRemoteConfigFields: (keyof ChainConfig)[] = [
   "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST" as keyof ChainConfig,
   // Izar is not implemented.
   "UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY" as keyof ChainConfig,
+  "CORE_SIZE" as keyof ChainConfig,
+  "ORBIT_SIZE" as keyof ChainConfig,
+  "ATTESTATION_SUBNET_COUNT_IZAR" as keyof ChainConfig,
+  "SUBNETS_PER_NODE_IZAR" as keyof ChainConfig,
 ];
 
 /**

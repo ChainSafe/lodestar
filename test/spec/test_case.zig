@@ -169,6 +169,23 @@ fn loadSpecTestConfig(allocator: Allocator, dir: std.Io.Dir) !SpecTestConfig {
     return parseSpecTestConfig(allocator, contents);
 }
 
+/// EIP-8560 is enforced on block import, so the native `ChainConfig` does not hold its activation epoch.
+pub fn loadAttesterSlashingsDisabledEpoch(allocator: Allocator, dir: std.Io.Dir) !Epoch {
+    const contents = dir.readFileAlloc(std.testing.io, "config.yaml", allocator, .limited(1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => return std.math.maxInt(Epoch),
+        else => return err,
+    };
+    defer allocator.free(contents);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var document = yaml.Yaml{ .source = contents };
+    try document.load(arena.allocator());
+    if (document.docs.items.len != 1) return error.InvalidSpecConfig;
+    const map = try document.docs.items[0].asMap();
+    const value = map.get("ATTESTER_SLASHINGS_DISABLED_EPOCH") orelse return std.math.maxInt(Epoch);
+    return std.fmt.parseInt(Epoch, try value.asScalar(), 0);
+}
+
 /// Parse scalars as text: converting 0x00000001 to a number would lose fork-version bytes.
 /// Config files also contain networking fields absent from ChainConfig; only known fields
 /// override native configuration, and malformed values of every known field are errors.
