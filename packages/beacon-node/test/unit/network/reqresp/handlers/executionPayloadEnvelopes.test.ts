@@ -152,6 +152,49 @@ describe("ExecutionPayloadEnvelopes serving paths", () => {
       elServes([]);
       expect(await respStatusOf(byRange(finalizedSlot, 1))).toBe(RespStatus.RESOURCE_UNAVAILABLE);
     });
+
+    it("skips unfinalized pre-Gloas FULL blocks when a range spans the Fulu to Gloas boundary", async () => {
+      const forkConfig = createChainForkConfig({GLOAS_FORK_EPOCH: 1});
+      const gloasSlot = SLOTS_PER_EPOCH;
+      const fuluSlot = gloasSlot - 1;
+      const gloasEnvelope = generateSignedExecutionPayloadEnvelope(gloasSlot);
+      await db.executionPayloadEnvelope.put(gloasEnvelope.message.beaconBlockRoot, gloasEnvelope);
+
+      const fuluBlock = generateProtoBlock({
+        slot: fuluSlot,
+        blockRoot: toRootHex(new Uint8Array(32).fill(0x22)),
+        payloadStatus: PayloadStatus.FULL,
+      });
+      const gloasBlock = generateProtoBlock({
+        slot: gloasSlot,
+        blockRoot: toRootHex(gloasEnvelope.message.beaconBlockRoot),
+        payloadStatus: PayloadStatus.FULL,
+      });
+
+      const boundaryChain = {
+        ...chain,
+        config: forkConfig,
+        forkChoice: {
+          ...chain.forkChoice,
+          getFinalizedBlock: () => generateProtoBlock({slot: fuluSlot - 1}),
+          getHead: () => gloasBlock,
+          // getAllAncestorBlocks returns descending slots; handler iterates in reverse
+          getAllAncestorBlocks: () => [gloasBlock, fuluBlock],
+        },
+      } as unknown as IBeaconChain;
+
+      const slots: number[] = [];
+      for await (const {data} of onExecutionPayloadEnvelopesByRange(
+        {startSlot: fuluSlot, count: 2},
+        boundaryChain,
+        db,
+        peerId,
+        "test"
+      )) {
+        slots.push(ssz.gloas.SignedExecutionPayloadEnvelope.deserialize(data).message.payload.slotNumber);
+      }
+      expect(slots).toEqual([gloasSlot]);
+    });
   });
 
   describe("by-root", () => {

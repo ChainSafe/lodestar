@@ -1,7 +1,7 @@
 import {PeerId} from "@libp2p/interface";
 import {ChainConfig} from "@lodestar/config";
 import {PayloadStatus} from "@lodestar/fork-choice";
-import {GENESIS_SLOT} from "@lodestar/params";
+import {ForkSeq, GENESIS_SLOT} from "@lodestar/params";
 import {RespStatus, ResponseError, ResponseOutgoing} from "@lodestar/reqresp";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {gloas} from "@lodestar/types";
@@ -74,8 +74,8 @@ export async function* onExecutionPayloadEnvelopesByRange(
         const block = headChain[i];
 
         if (block.slot > archiveMaxSlot && block.slot >= startSlot && block.slot < endSlot) {
-          // Skip EMPTY blocks
-          if (block.payloadStatus !== PayloadStatus.FULL) {
+          // Skip pre-Gloas and EMPTY blocks
+          if (chain.config.getForkSeq(block.slot) < ForkSeq.gloas || block.payloadStatus !== PayloadStatus.FULL) {
             continue;
           }
 
