@@ -2,8 +2,8 @@
 //!
 //! 1. A validator whose registration for itself was last written at or before the finalized slot gets its XMSS
 //!    public key, VRF root and sweep threshold, even if it has initiated an exit. Branches that agree on finality
-//!    then give it the same key. Every other validator is a legacy validator: it gets keys derived from its BLS public
-//!    key, cannot sign anymore and is exited at the upgrade epoch.
+//!    then give it the same key. Every other validator is a legacy validator: it gets a key derived from its BLS
+//!    public key, cannot sign anymore and is exited at the upgrade epoch.
 //! 2. Pending consolidations, then finalized consolidations via registration of sources that have not initiated an
 //!    exit, move as much of the source balance as fits below the sweep threshold of a registered target that has not
 //!    initiated an exit, without churn and without the balance reserved for pending partial withdrawals. No pending
@@ -46,7 +46,6 @@ const getWithdrawalAddress = validator_utils.getWithdrawalAddress;
 const hasWithdrawalAddress = validator_utils.hasWithdrawalAddress;
 const izar = @import("../utils/izar.zig");
 const attesting_set = @import("../utils/attesting_set.zig");
-const validator_chunks = @import("../utils/validator_chunks.zig");
 const seed_utils = @import("../utils/seed.zig");
 const getSeed = seed_utils.getSeed;
 const computeProposers = seed_utils.computeProposers;
@@ -88,7 +87,7 @@ pub fn upgradeStateToIzar(
     defer validators.deinit();
     try validators.applyConsolidations(heze_state);
     const builder_payment_quorum = validators.builderPaymentQuorum();
-    const upgraded_validators = try validators.upgraded(io, legacy_withdrawable_epoch);
+    const upgraded_validators = try validators.upgraded(legacy_withdrawable_epoch);
     defer allocator.free(upgraded_validators);
     try validators.writeTo(&state, upgraded_validators);
     observeStep(io, .validators, &step_started);
@@ -287,28 +286,13 @@ const ValidatorUpgrade = struct {
     }
 
     /// Owned by the caller
-    fn upgraded(self: *const ValidatorUpgrade, io: std.Io, legacy_withdrawable_epoch: Epoch) ![]ct.izar.Validator.Type {
+    fn upgraded(self: *const ValidatorUpgrade, legacy_withdrawable_epoch: Epoch) ![]ct.izar.Validator.Type {
         const validators = try self.allocator.alloc(ct.izar.Validator.Type, self.validators.len);
-        errdefer self.allocator.free(validators);
-        const records: UpgradedRecords = .{ .upgrade = self, .validators = validators, .legacy_withdrawable_epoch = legacy_withdrawable_epoch };
-        try validator_chunks.run(io, validators.len, &records, UpgradedRecords.fill);
+        for (self.validators, validators, 0..) |pre, *validator, index| {
+            self.fillRecord(pre, validator, index, legacy_withdrawable_epoch);
+        }
         return validators;
     }
-
-    /// The derived keys of legacy validators dominate the cost, so the records are built in parallel
-    const UpgradedRecords = struct {
-        upgrade: *const ValidatorUpgrade,
-        validators: []ct.izar.Validator.Type,
-        legacy_withdrawable_epoch: Epoch,
-
-        fn fill(records: *const UpgradedRecords, chunk: validator_chunks.Chunk) void {
-            const self = records.upgrade.*;
-            const legacy_withdrawable_epoch = records.legacy_withdrawable_epoch;
-            for (self.validators[chunk.start..chunk.end], records.validators[chunk.start..chunk.end], chunk.start..) |pre, *validator, index| {
-                self.fillRecord(pre, validator, index, legacy_withdrawable_epoch);
-            }
-        }
-    };
 
     fn fillRecord(self: *const ValidatorUpgrade, pre: *const Validator, validator: *ct.izar.Validator.Type, index: usize, legacy_withdrawable_epoch: Epoch) void {
         const max_effective_balance = self.max_effective_balances[index];
@@ -332,7 +316,8 @@ const ValidatorUpgrade = struct {
             validator.vrf_root = pq_data[40..80].*;
         } else {
             validator.pubkey = izar.computeLegacyXmssPubkey(&pre.pubkey);
-            validator.vrf_root = izar.computeLegacyVrfRoot(&pre.pubkey);
+            // It never proposes after the upgrade
+            validator.vrf_root = @splat(0);
         }
 
         // `initiate_legacy_validator_exits`: no churn is consumed, the validator could not attest while it waits in
