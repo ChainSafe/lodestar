@@ -97,9 +97,7 @@ export class Bidder {
     const buildId = `${slot}:${parentBlockRoot}:${parentBlockHash}`;
 
     // The beacon node emits payload attributes again if the parent payload variant it would build on changes.
-    // Nodes ignore a bid on the head for a variant their fork choice does not select, the builder follows the
-    // latest selection of its beacon node and aborts the build on the other one. A proposer that builds on the
-    // other variant is not served a bid.
+    // The builder follows its latest selection and aborts the build on the other variant.
     // Done before known payload attributes are skipped, a variant that was already bid on can be selected again.
     for (const [supersededBuildId, {slot: buildSlot, parentBlockRoot: buildParentBlockRoot}] of this.activeBuilds) {
       if (supersededBuildId !== buildId && buildSlot === slot && buildParentBlockRoot === parentBlockRoot) {
