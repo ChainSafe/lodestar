@@ -289,7 +289,7 @@ Will double processing times. Use only for debugging purposes.",
     hidden: true,
     type: "boolean",
     description:
-      "From Gloas until Izar, reject blocks that contain attester slashings and ignore attester slashings received outside of blocks (EIP-8560)",
+      "From ATTESTER_SLASHINGS_DISABLED_EPOCH until Izar, reject blocks that contain attester slashings and ignore attester slashings received outside of blocks (EIP-8560)",
     defaultDescription: String(defaultOptions.chain.rejectAttesterSlashings),
     group: "chain",
   },

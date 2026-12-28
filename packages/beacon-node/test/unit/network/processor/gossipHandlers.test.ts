@@ -670,14 +670,10 @@ describe("getGossipHandlers", () => {
     }
   );
 
-  it("reports the gossip peer when block processing gets a definitive execution INVALID verdict", async () => {
-    const {core, peerIdStr, prune} = await runBeaconBlockProcessingError(
-      denebConfig,
-      BlockErrorCode.EXECUTION_ENGINE_INVALID
-    );
+  it("does not report the gossip peer when the payload of a block is invalid", async () => {
+    const {core, prune} = await runBeaconBlockProcessingError(denebConfig, BlockErrorCode.EXECUTION_ENGINE_INVALID);
 
-    expect(core.reportPeer).toHaveBeenCalledOnce();
-    expect(core.reportPeer).toHaveBeenCalledWith(peerIdStr, PeerAction.LowToleranceError, "ExecutionEngineInvalid");
+    expect(core.reportPeer).not.toHaveBeenCalled();
     expect(prune).toHaveBeenCalledOnce();
   });
 
@@ -788,11 +784,6 @@ describe("getGossipHandlers", () => {
   it.each<PayloadErrorType>([
     {code: PayloadErrorCode.INVALID_SIGNATURE},
     {code: PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR, message: "parent_beacon_block_root mismatch"},
-    {
-      code: PayloadErrorCode.EXECUTION_ENGINE_INVALID,
-      execStatus: ExecutionPayloadStatus.INVALID,
-      errorMessage: "invalid payload",
-    },
   ])("evicts the cached envelope and reports the peer when payload processing fails with $code", async (errorType) => {
     const {removeInvalid, payloadInput, reportPeer, peerIdStr} = await runExecutionPayloadProcessingError(errorType);
 
@@ -811,6 +802,17 @@ describe("getGossipHandlers", () => {
   ])("does not report the gossip peer when an envelope added by another source fails with $code", async (errorType) => {
     const {removeInvalid, payloadInput, reportPeer} = await runExecutionPayloadProcessingError(errorType, {
       addedByAnotherSource: true,
+    });
+
+    expect(removeInvalid).toHaveBeenCalledExactlyOnceWith(payloadInput);
+    expect(reportPeer).not.toHaveBeenCalled();
+  });
+
+  it("evicts the cached envelope but does not report the peer when the payload is invalid", async () => {
+    const {removeInvalid, payloadInput, reportPeer} = await runExecutionPayloadProcessingError({
+      code: PayloadErrorCode.EXECUTION_ENGINE_INVALID,
+      execStatus: ExecutionPayloadStatus.INVALID,
+      errorMessage: "invalid payload",
     });
 
     expect(removeInvalid).toHaveBeenCalledExactlyOnceWith(payloadInput);

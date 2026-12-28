@@ -24,7 +24,7 @@ pub const chain_config = ChainConfig{
 
     // Forking
     .ALTAIR_FORK_VERSION = b(4, "0x01000001"),
-    .ALTAIR_FORK_EPOCH = 74240,
+    .ALTAIR_FORK_EPOCH = std.math.maxInt(u64),
     .BELLATRIX_FORK_VERSION = b(4, "0x02000001"),
     .BELLATRIX_FORK_EPOCH = std.math.maxInt(u64),
     .CAPELLA_FORK_VERSION = b(4, "0x03000001"),

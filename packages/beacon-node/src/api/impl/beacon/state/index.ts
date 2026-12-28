@@ -323,13 +323,8 @@ export function getBeaconStateApi({
       }
 
       const decisionRoot = state.getShufflingDecisionRoot(epoch);
-      const shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
-      if (!shuffling) {
-        throw new ApiError(
-          500,
-          `No shuffling found to calculate committees for epoch: ${epoch} and decisionRoot: ${decisionRoot}`
-        );
-      }
+      // The cache only keeps the shufflings of the latest epochs, the state can be older
+      const shuffling = (await chain.shufflingCache.get(epoch, decisionRoot)) ?? state.getShufflingAtEpoch(epoch);
       const committees = shuffling.committees;
       const committeesFlat = committees.flatMap((slotCommittees, slotInEpoch) => {
         const slot = startSlot + slotInEpoch;

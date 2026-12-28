@@ -11,12 +11,12 @@
         .lodestar_z = .{ .path = "../../" },
         .afl = .{ .path = "../../pkg/afl++" },
         .snappy = .{
-            .url = "git+https://github.com/ChainSafe/snappy.zig.git#faf702dc8b0d902742d1f3be0d349ac33019f8e6",
-            .hash = "snappy-0.1.0-n4Aaqh87AAB8Zy4C2ed_OkLUdbJb4Z1y2NUjHaUAd2kq",
+            .url = "git+https://github.com/ChainSafe/snappy.zig.git#5ef3981b282383f3187c16598cd952ed8627d3d8",
+            .hash = "snappy-0.1.0-n4AaqrVFAACQtb4-qRJXz4NlXywakMK00-zHww1tyLGG",
         },
         .hashtree = .{
-            .url = "git+https://github.com/ChainSafe/hashtree-z.git#03081415880c8e74e1c47394ebd03d8b27527acf",
-            .hash = "hashtree-0.1.0-sBOovoUYAADmT-zt6r5C1PTVh7lYMkfcfB82Wr60ggzG",
+            .url = "git+https://github.com/ChainSafe/hashtree-z.git#3aa38deffa34db68b4ed3f54ad1cf29a83e686cc",
+            .hash = "hashtree-0.1.0-sBOovt4aAAA1Xe_zTNu8nGlcR3rLFYgsVbFzRnIAJbAp",
         },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "tools" },

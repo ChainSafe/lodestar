@@ -137,8 +137,9 @@ test "transport drops replies its destination refuses and keeps the step's expir
     }
 }
 
-test "transport fails a call whose handshake is not sent so revalidation counts a miss" {
-    // A refusal fails only the call; local resource pressure also reports a local step failure.
+test "transport fails a call whose handshake is not sent and counts a miss only for a refusal" {
+    // A refusal fails only the call and counts a miss. Local resource pressure also reports a local
+    // step failure and keeps the peer.
     for ([_]std.Io.net.Socket.SendError{ error.AddressFamilyUnsupported, error.SystemResources }) |send_failure| {
         var pair: Pair = undefined;
         try pair.init(std.testing.io, 1_000, false);
@@ -163,7 +164,7 @@ test "transport fails a call whose handshake is not sent so revalidation counts 
         try std.testing.expectEqual(endpoint(&pair.record_b), failed.peer);
         try std.testing.expectEqual(Engine.CallSource.revalidation, failed.source);
         try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
-        try std.testing.expect(pair.transport_a.engine.routing.get(&pair.record_b.node_id) == null);
+        try std.testing.expectEqual(send_failure == error.SystemResources, pair.transport_a.engine.routing.get(&pair.record_b.node_id) != null);
         try std.testing.expectEqual(@as(usize, 0), pair.transport_a.engine.expire(unsent.now_ms + 2_000));
     }
 }
@@ -245,6 +246,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
         defer if (owned) sockets.close(io);
         record.* = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
         try transport.init(std.testing.allocator, io, sockets, key, record.*, config);
+        test_support.pauseRevalidation(&transport.engine);
         owned = false;
         initialized += 1;
     }

@@ -13,7 +13,7 @@ import {
   getValidatorStatus,
   phase0,
 } from "@lodestar/types";
-import {fromHex, toHex} from "@lodestar/utils";
+import {fromHex, isRootHex, toHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../chain/index.js";
 import {GENESIS_EPOCH} from "../../../../constants/index.js";
 import {IBeaconSync} from "../../../../sync/index.js";
@@ -42,13 +42,17 @@ export function resolveStateId(
   }
 
   if (typeof stateId === "string" && stateId.startsWith("0x")) {
-    return stateId;
+    if (!isRootHex(stateId)) {
+      throw new ValidationError(`Invalid state id '${stateId}'`, "stateId");
+    }
+    // Fork choice and the state caches compare lowercase hex
+    return stateId.toLowerCase();
   }
 
   // id must be slot
   const blockSlot = parseInt(String(stateId), 10);
   if (Number.isNaN(blockSlot) && Number.isNaN(blockSlot - 0)) {
-    throw new ValidationError(`Invalid block id '${stateId}'`, "blockId");
+    throw new ValidationError(`Invalid state id '${stateId}'`, "stateId");
   }
 
   return blockSlot;

@@ -115,6 +115,11 @@ export class BuilderCircuitBreaker {
     });
   }
 
+  /** State as of the last update, unlike `isActive` this does not update it */
+  isCurrentlyActive(): boolean {
+    return this.active;
+  }
+
   /** Whether builder bids must be ignored for a block produced at clockSlot */
   isActive(clockSlot: Slot, head: ProtoBlock): boolean {
     this.update(clockSlot, head);
