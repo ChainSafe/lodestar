@@ -59,8 +59,8 @@ pub fn metadata(env: napi.Env, value: *const t.Metadata) !Value {
 }
 fn identify(env: napi.Env, value: *const n.identify.Metadata) !Value {
     const object = try env.createObject();
-    try object.setNamedProperty("agent", if (value.agent) |*agent| try env.createStringUtf8(agent.slice()) else try env.getNull());
-    try object.setNamedProperty("protocolVersion", if (value.protocol_version) |*version| try env.createStringUtf8(version.slice()) else try env.getNull());
+    try object.setNamedProperty("agent", if (value.agent) |*agent| try env.createStringUtf8(agent.constSlice()) else try env.getNull());
+    try object.setNamedProperty("protocolVersion", if (value.protocol_version) |*version| try env.createStringUtf8(version.constSlice()) else try env.getNull());
     const protocols = try env.createArrayWithLength(value.protocols.bits.count());
     var index: usize = 0;
     var supported = value.protocols.bits.iterator(.{});
