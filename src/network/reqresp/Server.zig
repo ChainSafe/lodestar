@@ -107,8 +107,7 @@ pub fn advance(self: *Server, ctx: *ReqResp, engine: *Engine, router: *Router, i
         self.fail(ctx, engine, router, index, reason, now);
         return;
     };
-    // A peer stop surfaces here while the host holds the slot. With an event still queued
-    // for the host, its next call on the slot observes the stop instead.
+    // Queued application requests check for a peer stop at delivery, before host work starts.
     if (self.state == .ready or (self.state == .serving and !request.waitingHost())) {
         _ = engine.streamCapacity(request.stream) catch |err| switch (err) {
             error.WouldBlock => 0,

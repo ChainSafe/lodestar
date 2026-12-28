@@ -1,4 +1,5 @@
 const std = @import("std");
+const codec = @import("codec.zig");
 const ct = @import("consensus_types");
 const rr = @import("ReqResp.zig");
 const Protocol = @import("protocol.zig").Protocol;
@@ -79,6 +80,49 @@ test "reqresp admission lifecycle incomplete requests cannot consume another con
     try std.testing.expectEqual(second.server, incoming.conn);
     try std.testing.expectEqual(@as(usize, 1), setup.shared.server.reqresp.resourceSnapshot().serving_occupied);
     try std.testing.expectEqual(@as(usize, 2), setup.shared.server.reqresp.resourceSnapshot().inbound_phases[@backingInt(rr.metrics.InboundPhase.receiving_request)]);
+}
+
+test "reqresp peer stop before delivery arrives with the request" {
+    try expectStoppedBeforeDelivery(.with_request);
+}
+
+test "reqresp peer stop before delivery reaches an already queued request" {
+    try expectStoppedBeforeDelivery(.queued);
+}
+
+test "reqresp peer stop before delivery is visible before readiness is routed" {
+    try expectStoppedBeforeDelivery(.before_routing);
+}
+
+fn expectStoppedBeforeDelivery(timing: enum { with_request, queued, before_routing }) !void {
+    var setup: Pair = .{};
+    try setup.init(.{}, .{ .serving_max = 1 });
+    defer setup.deinit();
+    const pair = &setup.shared.pair;
+    const server = &setup.shared.server.reqresp;
+    const stream = try setup.openRaw(.blocks_by_root_v2);
+    try setup.awaitRawSelection(stream, .blocks_by_root_v2);
+    var wire: [codec.encodedLengthMax(32)]u8 = undefined;
+    const encoded = try codec.encodeRequest(&@as([32]u8, @splat(1)), &wire);
+    try std.testing.expectEqual(encoded.len, try pair.client.write(stream, encoded, true));
+    try pair.pump();
+    if (timing != .with_request) {
+        setup.server_event_capacity = 0;
+        try setup.pumpOnce();
+        try std.testing.expectEqual(1, server.resourceSnapshot().serving_occupied);
+        setup.server_event_capacity = 1;
+    }
+
+    pair.client.shutdown(stream, .read, 0);
+    try pair.pump();
+    if (timing != .before_routing) setup.forwardEvents();
+    var events: [1]rr.Event = undefined;
+    try std.testing.expectEqual(1, server.pump(&pair.server, &setup.shared.server.router, pair.now, &events));
+    try std.testing.expect(events[0] == .failed);
+    try std.testing.expectEqual(rr.Failure.stream_closed, events[0].failed.reason);
+    try std.testing.expectEqual(0, server.resourceSnapshot().serving_occupied);
+    try setup.pumpOnce();
+    try std.testing.expectEqual(0, setup.serverEvents().len);
 }
 
 test "reqresp admission lifecycle cancellation retains execution until host retirement" {

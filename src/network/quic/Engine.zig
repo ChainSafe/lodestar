@@ -440,6 +440,12 @@ fn streamEffects(self: *Engine, target: Stream, effects: Connection.Effects) voi
     self.registry.streamEffects(target.slot, effects);
 }
 
+/// True only if the transport has recorded STOP_SENDING for this exact stream.
+pub fn peerStopped(self: *const Engine, stream: StreamHandle) bool {
+    const slot = self.registry.liveView(stream.conn) orelse return false;
+    return slot.table.matches(stream.slot, stream.id) and slot.table.entries[stream.slot].stopped;
+}
+
 pub fn streamCapacity(self: *Engine, stream: StreamHandle) StreamError!usize {
     const target = try self.readableStream(stream);
     assert(target.slot.table.matches(target.index, target.id));

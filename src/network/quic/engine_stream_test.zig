@@ -147,10 +147,18 @@ test "engine capacity preserves a STOP code before gathering writable streams" {
     const code = std.math.maxInt(u62);
     pair.client.shutdown(stream, .read, code);
     try pair.flush(&pair.client);
+    try std.testing.expect(!pair.server.peerStopped(inbound));
     try std.testing.expectError(error.StreamStopped, pair.server.streamCapacity(inbound));
     const ready = pair.events(&pair.server, &storage);
     try std.testing.expectEqual(@as(usize, 1), ready.len);
     try std.testing.expect(ready[0].stream_ready.ready.writable);
+    try std.testing.expect(pair.server.peerStopped(inbound));
+    var stale = inbound;
+    stale.id += 4;
+    try std.testing.expect(!pair.server.peerStopped(stale));
+    stale = inbound;
+    stale.conn.generation += 1;
+    try std.testing.expect(!pair.server.peerStopped(stale));
     try std.testing.expectError(error.StreamStopped, pair.server.write(inbound, "y", false));
     const closed = pair.events(&pair.server, &storage);
     try std.testing.expectEqual(@as(usize, 1), closed.len);

@@ -813,7 +813,7 @@ pub fn cancelAll(self: *ReqResp, engine: *Engine, router: *Router, now: Now) voi
 
 pub fn pump(self: *ReqResp, engine: *Engine, router: *Router, now: Now, events: []Event) usize {
     const exhausted = self.advance(engine, router, now);
-    const count = self.drain(now, events);
+    const count = self.drain(engine, router, now, events);
     if (@import("builtin").is_test or @import("builtin").fuzz) self.checkInvariants(engine, now, exhausted);
     return count;
 }
@@ -869,21 +869,30 @@ fn advance(self: *ReqResp, engine: *Engine, router: *Router, now: Now) bool {
 }
 
 /// Delivers at most one event per queued slot, in queue order.
-fn drain(self: *ReqResp, now: Now, events: []Event) usize {
+fn drain(self: *ReqResp, engine: *Engine, router: *Router, now: Now, events: []Event) usize {
     const list = &self.deliver;
     const queued = list.len;
     var count: usize = 0;
     for (0..queued) |_| {
         if (count == events.len) break;
-        const id = list.pop(self.links).?;
+        // Keep the entry linked so a stop can replace its request with a terminal in place.
+        const id = list.head;
         self.visits +|= 1;
         if (id < self.outbound.len) {
             events[count] = self.outbound[id].request.deliver().?;
         } else {
-            const slot = &self.inbound[id - self.outbound.len];
+            const index: u16 = @intCast(id - self.outbound.len);
+            const slot = &self.inbound[index];
+            const record = &slot.request;
+            if (slot.execution != null and record.notification == .pending and
+                record.notification.pending == .request and engine.peerStopped(record.stream))
+            {
+                slot.fail(self, engine, router, index, record.ioFailure(error.StreamStopped), now);
+            }
             events[count] = slot.deliver(now).?;
             if (slot.request.running() and slot.state == .finishing) self.markId(id);
         }
+        list.remove(self.links, id);
         if (!self.recordOf(id).occupied()) self.retire(id);
         count += 1;
         self.settle(id);
