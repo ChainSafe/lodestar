@@ -15,6 +15,7 @@ describe("network / peers / utils / assertPeerRelevance", () => {
     currentSlot?: number;
     irrelevantType: ReturnType<typeof assertPeerRelevance>;
     forkName?: ForkName;
+    forkDigestsWithinClockDisparity?: Uint8Array[];
   }[] = [
     {
       id: "Reject incompatible forks",
@@ -29,6 +30,34 @@ describe("network / peers / utils / assertPeerRelevance", () => {
         code: IrrelevantPeerCode.INCOMPATIBLE_FORKS,
         ours: correctForkDigest,
         theirs: differentForkDigest,
+      },
+    },
+    {
+      id: "Accept the fork digest of the other side of a close fork boundary",
+      remote: {
+        forkDigest: differentForkDigest,
+        finalizedRoot: ZERO_HASH,
+        finalizedEpoch: 0,
+        headRoot: ZERO_HASH,
+        headSlot: 0,
+      },
+      forkDigestsWithinClockDisparity: [correctForkDigest, differentForkDigest],
+      irrelevantType: null,
+    },
+    {
+      id: "Reject a fork digest of neither side of a close fork boundary",
+      remote: {
+        forkDigest: Buffer.alloc(4, 2),
+        finalizedRoot: ZERO_HASH,
+        finalizedEpoch: 0,
+        headRoot: ZERO_HASH,
+        headSlot: 0,
+      },
+      forkDigestsWithinClockDisparity: [correctForkDigest, differentForkDigest],
+      irrelevantType: {
+        code: IrrelevantPeerCode.INCOMPATIBLE_FORKS,
+        ours: correctForkDigest,
+        theirs: Buffer.alloc(4, 2),
       },
     },
     {
@@ -128,7 +157,7 @@ describe("network / peers / utils / assertPeerRelevance", () => {
     },
   ];
 
-  for (const {id, remote, currentSlot, irrelevantType, forkName} of testCases) {
+  for (const {id, remote, currentSlot, irrelevantType, forkName, forkDigestsWithinClockDisparity} of testCases) {
     it(id, async () => {
       const local = {
         forkDigest: correctForkDigest,
@@ -138,9 +167,15 @@ describe("network / peers / utils / assertPeerRelevance", () => {
         headSlot: 0,
       };
 
-      expect(assertPeerRelevance(forkName ?? ForkName.electra, remote, local, currentSlot ?? 0)).toEqual(
-        irrelevantType
-      );
+      expect(
+        assertPeerRelevance(
+          forkName ?? ForkName.electra,
+          remote,
+          local,
+          currentSlot ?? 0,
+          forkDigestsWithinClockDisparity ?? [correctForkDigest]
+        )
+      ).toEqual(irrelevantType);
     });
   }
 });
