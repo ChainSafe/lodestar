@@ -300,7 +300,7 @@ pub const Control = struct {
             return (a + self.len - self.start) % self.len < (b + self.len - self.start) % self.len;
         }
     };
-    fn start(self: *Control, row: *ConnectionState, protocol: rr.Protocol, code: u64, io: *const Io, local: *const t.LocalState, now: Now) (rr.ReqResp.RequestError || wire.Error)!void {
+    fn start(self: *Control, row: *ConnectionState, protocol: rr.Protocol, code: u64, peer_protocols: @import("../capabilities.zig").Set, io: *const Io, local: *const t.LocalState, now: Now) (rr.ReqResp.RequestError || wire.Error)!void {
         assert(row.request == null);
         const len = switch (protocol) {
             .status_v1, .status_v2 => try wire.encodeStatus(protocol, &local.status, &row.bytes),
@@ -308,7 +308,7 @@ pub const Control = struct {
             .metadata_v1, .metadata_v2, .metadata_v3 => 0,
             else => unreachable,
         };
-        row.request = try io.reqresp.request(io.engine, io.router, row.conn, protocol, row.bytes[0..len], &row.sink, .{}, now);
+        row.request = try io.reqresp.request(io.engine, io.router, row.conn, protocol, row.bytes[0..len], &row.sink, .{ .peer_protocols = peer_protocols }, now);
         row.protocol = protocol;
         row.received = false;
         row.after_ready = row.evidence == .ready;
@@ -414,7 +414,7 @@ pub const Control = struct {
                     .goodbye => .goodbye_v1,
                 };
                 const code = if (action == .goodbye) goodbyeReason(row.closing.?.reason) else 0;
-                self.start(row, protocol, code, io, local, now) catch |err| {
+                self.start(row, protocol, code, if (current.identify) |*info| info.protocols else .{}, io, local, now) catch |err| {
                     self.counters.deferred +|= 1;
                     row.retry_ms = now.millis() +| self.options.local_retry_ms;
                     if (err == error.StreamLimit and healthProbe(protocol) != null) {

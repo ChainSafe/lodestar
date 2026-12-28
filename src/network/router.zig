@@ -125,11 +125,16 @@ pub const Router = struct {
         protocol: reqresp.Protocol,
         now: types.Now,
         timeout: std.Io.Duration,
+        early_write: ?*@import("stream_io.zig").Outbox,
     ) Error!Engine.StreamHandle {
         if (!self.active_capabilities.request.contains(.{ .reqresp = protocol })) return error.ProtocolDisabled;
         if (timeout.nanoseconds <= 0) return error.InvalidLimits;
         const timeout_ms = now.deadlineMilliseconds(timeout) - now.millis();
-        return self.negotiator.beginOutbound(engine, conn, &.{descriptor(.{ .reqresp = protocol })}, now, .{ .control = protocol.isControl(), .timeout_ms = timeout_ms });
+        return self.negotiator.beginOutbound(engine, conn, &.{descriptor(.{ .reqresp = protocol })}, now, .{
+            .control = protocol.isControl(),
+            .timeout_ms = timeout_ms,
+            .early_write = early_write,
+        });
     }
 
     pub fn beginMeshsub(

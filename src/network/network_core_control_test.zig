@@ -1150,6 +1150,10 @@ test "core control response deadline survives continuous peer progress" {
     }
     const stream = remote_stream orelse return error.TestUnexpectedResult;
     const client = &setup.client.protocols.control_reqresp.outbound[handle.index];
+    // The server received the re-Status request and FIN before its selection reached the client.
+    try std.testing.expectEqual(.negotiation, client.phase);
+    try setup.pair.pump();
+    _ = try setup.turn(&setup.client, .{});
     try std.testing.expectEqual(.response, client.phase);
     const due = client.deadline().?;
     try std.testing.expectEqual(@as(u64, 10_000), due - setup.pair.now.millis());

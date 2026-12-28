@@ -61,6 +61,8 @@ const Settings = struct {
 };
 
 pub const RequestOptions = struct {
+    /// Protocol IDs advertised by Identify on this connection.
+    peer_protocols: @import("../capabilities.zig").Set = .{},
     expected_chunks: ?u32 = null,
     timeouts: Timeouts = .{},
 
@@ -372,7 +374,18 @@ pub fn request(
     const index = self.availableOutbound() orelse return error.SlotsExhausted;
     const slot = &self.outbound[index];
     assert(!slot.conn_link.linked);
-    const stream = router.beginReqRespTimed(engine, conn, which, now, request_options.timeouts.negotiation) catch |err| {
+    // Capture starts at selection. A lazy request must fit in the slot's scratch,
+    // which the response decoder can reuse once the write completes.
+    const lazy = engine.stream_capture == null and request_options.peer_protocols.contains(.{ .reqresp = which }) and
+        codec.encodedLengthMax(request_ssz.len) <= slot.request.io.scratch.len;
+    const stream = router.beginReqRespTimed(
+        engine,
+        conn,
+        which,
+        now,
+        request_options.timeouts.negotiation,
+        if (lazy) &slot.request.io.outbox else null,
+    ) catch |err| {
         return switch (err) {
             error.NegotiationTableFull => error.NegotiationTableFull,
             error.ProtocolDisabled => error.ProtocolDisabled,
@@ -386,6 +399,7 @@ pub fn request(
         .stream = stream,
         .protocol = which,
         .request_ssz = request_ssz,
+        .lazy = lazy,
         .sink = sink,
         .timeouts = request_options.timeouts,
         .protocol_chunks_max = request_ceiling,
