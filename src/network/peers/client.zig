@@ -14,7 +14,7 @@ pub fn kind(agent_version: []const u8) Client {
 }
 
 pub fn agent(metadata: *const ?Metadata) []const u8 {
-    if (metadata.*) |*value| if (value.agent) |*text| return text.slice();
+    if (metadata.*) |*value| if (value.agent) |*text| return text.constSlice();
     return "unknown";
 }
 

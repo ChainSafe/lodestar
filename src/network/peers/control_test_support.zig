@@ -54,7 +54,7 @@ pub const Io = struct {
         const client = &requests.outbound[request.index];
         try std.testing.expectEqual(request, client.request.handle(request.index));
         @memcpy(client.request.io.sink[0..bytes.len], bytes);
-        client.request.queue(.{ .chunk = .{ .request = request, .bytes = client.request.io.sink[0..bytes.len], .fork = null, .origin = .{ .connection = client.request.conn, .endpoint = null } } });
+        client.request.queue(.{ .chunk = .{ .request = request, .bytes = client.request.io.sink[0..bytes.len], .fork = null, .origin = .{ .connection = client.request.stream.conn, .endpoint = null } } });
         client.complete(requests, engine, router, request.index, .{ .done = .{ .request = request, .chunks = 1 } }, now);
         for (0..2) |_| {
             var events: [1]rr.ReqResp.Event = undefined;
