@@ -19,7 +19,7 @@ pub fn processValidatorPqRegistrationRequest(
     pq_registration_positions: *PqRegistrationPositionsCache,
     request: *const ForkTypes(fork).ValidatorPQRegistrationRequest.Type,
 ) !void {
-    const validator_index = epoch_cache.pubkey_cache.get(io, request.validator_pubkey) orelse return;
+    const validator_index = try epoch_cache.getValidatorIndex(io, state, &request.validator_pubkey) orelse return;
     const validator_count = try state.validatorsCount();
     if (validator_index >= validator_count) return;
 
