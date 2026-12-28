@@ -12,7 +12,7 @@ type QueueItem<T> = {
  * is more than 500ms, it's worth to take 1/10 of that to help batch more items.
  * This is only needed for key item < minChunkSize.
  */
-const MINIMUM_WAIT_TIME_MS = 50;
+export const MINIMUM_WAIT_TIME_MS = 50;
 
 /**
  * This implementation tries to get the most items with same key:

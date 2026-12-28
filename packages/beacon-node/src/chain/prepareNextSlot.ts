@@ -455,6 +455,16 @@ export class PrepareNextSlotScheduler {
       return;
     }
 
+    // Block production ignores builder bids while the circuit breaker is active
+    if (feeRecipient !== undefined && isForkPostGloas(fork) && !this.chain.builderCircuitBreaker.isCurrentlyActive()) {
+      this.chain.builderApiClient.openBidStreams({
+        slot: prepareSlot,
+        parentHash: parentBlockHash,
+        parentRoot: fromHex(head.blockRoot),
+        proposerPubkey: this.chain.pubkeyCache.getPubkeyBytesOrThrow(proposerIndex),
+      });
+    }
+
     // The payload_attributes event must carry the same hashes we send to the EL
     const safeBlockHash = getSafeExecutionBlockHash(this.chain.forkChoice, this.logger);
     const finalizedBlockHash = getFinalizedExecutionBlockHash(this.chain.forkChoice);

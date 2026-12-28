@@ -14,9 +14,6 @@ env:
   BUILDER_CONTAINER: lodestar-builder
   # host port the builder metrics are published on, non-default to avoid clashing with local metrics ports
   BUILDER_METRICS_PORT: 5077
-  # Pinned by hand rather than via the ethpandaops action (used by the sim tests)
-  # so a red nightly can only mean a Lodestar change, not an upstream Kurtosis release.
-  KURTOSIS_VERSION: "1.23.0"
 
 jobs:
   test:
@@ -27,12 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Kurtosis
-        run: |
-          echo "deb [trusted=yes] https://sdk.kurtosis.com/kurtosis-cli-release-artifacts/ /" \
-            | sudo tee /etc/apt/sources.list.d/kurtosis.list
-          sudo apt-get update
-          sudo apt-get install -y "kurtosis-cli=${KURTOSIS_VERSION}"
-          kurtosis analytics disable
+        uses: ./.github/actions/setup-kurtosis
 
       - name: Build image, start devnet and builder
         run: ./scripts/kurtosis/run-builder.sh

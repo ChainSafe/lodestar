@@ -84,6 +84,17 @@ export function verifyBlocksSanityChecks(
       throw new BlockError(block, {code: BlockErrorCode.WOULD_REVERT_FINALIZED_SLOT, blockSlot, finalizedSlot});
     }
 
+    // Not already known
+    // IGNORE if `partiallyVerifiedBlock.ignoreIfKnown`
+    // Checked before the parent, the ancestors of an unfinalized anchor are in fork choice without their payloads
+    if (chain.forkChoice.hasBlockHex(blockHash)) {
+      if (opts.ignoreIfKnown) {
+        continue;
+      }
+
+      throw new BlockError(block, {code: BlockErrorCode.ALREADY_KNOWN, root: blockHash});
+    }
+
     const relevantLastBlock = relevantBlocks.at(-1);
     let parentBlockSlot: Slot;
 
@@ -129,16 +140,6 @@ export function verifyBlocksSanityChecks(
     const currentSlot = chain.clock.currentSlot;
     if (blockSlot > currentSlot) {
       throw new BlockError(block, {code: BlockErrorCode.FUTURE_SLOT, blockSlot, currentSlot});
-    }
-
-    // Not already known
-    // IGNORE if `partiallyVerifiedBlock.ignoreIfKnown`
-    if (chain.forkChoice.hasBlockHex(blockHash)) {
-      if (opts.ignoreIfKnown) {
-        continue;
-      }
-
-      throw new BlockError(block, {code: BlockErrorCode.ALREADY_KNOWN, root: blockHash});
     }
 
     // Block is relevant

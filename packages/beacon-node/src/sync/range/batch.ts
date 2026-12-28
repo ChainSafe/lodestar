@@ -867,9 +867,6 @@ function isExecutionEngineFailure(code: BlockErrorCode | PayloadErrorCode | null
  */
 function isPeerAttributableFailure(code: BlockErrorCode | PayloadErrorCode | null): boolean {
   switch (code) {
-    // EL returned a definitive INVALID verdict on the payload
-    case BlockErrorCode.EXECUTION_ENGINE_INVALID:
-    case PayloadErrorCode.EXECUTION_ENGINE_INVALID:
     // a block or envelope signature is invalid
     case BlockErrorCode.INVALID_SIGNATURE:
     case PayloadErrorCode.INVALID_SIGNATURE:
@@ -888,6 +885,10 @@ function isPeerAttributableFailure(code: BlockErrorCode | PayloadErrorCode | nul
     // the peer served a block with attester slashings while they are disabled (EIP-8560)
     case BlockErrorCode.ATTESTER_SLASHINGS_DISABLED:
       return true;
+    // the serving peer may be optimistically synced, so an EL INVALID verdict cannot be held against it
+    case BlockErrorCode.EXECUTION_ENGINE_INVALID:
+    case PayloadErrorCode.EXECUTION_ENGINE_INVALID:
+      return false;
     default:
       return false;
   }
