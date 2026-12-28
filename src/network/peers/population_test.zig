@@ -45,7 +45,8 @@ test "peer population scores match selection and preserve reputation and gossip 
     const local: PeerId = .{ .bytes = @splat(0xff) };
     const admitted = peers.admit(&g.peers.rows[logical.index].identity, &local, conn, &.{ .direction = .inbound, .endpoint = .unspecified, .now_ms = 0 }).admitted;
     const row = peers.edit(admitted.peer).?;
-    row.identify = .{ .agent = try .init("Lighthouse/v1") };
+    row.identify = .{ .agent = .{} };
+    try row.identify.?.agent.?.appendSlice("Lighthouse/v1");
     row.reputation.score = -8;
     gossip_test.penalize(&g, conn, 2);
     _ = peers.admit(&.{ .bytes = @splat(0xee) }, &local, .{ .index = 1, .generation = 1 }, &.{ .direction = .outbound, .endpoint = .unspecified, .now_ms = 0 }).admitted;

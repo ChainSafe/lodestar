@@ -23,7 +23,7 @@ test "identify core schedules once after Status and completes without public out
     try std.testing.expectEqual(@as(usize, 1), setup.client.peer_manager.snapshots(&snapshots));
     const before = snapshots[0];
     try std.testing.expect(before.relevant);
-    try std.testing.expectEqualStrings("core-test", before.identify.?.agent.?.slice());
+    try std.testing.expectEqualStrings("core-test", before.identify.?.agent.?.constSlice());
     const schedule = &setup.client.peer_manager.control.connections[before.peer.index];
     try std.testing.expectEqual(.done, schedule.identify_state);
     const opened = clientStreams(&setup, before.connection.?);
@@ -74,15 +74,16 @@ test "identify replacement generation starts a fresh query and rejects stale com
     var snapshots: [4]t.Snapshot = undefined;
     _ = setup.client.peer_manager.snapshots(&snapshots);
     const old = snapshots[0];
-    try std.testing.expectEqualStrings("first", old.identify.?.agent.?.slice());
-    setup.server.protocols.identify.local.agent = try .init("replacement");
+    try std.testing.expectEqualStrings("first", old.identify.?.agent.?.constSlice());
+    setup.server.protocols.identify.local.agent = .{};
+    try setup.server.protocols.identify.local.agent.appendSlice("replacement");
     _ = try setup.pair.dial();
     for (0..100) |_| try setup.step(1);
     _ = setup.client.peer_manager.snapshots(&snapshots);
     const selected = snapshots[0];
     try std.testing.expectEqualDeep(old.peer, selected.peer);
     try std.testing.expect(!std.meta.eql(old.connection, selected.connection));
-    try std.testing.expectEqualStrings("replacement", selected.identify.?.agent.?.slice());
+    try std.testing.expectEqualStrings("replacement", selected.identify.?.agent.?.constSlice());
     try std.testing.expectEqual(.done, setup.client.peer_manager.control.connections[selected.peer.index].identify_state);
     setup.client.peer_manager.control.identifyResults(&setup.client.peer_manager.catalog, &.{.{ .peer = old.peer, .conn = old.connection.?, .outcome = .{ .success = old.identify.? } }});
     try std.testing.expectEqualDeep(selected, setup.client.peer_manager.catalog.get(selected.peer).?);
@@ -119,5 +120,5 @@ test "identify local refusal retries after one second without resetting accepted
     setup.pair.now.monotonic = time.milliseconds(retry);
     for (0..60) |_| try setup.step(0);
     try std.testing.expectEqual(.done, schedule.identify_state);
-    try std.testing.expectEqualStrings("core", setup.client.peer_manager.catalog.get(peer).?.identify.?.agent.?.slice());
+    try std.testing.expectEqualStrings("core", setup.client.peer_manager.catalog.get(peer).?.identify.?.agent.?.constSlice());
 }

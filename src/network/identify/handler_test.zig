@@ -59,10 +59,11 @@ test "identify validates capacities and cleans every allocation prefix" {
     var local = try protocols_test_support.fixtureLocal(.{ .agent = "a" });
     var handler = try identify.Handler.init(std.testing.allocator, .{ .inbound_max = 64, .outbound_max = 64 }, &local);
     defer handler.deinit();
-    local.agent = try .init("b");
-    local.address_count = 0;
-    try std.testing.expectEqualStrings("a", handler.local.agent.slice());
-    try std.testing.expectEqual(@as(u8, 1), handler.local.address_count);
+    local.agent = .{};
+    try local.agent.appendSlice("b");
+    local.addresses.clear();
+    try std.testing.expectEqualStrings("a", handler.local.agent.constSlice());
+    try std.testing.expectEqual(1, handler.local.addresses.constSlice().len);
 }
 
 test "identify deadline includes stalled negotiation and retained completion does not hot wake" {
