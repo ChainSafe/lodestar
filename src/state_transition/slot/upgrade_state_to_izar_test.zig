@@ -127,7 +127,7 @@ fn sweepThresholdOf(index: usize) u16 {
 
 fn builderPubkey(index: usize) [48]u8 {
     var pubkey: [48]u8 = @splat(0x80);
-    pubkey[47] = @intCast(index);
+    pubkey[1] = @intCast(index);
     return pubkey;
 }
 
@@ -226,7 +226,7 @@ const Fixture = struct {
             try registrations.pushValue(&.{ .validator_index = i, .pq_data = pqData(i), .target_index = i, .sweep_threshold = 0, .slot = registration_slot });
         }
         var derived_pq_data = pqData(derived_key_index);
-        derived_pq_data[0..40].* = izar.computeLegacyXmssPubkey(&self.validator_pubkeys[derived_key_index]);
+        derived_pq_data[0..40].* = self.validator_pubkeys[derived_key_index][0..40].*;
         try registrations.pushValue(&.{ .validator_index = derived_key_index, .pq_data = derived_pq_data, .target_index = derived_key_index, .sweep_threshold = 0, .slot = finalized_slot });
         try registrations.pushValue(&.{ .validator_index = registered_exiting_index, .pq_data = pqData(registered_exiting_index), .target_index = registered_exiting_index, .sweep_threshold = 0, .slot = finalized_slot });
         for (
@@ -394,7 +394,7 @@ test "Izar upgrade gives registered validators and builders their PQ public key 
             try std.testing.expectEqualSlices(u8, pq_data[0..40], &validator.pubkey);
             try std.testing.expectEqualSlices(u8, pq_data[40..80], &validator.vrf_root);
         } else {
-            try std.testing.expectEqualSlices(u8, &izar.computeLegacyXmssPubkey(&fixture.validator_pubkeys[i]), &validator.pubkey);
+            try std.testing.expectEqualSlices(u8, fixture.validator_pubkeys[i][0..40], &validator.pubkey);
             const vrf_root = if (i == derived_key_index) pq_data[40..80] else &izar.computeLegacyVrfRoot(&fixture.validator_pubkeys[i]);
             try std.testing.expectEqualSlices(u8, vrf_root, &validator.vrf_root);
         }
@@ -437,7 +437,7 @@ test "Izar upgrade gives registered validators and builders their PQ public key 
         try std.testing.expectEqual(c.FAR_FUTURE_EPOCH, builders[i].withdrawable_epoch);
     }
     for ([_]usize{ unregistered_builder, exiting_builder }) |i| {
-        try std.testing.expectEqualSlices(u8, &izar.computeLegacyXmssPubkey(&builderPubkey(i)), &builders[i].pubkey);
+        try std.testing.expectEqualSlices(u8, builderPubkey(i)[0..40], &builders[i].pubkey);
         try std.testing.expectEqual(upgrade_epoch, builders[i].withdrawable_epoch);
     }
 }

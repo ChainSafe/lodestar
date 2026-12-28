@@ -196,7 +196,7 @@ const ValidatorUpgrade = struct {
             max_effective_balance.* = @max(max_effective_balance.*, validator.effective_balance);
 
             const pubkey = registration.pq_data[0..40];
-            if (izar.isLegacyDigestShape(pubkey) and std.mem.eql(u8, pubkey, &izar.computeLegacyXmssPubkey(&validator.pubkey))) continue;
+            if (std.mem.eql(u8, pubkey, &izar.computeLegacyXmssPubkey(&validator.pubkey))) continue;
             legacy.unset(index);
         }
         const moved = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
