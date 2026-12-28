@@ -208,7 +208,7 @@ pub fn closingGoodbye(self: *Server, owner: *ReqResp, engine: *Engine, router: *
         self.state = .serving;
         return code;
     };
-    std.log.scoped(.network_reqresp_errors).debug("goodbye_incomplete_on_close request={d}:{d} connection={d}:{d} stream={d} buffered_bytes={d} decoded_bytes={d} decoder_phase={s} fin={any} detail={s}", .{ index, request.generation, request.conn.index, request.conn.generation, request.stream.id, request.io.buffered_end - request.io.buffered_start, if (request.io.decoding) request.io.decoder.written else 0, if (request.io.decoding) @tagName(request.io.decoder.phase) else "cleared", request.io.fin_seen, request.failure_detail });
+    std.log.scoped(.network_reqresp_errors).debug("goodbye_incomplete_on_close request={d}:{d} connection={d}:{d} stream={d} buffered_bytes={d} decoded_bytes={d} decoder_phase={s} fin={any} detail={s}", .{ index, request.generation, request.stream.conn.index, request.stream.conn.generation, request.stream.id, request.io.buffered_end - request.io.buffered_start, if (request.io.decoding) request.io.decoder.written else 0, if (request.io.decoding) @tagName(request.io.decoder.phase) else "cleared", request.io.fin_seen, request.failure_detail });
     return null;
 }
 
@@ -226,7 +226,7 @@ pub fn admit(self: *Server, index: u16, storage: *const InboundAdmission.Storage
     self.progress_ms = now.millis();
     request.queue(.{ .request = .{
         .request = request.handle(index),
-        .conn = request.conn,
+        .conn = request.stream.conn,
         .protocol = request.protocol,
         .bytes = payload,
     } });
@@ -321,7 +321,7 @@ fn finishStream(
             slot.failIo(owner, engine, router, index, err, now);
             return;
         }
-        std.log.scoped(.network_reqresp).debug("response_finish_stopped request={d}:{d} connection={d}:{d} stream={d} method={s} chunks={d}", .{ index, request.generation, request.conn.index, request.conn.generation, request.stream.id, @tagName(request.protocol), request.chunks });
+        std.log.scoped(.network_reqresp).debug("response_finish_stopped request={d}:{d} connection={d}:{d} stream={d} method={s} chunks={d}", .{ index, request.generation, request.stream.conn.index, request.stream.conn.generation, request.stream.id, @tagName(request.protocol), request.chunks });
         request.io.outbox = .{};
         break :stopped .done;
     };
@@ -358,7 +358,6 @@ pub fn acceptPrepared(
             .completion = .running,
             .direction = .inbound,
             .generation = slot.request.generation + 1,
-            .conn = stream.conn,
             .stream = stream,
             .protocol = which,
             .started_ms = now.millis(),

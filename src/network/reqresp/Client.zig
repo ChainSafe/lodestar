@@ -87,7 +87,7 @@ fn sendRequest(owner: *ReqResp, engine: *Engine, router: *Router, slot: *Client,
             // quiche may already have retired that stream if its response FIN was read by the router.
             request.io.writing = false;
             request.io.outbox = .{};
-            std.log.scoped(.network_reqresp).debug("request_write_stopped request={d}:{d} connection={d}:{d} method={s} detail={s} response_fin={any} awaiting_response=true", .{ index, request.generation, request.conn.index, request.conn.generation, @tagName(request.protocol), @errorName(err), request.io.fin_seen });
+            std.log.scoped(.network_reqresp).debug("request_write_stopped request={d}:{d} connection={d}:{d} method={s} detail={s} response_fin={any} awaiting_response=true", .{ index, request.generation, request.stream.conn.index, request.stream.conn.generation, @tagName(request.protocol), @errorName(err), request.io.fin_seen });
             break :stopped .done;
         }
         slot.fail(owner, engine, router, index, request.ioFailure(err), now);
@@ -214,7 +214,7 @@ fn completeChunk(
         .request = request.handle(index),
         .bytes = payload,
         .fork = fork,
-        .origin = .{ .connection = request.conn, .endpoint = engine.receiveEndpoint(request.conn) },
+        .origin = .{ .connection = request.stream.conn, .endpoint = engine.receiveEndpoint(request.stream.conn) },
     } });
 }
 
@@ -252,7 +252,6 @@ pub fn start(self: *Client, input: *const Start, now: Now) void {
             .completion = .running,
             .stream_owner = .router,
             .generation = self.request.generation + 1,
-            .conn = input.stream.conn,
             .stream = input.stream,
             .protocol = input.protocol,
             .started_ms = now.millis(),

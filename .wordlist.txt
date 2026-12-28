@@ -120,6 +120,7 @@ VM
 Vitalik
 Vitest
 Wagyu
+WebSocket
 Zig
 addon
 addons

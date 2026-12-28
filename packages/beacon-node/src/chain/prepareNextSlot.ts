@@ -159,6 +159,10 @@ export class PrepareNextSlotScheduler {
 
       // calling updateHead() here before we produce a block to reduce reorg possibility
       const headBlock = this.chain.recomputeForkChoiceHead(ForkchoiceCaller.prepareNextSlot);
+      if (isForkPostGloas(currentFork)) {
+        // Checks the block of the previous slot, the votes for the block of the current slot are not applied yet
+        this.chain.builderCircuitBreaker.updateBans(clockSlot);
+      }
       const {slot: headSlot, blockRoot: headRoot} = headBlock;
       // may be updated below if we predict a proposer-boost-reorg
       let updatedHead = headBlock;
@@ -449,6 +453,16 @@ export class PrepareNextSlotScheduler {
       this.metrics?.blockPayload.payloadReprepare.inc({reason, result: "dropped"});
       this.logger.debug("Proposal slot started, not re-preparing", {prepareSlot, reason, headRoot: head.blockRoot});
       return;
+    }
+
+    // Block production ignores builder bids while the circuit breaker is active
+    if (feeRecipient !== undefined && isForkPostGloas(fork) && !this.chain.builderCircuitBreaker.isCurrentlyActive()) {
+      this.chain.builderApiClient.openBidStreams({
+        slot: prepareSlot,
+        parentHash: parentBlockHash,
+        parentRoot: fromHex(head.blockRoot),
+        proposerPubkey: this.chain.pubkeyCache.getPubkeyBytesOrThrow(proposerIndex),
+      });
     }
 
     // The payload_attributes event must carry the same hashes we send to the EL

@@ -264,5 +264,24 @@ describe("AttnetsService", () => {
       service.addLocalProposalSlots([proposalSlot]);
       expect(gossipStub.subscribeTopic).toBeCalledTimes(config.SUBNETS_PER_NODE);
     });
+
+    it("subscribes held subnets to the next fork boundary 2 epochs before the fork", () => {
+      const nextBoundary = {fork: ForkName.altair, epoch: config.ALTAIR_FORK_EPOCH};
+      const nextBoundaryCheckSlot = (ALTAIR_FORK_EPOCH - 2) * SLOTS_PER_EPOCH;
+      service.addLocalProposalSlots([nextBoundaryCheckSlot + 2]);
+
+      vi.advanceTimersByTime(config.SLOT_DURATION_MS * nextBoundaryCheckSlot);
+      expect(gossipStub.subscribeTopic).toBeCalledTimes(ATTESTATION_SUBNET_COUNT);
+
+      service.subscribeSubnetsNextBoundary(nextBoundary);
+      const nextBoundarySubnets = getSubnets(
+        gossipStub.subscribeTopic.mock.calls.filter(
+          (call) => (call[0] as {boundary: typeof nextBoundary}).boundary.fork === ForkName.altair
+        )
+      );
+      expect(nextBoundarySubnets.sort((a, b) => a - b)).toEqual(
+        Array.from({length: ATTESTATION_SUBNET_COUNT}, (_, subnet) => subnet)
+      );
+    });
   });
 });

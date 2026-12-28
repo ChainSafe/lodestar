@@ -60,7 +60,7 @@ test "hashTreeRootParallel should match hashTreeRoot on a state with lazy balanc
 
     const balances_per_leaf = ChunkedLeaf.K * 4;
     // One more full leaf than a hashing task takes, plus a partial leaf.
-    const balance_count = (Node.Id.chunked_leaf_roots_per_task + 1) * balances_per_leaf + 3;
+    const balance_count = (Node.Id.lazy_leaf_roots_per_task + 1) * balances_per_leaf + 3;
     var balances: ct.electra.Balances.Type = .empty;
     defer balances.deinit(allocator);
     try balances.resize(allocator, balance_count);

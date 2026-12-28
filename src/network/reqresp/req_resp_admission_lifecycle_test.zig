@@ -164,14 +164,13 @@ test "reqresp admission lifecycle control traffic preserves application quota fa
             .generation = 1,
             .completion = .running,
             .protocol = which,
-            .conn = conn,
             .stream = .{ .conn = conn, .slot = 0, .id = 0 },
         };
     }
     const owner = &setup.shared.server.reqresp;
     const controls = &setup.shared.server.control_reqresp;
     const heavy = &owner.inbound[owner.receive_layout.first(0, .blocks_by_root_v2)];
-    try std.testing.expectEqual(.allowed, owner.admission.limiter.take(owner.admission.sourceRow(heavy.request.conn), .blocks_by_root_v2, 4, .fulu, setup.shared.pair.now.millis()));
+    try std.testing.expectEqual(.allowed, owner.admission.limiter.take(owner.admission.sourceRow(heavy.request.stream.conn), .blocks_by_root_v2, 4, .fulu, setup.shared.pair.now.millis()));
     var application_events: [4]rr.Event = undefined;
     var control_events: [4]rr.Event = undefined;
     setup.shared.pair.advance(250);
@@ -220,7 +219,6 @@ test "reqresp admission lifecycle a fresh burst starts full requests before spli
             .generation = 1,
             .completion = .running,
             .protocol = .blocks_by_root_v2,
-            .conn = conn,
             .stream = .{ .conn = conn, .slot = 0, .id = 0 },
         };
     }
@@ -351,7 +349,17 @@ test "reqresp request admission host capacity cancellation and queued cancellati
     try std.testing.expectEqual(@as(usize, 1), setup.shared.server.reqresp.resourceSnapshot().inbound_phases[@backingInt(rr.metrics.InboundPhase.terminal)]);
     try std.testing.expect(setup.shared.client.reqresp.cancel(&setup.shared.pair.client, &setup.shared.client.router, outbound, setup.shared.pair.now));
     setup.server_event_capacity = 16;
-    for (0..4) |_| try setup.pumpOnce();
+    var cancelled: usize = 0;
+    for (0..4) |_| {
+        try setup.pumpOnce();
+        for (setup.serverEvents()) |event| {
+            try std.testing.expect(event == .failed);
+            try std.testing.expectEqual(incoming, event.failed.request);
+            try std.testing.expectEqual(rr.Failure.cancelled, event.failed.reason);
+            cancelled += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), cancelled);
     try std.testing.expectEqual(@as(u16, 0), setup.shared.server.reqresp.pendingCounts().inbound);
     const queued = try setup.shared.client.reqresp.request(&setup.shared.pair.client, &setup.shared.client.router, setup.shared.handles.client, .blocks_by_root_v2, &.{}, sink, .{}, setup.shared.pair.now);
     var waiting = false;

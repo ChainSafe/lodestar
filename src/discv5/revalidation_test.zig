@@ -81,7 +81,7 @@ test "a dead member gives its seat to a replacement, which must fit the subnet l
     var now_ms: u64 = 0;
     const call = try nextCall(&core, &out, &now_ms);
     try std.testing.expectEqualSlices(u8, &dead, &call.peer.node_id);
-    _ = core.failCall(call.handle, error.HandshakeUnsent);
+    _ = core.failCall(call.handle, error.HandshakeUnsent, false);
     try std.testing.expect(core.routing.get(&dead) == null);
     try std.testing.expect(core.routing.get(&fitting) != null);
     try std.testing.expect(core.routing.get(&crowded) == null);
@@ -165,7 +165,7 @@ test "a PING missed at a member's old address does not count against its new one
 
     const moved = try enr.Record.initTrusted(&try test_support.keyPair(2), 2, test_support.address4(203, 2, 1, 2, 9_002));
     try core.routing.upsertInbound(&test_support.endpoint(&moved), &moved);
-    _ = core.failCall(call.handle, error.HandshakeUnsent);
+    _ = core.failCall(call.handle, error.HandshakeUnsent, false);
 
     const member = core.routing.get(&old.node_id) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(test_support.endpoint(&moved), member.peer);
@@ -381,7 +381,7 @@ fn miss(core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
     var out: [1_280]u8 = undefined;
     const call = try nextCall(core, &out, now_ms);
     try std.testing.expectEqual(test_support.endpoint(remote), call.peer);
-    _ = core.failCall(call.handle, error.HandshakeUnsent);
+    _ = core.failCall(call.handle, error.HandshakeUnsent, false);
     try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
 }
 

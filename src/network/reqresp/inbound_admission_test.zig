@@ -173,7 +173,6 @@ fn readySlot(owner: *rr, peer: u16, which: Protocol, ordinal: u16, identity: Pee
         .direction = .inbound,
         .completion = .running,
         .generation = 1,
-        .conn = conn,
         .stream = .{ .conn = conn, .id = ordinal * 4, .slot = @intCast(ordinal) },
         .protocol = which,
         .started_ms = accepted_ms,
@@ -184,7 +183,7 @@ fn readySlot(owner: *rr, peer: u16, which: Protocol, ordinal: u16, identity: Pee
 fn deferStart(owner: *rr, index: u16, now_ms: u64) void {
     const slot = &owner.inbound[index];
     slot.admission.start_pending = true;
-    slot.admission.eligible_ms = owner.admission.limiter.startAt(owner.admission.sourceRow(slot.request.conn), now_ms);
+    slot.admission.eligible_ms = owner.admission.limiter.startAt(owner.admission.sourceRow(slot.request.stream.conn), now_ms);
     slot.admission.wait = if (slot.admission.eligible_ms > now_ms) .start else .none;
     owner.settleSlot(.inbound, index);
 }
@@ -398,7 +397,7 @@ test "inbound admission wide costs keep incremental credit and share source quot
     const identity: PeerId = .{ .bytes = @splat(3) };
     const large = readySlot(&owner, 0, .blocks_by_root_v2, 0, identity, 0);
     const small = readySlot(&owner, 1, .blocks_by_root_v2, 0, identity, 0);
-    try std.testing.expectEqual(.allowed, owner.admission.limiter.start(owner.admission.sourceRow(owner.inbound[large].request.conn), 0));
+    try std.testing.expectEqual(.allowed, owner.admission.limiter.start(owner.admission.sourceRow(owner.inbound[large].request.stream.conn), 0));
     owner.inbound[large].admission.start_pending = false;
     owner.inbound[large].admission.decoded(@as(u128, std.math.maxInt(u64)) * 2, 0);
     try std.testing.expectEqual(.allowed, owner.admission.limiter.take(owner.admission.sourceRow(.{ .index = 0, .generation = 1 }), .blocks_by_root_v2, 4, .phase0, 0));
@@ -444,14 +443,14 @@ test "inbound admission cancellation removes each wait without refunding or spin
                 deferStart(&owner, index, 0);
             },
             .tokens => {
-                try std.testing.expectEqual(.allowed, owner.admission.limiter.start(owner.admission.sourceRow(slot.request.conn), 0));
+                try std.testing.expectEqual(.allowed, owner.admission.limiter.start(owner.admission.sourceRow(slot.request.stream.conn), 0));
                 slot.admission.start_pending = false;
                 slot.admission.decoded(4, 0);
                 try std.testing.expectEqual(.allowed, owner.admission.limiter.take(owner.admission.sourceRow(.{ .index = 0, .generation = 1 }), .blocks_by_root_v2, 3, .phase0, 0));
             },
             .serving => {
                 owner.serving.?.per_source_max = 1;
-                const source = owner.admission.limiter.rows[owner.admission.sourceRow(slot.request.conn)].key.address;
+                const source = owner.admission.limiter.rows[owner.admission.sourceRow(slot.request.stream.conn)].key.address;
                 const execution = owner.serving.?.available(source).?;
                 _ = owner.serving.?.acquire(execution, holder, source);
                 serving = owner.retainServing(holder) orelse return error.TestUnexpectedResult;

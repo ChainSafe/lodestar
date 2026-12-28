@@ -31,9 +31,8 @@ export function processVoluntaryExit(
     throw Error(`Invalid voluntary exit at forkSeq=${fork} reason=${validity}`);
   }
 
-  const validatorIndex = signedVoluntaryExit.message.validatorIndex;
-  const validator = state.validators.get(validatorIndex);
-  initiateValidatorExit(fork, state, validator, validatorIndex);
+  const validator = state.validators.get(signedVoluntaryExit.message.validatorIndex);
+  initiateValidatorExit(fork, state, validator);
 }
 
 export function getVoluntaryExitValidity(

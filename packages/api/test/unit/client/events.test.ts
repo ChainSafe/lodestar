@@ -31,6 +31,16 @@ describe("event stream cancellation", () => {
     vi.resetAllMocks();
   });
 
+  it("keeps the path and query of the base URL", async () => {
+    await getClient(config, "http://127.0.0.1:9596/prefix/?key=1").eventstream({
+      topics: [EventType.block],
+      signal: controller.signal,
+      onEvent: vi.fn(),
+    });
+
+    expect(EventSourceMock).toHaveBeenCalledWith("http://127.0.0.1:9596/prefix/eth/v1/events?key=1&topics=block");
+  });
+
   it("does not create a connection with an already aborted signal", async () => {
     controller.abort();
 

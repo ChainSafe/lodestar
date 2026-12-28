@@ -145,7 +145,7 @@ pub fn ContainerTreeView(comptime ST: type) type {
                             self.pool,
                             &child_value,
                         );
-                        fresh_basic_nodes.push(child_node);
+                        fresh_basic_nodes.appendAssumeCapacity(child_node);
                         nodes[changed_idx] = child_node;
                         indices[changed_idx] = i;
                         changed_idx += 1;
@@ -427,8 +427,20 @@ pub fn ContainerTreeView(comptime ST: type) type {
             }
         }
 
-        /// Get a field value as an SSZ value type (copied out).
-        pub fn getValue(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
+        /// Copies a fixed-size field into `out`, which owns no memory.
+        pub fn getValue(self: *Self, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
+            if (comptime !isFixedType(ST.getFieldType(field_name))) @compileError("variable-size field " ++ field_name ++ ": use getValueAlloc");
+            return self.copyFieldValue(undefined, field_name, out);
+        }
+
+        /// Caller owns `out`: initialize it with `init` before the call and deinitialize it after
+        /// success or error.
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
+            if (comptime isFixedType(ST.getFieldType(field_name))) @compileError("fixed-size field " ++ field_name ++ ": use getValue");
+            return self.copyFieldValue(allocator, field_name, out);
+        }
+
+        fn copyFieldValue(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
             comptime {
                 @setEvalBranchQuota(20000);
             }
@@ -611,8 +623,7 @@ pub fn StructContainerTreeView(comptime ST: type) type {
             self.changed.set(idx);
         }
 
-        pub fn getValue(self: *Self, allocator: Allocator, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
-            _ = allocator;
+        pub fn getValue(self: *Self, comptime field_name: []const u8, out: *FieldValue(field_name)) !void {
             out.* = try self.get(field_name);
         }
 

@@ -68,6 +68,9 @@ export const chainConfig: ChainConfig = {
   IZAR_FORK_VERSION: b("0x09000000"),
   IZAR_FORK_EPOCH: Infinity,
 
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: Infinity,
+
   // Time parameters
   // ---------------------------------------------------------------
   // 12 seconds (DEPRECATED)

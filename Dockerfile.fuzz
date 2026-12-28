@@ -65,6 +65,8 @@ RUN apt-get update \
 # afl-cmin (a POSIX sh + awk script) drives afl-showmap for minimize.sh.
 COPY --from=build /usr/bin/afl-fuzz /usr/bin/afl-showmap /usr/bin/afl-tmin /usr/bin/afl-whatsup /usr/bin/afl-cmin /usr/local/bin/
 COPY --from=build /out/bin/ /opt/fuzz/bin/
+COPY LICENSE /opt/fuzz/
+COPY pkg/afl++/LICENSE /opt/fuzz/LICENSE.afl++
 COPY test/fuzz/corpus/ /opt/fuzz/corpus/
 COPY test/fuzz/docker/run-fuzz.sh test/fuzz/docker/minimize.sh test/fuzz/docker/lib.sh /opt/fuzz/
 

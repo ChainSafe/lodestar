@@ -80,7 +80,7 @@ pub fn processPendingDeposits(
 
         if (is_validator_withdrawn) {
             // Deposited balance will never become active. Increase balance but do not consume churn
-            deposits_to_apply.push(deposit);
+            deposits_to_apply.appendAssumeCapacity(deposit);
         } else if (is_validator_exited) {
             // Validator is exiting, postpone the deposit until after withdrawable epoch
             try deposits_to_postpone.append(allocator, deposit);
@@ -92,7 +92,7 @@ pub fn processPendingDeposits(
             }
             // Consume churn and apply deposit.
             processed_amount += deposit.amount;
-            deposits_to_apply.push(deposit);
+            deposits_to_apply.appendAssumeCapacity(deposit);
         }
 
         // Regardless of how the deposit was handled, we move on in the queue.
@@ -232,7 +232,7 @@ fn checkNewValidatorSignatures(
     for (deposits, 0..) |deposit, index| {
         const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
         if (try isValidatorKnown(fork, state, validator_index)) continue;
-        to_check.push(index);
+        to_check.appendAssumeCapacity(index);
     }
     if (to_check.empty()) return;
 
