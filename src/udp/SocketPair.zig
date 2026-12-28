@@ -54,17 +54,7 @@ native: [2]bool = @splat(false),
 probes: [2]?net.Socket.Handle = .{ null, null },
 control: Control align(8) = undefined,
 
-pub const Mode = enum {
-    ip4,
-    ip6,
-    dual,
-    pub fn supports(self: Mode, address: Address) bool {
-        return switch (address) {
-            .ip4 => self != .ip6,
-            .ip6 => self != .ip4,
-        };
-    }
-};
+pub const Mode = @import("address.zig").Mode;
 
 pub const Bindings = union(enum) {
     ip4: net.Ip4Address,
@@ -109,6 +99,8 @@ pub fn destinationUnreachable(err: SendError) bool {
 
 /// `sent` datagrams went out; `failure` is the error of the next one, null when all did.
 pub const SendOutcome = struct { sent: usize, failure: ?SendError };
+
+/// Counters for tracking dropped datagrams and bytes by reason.
 pub const SendDrops = struct {
     datagrams: [@typeInfo(Reason).@"enum".field_names.len]u64 = @splat(0),
     bytes: [@typeInfo(Reason).@"enum".field_names.len]u64 = @splat(0),
