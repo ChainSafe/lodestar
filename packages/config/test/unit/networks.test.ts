@@ -1,8 +1,21 @@
 import {describe, expect, it} from "vitest";
 import {ForkName} from "@lodestar/params";
+import {toHex} from "@lodestar/utils";
 import {getEphemeryChainConfig} from "../../src/chainConfig/networks/ephemery.js";
-import {createForkConfig} from "../../src/index.js";
+import {ChainConfig, createForkConfig} from "../../src/index.js";
 import {genesisData, networksChainConfig} from "../../src/networks.js";
+
+describe("fork versions", () => {
+  const {mainnet, ...otherNetworks} = networksChainConfig;
+  const versionKeys = (Object.keys(mainnet) as (keyof ChainConfig)[]).filter((key) => key.endsWith("_FORK_VERSION"));
+
+  it.each(Object.entries(otherNetworks))("%s does not inherit mainnet fork versions", (_, config) => {
+    const inherited = versionKeys.filter(
+      (key) => toHex(config[key] as Uint8Array) === toHex(mainnet[key] as Uint8Array)
+    );
+    expect(inherited).toEqual([]);
+  });
+});
 
 describe("plataberget network", () => {
   it("has the expected genesis identity and schedules", () => {

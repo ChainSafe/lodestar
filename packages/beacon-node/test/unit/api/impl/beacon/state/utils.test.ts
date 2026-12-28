@@ -1,7 +1,7 @@
 import {Mock, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
-import {ExecutionStatus} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ExecutionStatus, IForkChoice} from "@lodestar/fork-choice";
+import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {
@@ -9,13 +9,29 @@ import {
   getStateBuilderIndex,
   getStateResponseWithRegen,
   getStateValidatorIndex,
+  resolveStateId,
 } from "../../../../../../src/api/impl/beacon/state/utils.js";
-import {NodeIsSyncing} from "../../../../../../src/api/impl/errors.js";
+import {NodeIsSyncing, ValidationError} from "../../../../../../src/api/impl/errors.js";
 import {IBeaconChain} from "../../../../../../src/chain/index.js";
 import {IBeaconSync, SyncState} from "../../../../../../src/sync/index.js";
 import {generateCachedAltairState} from "../../../../../utils/state.js";
 
 describe("beacon state api utils", () => {
+  describe("resolveStateId", () => {
+    const forkChoice = {} as IForkChoice;
+
+    it("should lowercase a state root", () => {
+      expect(resolveStateId(forkChoice, `0x${"aB".repeat(32)}`)).toBe(`0x${"ab".repeat(32)}`);
+    });
+
+    it.each(["0x", "0x12", `0x${"zz".repeat(32)}`, `0x${"ab".repeat(33)}`, "foo"])(
+      "should reject the invalid state id %s",
+      (stateId) => {
+        expect(() => resolveStateId(forkChoice, stateId)).toThrow(ValidationError);
+      }
+    );
+  });
+
   describe("getStateValidatorIndex", () => {
     const state = new BeaconStateView(generateCachedAltairState());
     const pubkeyCache = state.cachedState.epochCtx.pubkeyCache;
@@ -138,6 +154,26 @@ describe("beacon state api utils", () => {
     it("throws NodeIsSyncing for a regen-triggering slot while the node is behind and syncing", async () => {
       // notWhileSyncing runs before any regen, so a minimal clock/forkChoice/sync mock is enough
       await expect(getStateResponseWithRegen(syncingChain, sync, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(NodeIsSyncing);
+    });
+
+    it("throws NodeIsSyncing for a regen-triggering slot while the node is waiting for peers", async () => {
+      const waitingForPeers = {state: SyncState.WaitingForPeers} as unknown as IBeaconSync;
+      await expect(getStateResponseWithRegen(syncingChain, waitingForPeers, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(
+        NodeIsSyncing
+      );
+    });
+
+    it("serves a regen-triggering slot while stalled within the block-root window only", async () => {
+      const stalled = {state: SyncState.Stalled} as unknown as IBeaconSync;
+      await expect(getStateResponseWithRegen(syncingChain, stalled, 5 * SLOTS_PER_EPOCH)).resolves.toBe(servedResponse);
+
+      const pastWindowChain = {
+        ...syncingChain,
+        clock: {currentSlot: SLOTS_PER_HISTORICAL_ROOT - SLOTS_PER_EPOCH},
+      } as IBeaconChain;
+      await expect(getStateResponseWithRegen(pastWindowChain, stalled, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(
+        NodeIsSyncing
+      );
     });
 
     it("serves head/finalized/justified/genesis while syncing (no regen wedge risk)", async () => {

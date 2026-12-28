@@ -136,6 +136,35 @@ describe("chain / blocks / verifyBlocksSanityChecks", () => {
     expectBlocks(relevantBlocks, [blocks[2], blocks[3]], blocks);
   });
 
+  it("[ALREADY_KNOWN with unknown parent payload, OK]", () => {
+    const gloasConfig = createChainForkConfig({...config, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
+    // ancestor of an unfinalized anchor, fork choice does not know the payload of its parent
+    const knownBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+    knownBlock.message.slot = 2;
+    const knownRoot = ssz.gloas.BeaconBlock.hashTreeRoot(knownBlock.message);
+    const newBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+    newBlock.message.slot = 3;
+    newBlock.message.parentRoot = knownRoot;
+
+    const knownProtoBlock = {slot: 2} as ProtoBlock;
+    forkChoice.hasBlockHex.mockImplementation((root) => root === toRootHex(knownRoot));
+    forkChoice.getBlockHexAndBlockHash.mockImplementation((root) =>
+      root === toRootHex(knownRoot) ? knownProtoBlock : null
+    );
+    clock.setSlot(3);
+
+    const {relevantBlocks, parentSlots, parentBlock} = verifyBlocksSanityChecks(
+      {...modules, config: gloasConfig},
+      [knownBlock, newBlock],
+      null,
+      {ignoreIfKnown: true}
+    );
+
+    expect(relevantBlocks).toEqual([newBlock]);
+    expect(parentSlots).toEqual([2]);
+    expect(parentBlock).toBe(knownProtoBlock);
+  });
+
   it("[WOULD_REVERT_FINALIZED_SLOT, OK, OK]", () => {
     const finalizedEpoch = 5;
     const finalizedSlot = computeStartSlotAtEpoch(finalizedEpoch);

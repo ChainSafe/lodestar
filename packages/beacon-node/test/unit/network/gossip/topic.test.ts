@@ -20,6 +20,7 @@ import {
   getGossipSSZMaxSize,
   getGossipSSZType,
   gossipTopicAllowPublishToZeroPeers,
+  gossipTopicIgnoreDuplicatePublishError,
   parseGossipTopic,
   stringifyGossipTopic,
 } from "../../../../src/network/gossip/topic.js";
@@ -510,6 +511,14 @@ describe("network / gossip / topic", () => {
           GossipType.light_client_optimistic_update,
         ].sort()
       );
+    });
+  });
+
+  describe("gossipTopicIgnoreDuplicatePublishError", () => {
+    it("throws a duplicate data column publish so it is reported as already published", () => {
+      // publishDataColumnSidecar() turns the duplicate error into `alreadyPublished`. If gossipsub ignores the
+      // duplicate instead, it returns no recipients and the column is reported as a publish to 0 peers
+      expect(gossipTopicIgnoreDuplicatePublishError[GossipType.data_column_sidecar]).toBe(false);
     });
   });
 });

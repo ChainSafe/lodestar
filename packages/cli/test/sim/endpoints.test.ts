@@ -135,7 +135,7 @@ await env.tracker.assert("Return READY pre genesis", async () => {
 await env.tracker.assert("should return HTTP error responses in a spec compliant format", async () => {
   // ApiError with status 400 is thrown by handler
   const res1 = await node.api.beacon.getStateValidator({stateId: "current", validatorId: 1});
-  assert.deepStrictEqual(JSON.parse(await res1.errorBody()), {code: 400, message: "Invalid block id 'current'"});
+  assert.deepStrictEqual(JSON.parse(await res1.errorBody()), {code: 400, message: "Invalid state id 'current'"});
 
   // JSON schema validation failed
   const res2 = await node.api.beacon.getPoolAttestationsV2({slot: "current" as unknown as number, committeeIndex: 123});

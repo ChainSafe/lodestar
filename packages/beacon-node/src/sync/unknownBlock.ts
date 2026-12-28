@@ -3,8 +3,8 @@ import {ChainForkConfig} from "@lodestar/config";
 import {CheckpointWithHex} from "@lodestar/fork-choice";
 import {ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
-import {computeTimeAtSlot} from "@lodestar/state-transition";
-import {RootHex, Slot, gloas} from "@lodestar/types";
+import {computeTimeAtSlot, getBlockProposerSignatureSet} from "@lodestar/state-transition";
+import {RootHex, SignedBeaconBlock, Slot, gloas} from "@lodestar/types";
 import {Logger, fromHex, isErrorAborted, prettyPrintIndices, pruneSetToMax, sleep, toRootHex} from "@lodestar/utils";
 import {isBlockInputColumns} from "../chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource, IBlockInput} from "../chain/blocks/blockInput/types.js";
@@ -1476,6 +1476,26 @@ export class BlockInputSync {
             this.removeAndBanAllDescendants(pendingBlock, DroppedItemReason.elInvalid);
             break;
 
+          case BlockErrorCode.PER_BLOCK_PROCESSING_ERROR:
+          case BlockErrorCode.INVALID_STATE_ROOT:
+          case BlockErrorCode.INVALID_SIGNATURE:
+          case BlockErrorCode.BLACKLISTED_BLOCK:
+            this.logger.debug("Invalid block from unknown parent sync", errorData, res.err);
+            // The root does not commit to the proposer signature, which is not verified yet if range sync cached the block.
+            // Another copy of the block may then be valid.
+            if (
+              res.err.type.code === BlockErrorCode.INVALID_SIGNATURE &&
+              !(await this.isValidProposerSignature(pendingBlock.blockInput.getBlock()))
+            ) {
+              this.removeAllDescendants(pendingBlock, DroppedItemReason.invalidBlock);
+              break;
+            }
+            // Ban but do not downscore: peers may serve a block as soon as it passes gossip validation, before they run
+            // the state transition, and others only referenced the root.
+            // https://github.com/ethereum/consensus-specs/blob/v1.7.2/specs/deneb/p2p-interface.md#beaconblocksbyroot-v2
+            this.removeAndBanAllDescendants(pendingBlock, DroppedItemReason.invalidBlock);
+            break;
+
           default:
             // Block is not correct with respect to our chain. Log error loudly
             this.logger.debug("Error processing block from unknown parent sync", errorData, res.err);
@@ -1489,6 +1509,13 @@ export class BlockInputSync {
         pendingBlock.status = PendingBlockInputStatus.downloaded;
       }
     }
+  }
+
+  /** Returns false if the signature could not be verified */
+  private async isValidProposerSignature(block: SignedBeaconBlock): Promise<boolean> {
+    const signatureSet = getBlockProposerSignatureSet(this.chain.config, block);
+    const res = await wrapError(this.chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: false}));
+    return res.err === null && res.result;
   }
 
   /**

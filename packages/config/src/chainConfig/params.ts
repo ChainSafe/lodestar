@@ -153,6 +153,8 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     // izar
     IZAR_FORK_VERSION: izarForkRelevant,
     IZAR_FORK_EPOCH: izarForkRelevant,
+    // eip-8560
+    ATTESTER_SLASHINGS_DISABLED_EPOCH: false,
 
     // Time parameters
     SECONDS_PER_SLOT: false, // Deprecated

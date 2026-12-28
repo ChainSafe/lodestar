@@ -106,8 +106,10 @@ describe("options / beaconNodeOptions", () => {
       "builder.url": "http://localhost:8661",
       "builder.timeout": 12000,
       "builder.bidDeadline": 500,
+      "builder.bidStreaming": false,
       "builder.faultInspectionWindow": 32,
       "builder.allowedFaults": 8,
+      "builder.banSlots": 16,
 
       metrics: true,
       "metrics.port": 8765,
@@ -201,6 +203,7 @@ describe("options / beaconNodeOptions", () => {
         maxCPStateEpochsOnDisk: 1000,
         faultInspectionWindow: 32,
         allowedFaults: 8,
+        builderBanSlots: 16,
         pruneHistory: true,
       },
       executionEngine: {
@@ -214,6 +217,7 @@ describe("options / beaconNodeOptions", () => {
         url: "http://localhost:8661",
         timeout: 12000,
         bidDeadline: 500,
+        bidStreaming: false,
         faultInspectionWindow: 32,
         allowedFaults: 8,
       },

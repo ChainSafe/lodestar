@@ -1,8 +1,9 @@
 {
   "name": "@lodestar/db",
-  "version": "2.0.0",
+  "version": "2.1.1",
   "description": "DB modules of Lodestar",
   "author": "ChainSafe Systems",
+  "license": "Apache-2.0",
   "homepage": "https://github.com/ChainSafe/lodestar#readme",
   "repository": {
     "type": "git",

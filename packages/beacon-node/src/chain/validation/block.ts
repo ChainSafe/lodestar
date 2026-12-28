@@ -8,6 +8,7 @@ import {
   getBlockProposerSignatureSet,
   isExecutionBlockBodyType,
   isStatePostBellatrix,
+  isStatePostGloas,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from "@lodestar/types";
@@ -31,6 +32,15 @@ export async function validateGossipBlock(
   const block = signedBlock.message;
   const blockSlot = block.slot;
   const blockEpoch = computeEpochAtSlot(blockSlot);
+
+  // [REJECT] The block contains no attester slashings
+  if (
+    chain.opts.rejectAttesterSlashings !== false &&
+    block.body.attesterSlashings.length > 0 &&
+    attesterSlashingsDisabledAtSlot(chain.config, blockSlot)
+  ) {
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED});
+  }
 
   // [IGNORE] The block is not from a future slot (with a MAXIMUM_GOSSIP_CLOCK_DISPARITY allowance) -- i.e.validate
   // that signed_beacon_block.message.slot <= current_slot (a client MAY queue future blocks for processing at the
@@ -100,16 +110,6 @@ export async function validateGossipBlock(
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRoot});
   }
 
-  // [REJECT] The block contains no attester slashings (EIP-8560). Does not depend on the parent, so a block that can
-  // never be imported is not retained for unknown parent sync
-  if (
-    chain.opts.rejectAttesterSlashings !== false &&
-    block.body.attesterSlashings.length > 0 &&
-    attesterSlashingsDisabledAtSlot(chain.config, blockSlot)
-  ) {
-    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED});
-  }
-
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.
   // get_ancestor(store, block.parent_root, compute_start_slot_at_epoch(store.finalized_checkpoint.epoch)) == store.finalized_checkpoint.root
   const parentRoot = toRootHex(block.parentRoot);
@@ -143,9 +143,26 @@ export async function validateGossipBlock(
   // [IGNORE] The block's parent execution payload (defined by bid.parent_block_hash) has been seen
   // (via gossip or non-gossip sources) (a client MAY queue blocks for processing once the parent payload is retrieved).
   if (isGloasBeaconBlock(block)) {
-    const parentBlockHashHex = toRootHex(block.body.signedExecutionPayloadBid.message.parentBlockHash);
+    const {parentBlockHash} = block.body.signedExecutionPayloadBid.message;
+    const parentBlockHashHex = toRootHex(parentBlockHash);
     const parentPayloadBlock = chain.forkChoice.getBlockHexAndBlockHash(parentRoot, parentBlockHashHex);
     if (parentPayloadBlock === null) {
+      // [REJECT] If the parent is not full, the bid builds on the parent's execution head.
+      // Only the payload of the parent's own bid can still arrive, and a pre-Gloas parent already carries its payload
+      const parentState = await chain.regen
+        .getState(parentBlock.stateRoot, RegenCaller.validateGossipBlock)
+        .catch(() => null);
+      const isParentPayloadPending =
+        parentState === null ||
+        (isStatePostGloas(parentState) &&
+          byteArrayEquals(parentState.latestExecutionPayloadBid.blockHash, parentBlockHash));
+      if (!isParentPayloadPending) {
+        throw new BlockGossipError(GossipAction.REJECT, {
+          code: BlockErrorCode.BID_PARENT_BLOCK_HASH_MISMATCH,
+          parentRoot,
+          parentBlockHash: parentBlockHashHex,
+        });
+      }
       throw new BlockGossipError(GossipAction.IGNORE, {
         code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN,
         parentRoot,

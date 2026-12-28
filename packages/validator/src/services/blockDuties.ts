@@ -1,13 +1,14 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {isForkPostGloas} from "@lodestar/params";
-import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch, isStartSlotOfEpoch} from "@lodestar/state-transition";
 import {BLSPubkey, Epoch, RootHex, Slot} from "@lodestar/types";
 import {sleep, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
 import {ChainHeaderTracker, HeadEventData} from "./chainHeaderTracker.js";
+import {SyncingStatusTracker} from "./syncingStatusTracker.js";
 import {ValidatorStore} from "./validatorStore.js";
 
 /**
@@ -64,11 +65,18 @@ export class BlockDutiesService {
     private readonly clock: IClock,
     private readonly validatorStore: ValidatorStore,
     chainHeaderTracker: ChainHeaderTracker,
+    syncingStatusTracker: SyncingStatusTracker,
     private readonly metrics: Metrics | null
   ) {
     clock.runEveryEpoch(this.runEveryEpochTask);
     clock.runEverySlot(this.runEverySlotTask);
     chainHeaderTracker.runOnNewHead(this.onNewHead);
+    syncingStatusTracker.runOnResynced(async (slot) => {
+      // Skip on first slot of epoch since tasks are already scheduled
+      if (!isStartSlotOfEpoch(slot)) {
+        return this.runEveryEpochTask(computeEpochAtSlot(slot));
+      }
+    });
 
     if (metrics) {
       metrics.proposerDutiesEpochCount.addCollect(() => {
@@ -126,7 +134,8 @@ export class BlockDutiesService {
   }
 
   /**
-   * Baseline per-epoch fetch. Fires at epoch boundaries (and once at startup). Post-Gloas the
+   * Baseline per-epoch fetch. Fires at epoch boundaries, once at startup, and after the beacon node
+   * resynced since `onNewHead` does not fetch duties that are missing in the cache. Post-Gloas the
    * deterministic 1-epoch lookahead (consumed via v2) lets us also pre-fetch `epoch + 1`;
    * pre-Gloas the next epoch's dep_root only stabilizes at the boundary and is handled by
    * `runEverySlotTask`.

@@ -347,7 +347,8 @@ pub fn receiveHandshake(
     } };
 }
 
-/// Returns the live WHOAREYOU challenge for `peer`, pruning it if expired.
+/// Returns the live WHOAREYOU challenge for `peer`, pruning it if expired. The pointer is valid
+/// only until any challenge is removed.
 pub fn liveChallenge(self: *Channel, peer: types.Endpoint, now_ms: u64) ?*SessionStore.Challenge {
     const pending = self.sessions.findChallenge(peer) orelse return null;
     if (now_ms >= pending.sent_at_ms +| self.sessions.challenge_timeout_ms) {

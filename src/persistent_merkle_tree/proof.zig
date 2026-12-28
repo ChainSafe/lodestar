@@ -421,7 +421,7 @@ pub fn createCompactMultiProof(
             };
         } else {
             current = try materializeIfOpaque(allocator, pool, current, &temporary_roots);
-            pending.push(try current.getRight(pool));
+            pending.appendAssumeCapacity(try current.getRight(pool));
             current = try current.getLeft(pool);
         }
     }
