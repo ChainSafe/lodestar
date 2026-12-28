@@ -15,6 +15,7 @@ const validateDepositSignature = @import("../block/process_deposit.zig").validat
 const addValidatorToRegistry = @import("../block/process_deposit.zig").addValidatorToRegistry;
 const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveBalanceLimit;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
+const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const izar = @import("../utils/izar.zig");
 const addIzarValidatorToRegistry = @import("../block/process_deposit.zig").addIzarValidatorToRegistry;
@@ -83,7 +84,7 @@ pub fn processPendingDeposits(
             // names a BLS public key, whichever way this deposit names it
             const pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials);
             is_validator_exited = for (deposits_to_apply.constSlice()) |*other| {
-                if (other.withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX) continue;
+                if (isSkippedForNewValidator(config, other)) continue;
                 const other_pubkey = izar.computeDepositPubkey(&other.pubkey, &other.withdrawal_credentials);
                 if (std.mem.eql(u8, &other_pubkey, &pubkey)) break izar.isLegacyPubkey(&other.pubkey);
             } else false;
@@ -176,7 +177,7 @@ fn applyPendingDeposit(
 
     if (!is_validator_known) {
         if (comptime fork.gte(.heze)) {
-            if (withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX) return;
+            if (isSkippedForNewValidator(config, &deposit)) return;
         }
         // Validators are only ever added, so an unknown pubkey now was unknown at the start too.
         if (if (comptime fork.gte(.izar)) true else signature_valid orelse return error.MissingDepositSignatureCheck) {
@@ -211,6 +212,13 @@ fn applyPendingDeposit(
             try Diagnostics.fail(diag, error.UnexpectedNullValidatorIndex, "pubkey=0x{x} deposit_slot={d}", .{ pubkey, deposit.slot });
         }
     }
+}
+
+/// From Heze a deposit does not create a validator with BLS withdrawal credentials. Deposits processed before Heze are
+/// exempt, so it does not matter whether they are applied before or after the fork.
+fn isSkippedForNewValidator(config: *const BeaconConfig, deposit: *const PendingDeposit) bool {
+    return deposit.withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX and
+        computeEpochAtSlot(deposit.slot) >= config.chain.HEZE_FORK_EPOCH;
 }
 
 fn findDepositValidatorIndex(

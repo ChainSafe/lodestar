@@ -750,6 +750,33 @@ test "Izar deposits create validators with the VRF root of the deposit and refun
     try processSlots(fixture.allocator, io, fixture.cached, next_slot + preset.SLOTS_PER_EPOCH, null, null);
 }
 
+test "Izar deposits with BLS withdrawal credentials create a validator only if they were processed before Heze" {
+    var fixture: Fixture = undefined;
+    try fixture.init(std.testing.allocator);
+    defer fixture.deinit();
+    try fixture.upgrade();
+    // The deposits of the fixture are from Heze
+    fixture.config.chain.HEZE_FORK_EPOCH = finalized_epoch;
+    const finalized_checkpoint: ct.phase0.Checkpoint.Type = .{ .epoch = upgrade_epoch - 1, .root = @splat(0x22) };
+    var state = fixture.cached.state.castToFork(.izar);
+    try state.inner.setValue("finalized_checkpoint", &finalized_checkpoint);
+
+    const credentials = [_]u8{c.BLS_WITHDRAWAL_PREFIX} ++ @as([31]u8, @splat(0x55));
+    var pending_deposits = try state.pendingDeposits();
+    for (0..2) |_| {
+        try pending_deposits.pushValue(&.{ .pubkey = unknown_bls_pubkey, .withdrawal_credentials = credentials, .amount = eth, .signature = @splat(0), .slot = finalized_slot - 1 });
+    }
+
+    try processSlots(fixture.allocator, io, fixture.cached, upgrade_slot + preset.SLOTS_PER_EPOCH, null, null);
+    state = fixture.cached.state.castToFork(.izar);
+    var balances = try state.balances();
+    try std.testing.expectEqual(validator_count + 1, try balances.length());
+    // The second deposit waits until the validator of the first is withdrawable
+    try std.testing.expectEqual(eth, try balances.get(validator_count));
+    var postponed = try state.pendingDeposits();
+    try std.testing.expectEqual(1, try postponed.length());
+}
+
 test "Izar upgrade computes the duties of the upgrade epoch and the next for the validators that are left" {
     var fixture: Fixture = undefined;
     try fixture.init(std.testing.allocator);
