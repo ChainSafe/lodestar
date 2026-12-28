@@ -183,6 +183,21 @@ test "transport send failure releases lookup call ownership" {
     }
 }
 
+test "transport drains outbound after a local receive failure" {
+    var setup_io: test_support.ManualIo = .{};
+    var pair: Pair = undefined;
+    try pair.init(setup_io.io(), 1_000, true);
+    defer pair.deinit();
+    try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
+    try std.testing.expectEqual(@as(usize, 1), try pair.transport_a.startLookup(pair.record_b.node_id, null, null));
+    var host: fault_io = .{ .base = setup_io.io() };
+    const result = try pair.transport_a.advance(host.io(), 1, error.SystemResources);
+    try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);
+    try std.testing.expectEqual(Transport.FailureStage.receive, result.failure.?.stage);
+    try std.testing.expectEqual(@as(usize, 1), host.send_calls);
+    try std.testing.expect(pair.transport_a.engine.calls.isPeerBusy(&pair.record_b.node_id));
+}
+
 test "transport advance expires at supplied time without reading the host clock" {
     var host: test_support.ManualIo = .{ .now_ms = 9999 };
     var pair: Pair = undefined;

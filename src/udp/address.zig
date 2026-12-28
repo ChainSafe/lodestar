@@ -1,5 +1,19 @@
 const std = @import("std");
 
+/// Address families a node binds.
+pub const Mode = enum {
+    ip4,
+    ip6,
+    dual,
+
+    pub fn supports(self: Mode, address: Address) bool {
+        return switch (address) {
+            .ip4 => self != .ip6,
+            .ip6 => self != .ip4,
+        };
+    }
+};
+
 /// Endpoint address shared by discovery and QUIC. Addresses on different IPv6 interfaces
 /// are distinct endpoints. IPv6 flow information does not identify an endpoint, so we omit it.
 ///

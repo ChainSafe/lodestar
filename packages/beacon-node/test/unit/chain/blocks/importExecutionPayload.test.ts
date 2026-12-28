@@ -15,6 +15,7 @@ import {RootHex, Slot} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
 import {PayloadErrorCode, importExecutionPayload} from "../../../../src/chain/blocks/importExecutionPayload.js";
 import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/index.js";
+import {BuilderBanReason} from "../../../../src/chain/builderCircuitBreaker.js";
 import {BeaconChain} from "../../../../src/chain/chain.js";
 import {ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {ExecutionInvalidSource, ForkchoiceCaller} from "../../../../src/chain/forkChoice/index.js";
@@ -42,9 +43,13 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
   const parentHashHex = toRootHex(parentHash);
   const ancestorHashHex = toRootHex(new Uint8Array(32).fill(0x91));
 
-  function setup(latestValidHash: string | null) {
+  const builderIndex = 7;
+
+  function setup(latestValidHash: string | null, executionStatus = ExecutionStatus.Syncing) {
     const invalidateExecutionPayloads = vi.fn();
+    const banBuilder = vi.fn();
     const chain = {
+      builderCircuitBreaker: {banBuilder},
       config: {getForkName: () => "gloas"},
       clock: {currentSlot: slot + 1000},
       logger: {debug: vi.fn()},
@@ -54,7 +59,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
           slot,
           blockRoot: blockRootHex,
           parentRoot,
-          executionStatus: ExecutionStatus.Syncing,
+          executionStatus,
         }),
       },
       regen: {getBlockSlotState: vi.fn().mockResolvedValue({})},
@@ -69,6 +74,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
     } as unknown as BeaconChain;
     const payloadInput = {
       blockRootHex,
+      getBuilderIndex: () => builderIndex,
       getBlockHashHex: () => blockHashHex,
       getVersionedHashes: () => [],
       getPayloadEnvelope: () => ({message: {payload: {slotNumber: slot, parentHash}}}),
@@ -76,7 +82,7 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
     const run = importExecutionPayload.call(chain, payloadInput, DataAvailabilityStatus.Available, {
       validSignature: true,
     });
-    return {run, invalidateExecutionPayloads};
+    return {run, invalidateExecutionPayloads, banBuilder};
   }
 
   afterEach(() => {
@@ -99,6 +105,42 @@ describe("chain / blocks / importExecutionPayload INVALID verdict", () => {
       {slot, root: blockRootHex, payloadBlockHash: blockHashHex}
     );
   });
+
+  it("bans the builder of an invalid payload when the latest valid hash equals the parent hash", async () => {
+    const {run, banBuilder} = setup(parentHashHex);
+
+    await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});
+    expect(banBuilder).toHaveBeenCalledExactlyOnceWith(
+      builderIndex,
+      slot,
+      blockRootHex,
+      BuilderBanReason.invalidPayload
+    );
+  });
+
+  it("bans the builder of an invalid payload without a latest valid hash when the parent payload is valid", async () => {
+    const {run, banBuilder} = setup(null, ExecutionStatus.Valid);
+
+    await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});
+    expect(banBuilder).toHaveBeenCalledExactlyOnceWith(
+      builderIndex,
+      slot,
+      blockRootHex,
+      BuilderBanReason.invalidPayload
+    );
+  });
+
+  for (const [name, latestValidHash] of [
+    ["is above the parent", ancestorHashHex],
+    ["is null", null],
+  ] as const) {
+    it(`does not ban the builder of an invalid payload when the latest valid hash ${name}`, async () => {
+      const {run, banBuilder} = setup(latestValidHash);
+
+      await expect(run).rejects.toMatchObject({type: {code: PayloadErrorCode.EXECUTION_ENGINE_INVALID}});
+      expect(banBuilder).not.toHaveBeenCalled();
+    });
+  }
 
   for (const [name, latestValidHash] of [
     ["equals the parent hash", parentHashHex],

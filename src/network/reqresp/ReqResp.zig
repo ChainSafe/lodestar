@@ -298,7 +298,7 @@ pub fn init(allocator: std.mem.Allocator, options: Options) InitError!ReqResp {
         .admission = admission,
         .request_fork = options.request_fork,
     };
-    result.forks.appendSlice(options.forks);
+    result.forks.appendSliceAssumeCapacity(options.forks);
     return result;
 }
 
@@ -558,7 +558,7 @@ pub fn closingGoodbye(self: *ReqResp, engine: *Engine, router: *Router, conn: Ha
     for (first..first + constants.MAX_CONCURRENT_REQUESTS) |position| {
         const index: u16 = @intCast(position);
         const slot = &self.inbound[index];
-        if (!slot.request.running() or !std.meta.eql(slot.request.conn, conn)) continue;
+        if (!slot.request.running() or !std.meta.eql(slot.request.stream.conn, conn)) continue;
         defer self.settle(self.inboundId(index));
         if (slot.closingGoodbye(self, engine, router, index, now)) |code| return code;
     }
@@ -582,14 +582,14 @@ pub fn connectionClosed(self: *ReqResp, engine: *Engine, router: *Router, conn: 
         const index: u16 = @intCast(cursor);
         cursor = self.outbound[index].conn_link.next;
         const slot = &self.outbound[index];
-        if (!slot.request.occupied() or !std.meta.eql(slot.request.conn, conn)) continue;
+        if (!slot.request.occupied() or !std.meta.eql(slot.request.stream.conn, conn)) continue;
         slot.fail(self, engine, router, index, .connection_closed, now);
     }
     const first = @as(usize, conn.index) * self.receive_layout.slots_per_connection;
     for (first..first + self.receive_layout.slots_per_connection) |position| {
         const index: u16 = @intCast(position);
         const slot = &self.inbound[index];
-        if (!slot.request.occupied() or !std.meta.eql(slot.request.conn, conn)) continue;
+        if (!slot.request.occupied() or !std.meta.eql(slot.request.stream.conn, conn)) continue;
         slot.fail(self, engine, router, index, .connection_closed, now);
     }
 }
@@ -720,12 +720,12 @@ pub fn complete(owner: *ReqResp, engine: *Engine, router: *Router, record: *Requ
             .outbound => owner.outbound[index].identity,
             .inbound => owner.inbound[index].identity,
         },
-        .origin = .{ .connection = record.conn, .endpoint = engine.receiveEndpoint(record.conn) },
+        .origin = .{ .connection = record.stream.conn, .endpoint = engine.receiveEndpoint(record.stream.conn) },
         .kind = kind,
     } else null;
     switch (terminal) {
         .failed => |*failed| {
-            failed.origin = .{ .connection = record.conn, .endpoint = engine.receiveEndpoint(record.conn) };
+            failed.origin = .{ .connection = record.stream.conn, .endpoint = engine.receiveEndpoint(record.stream.conn) };
             failed.peer_fault = fault;
             if (failed.reason == .peer_error) {
                 const len = failed.reason.peer_error.message_len;
@@ -744,8 +744,8 @@ pub fn complete(owner: *ReqResp, engine: *Engine, router: *Router, record: *Requ
     const duration_ms = now.millis() - record.started_ms;
     if (event == .served and info.result_code != constants.result_success) {
         counts.incoming_errors +|= 1;
-        std.log.scoped(.network_reqresp_errors).debug("request_error_response request={d}:{d} connection={d}:{d} method={s} code={d} detail={s} chunks={d} elapsed_ms={d}", .{ index, record.generation, record.conn.index, record.conn.generation, @tagName(record.protocol), info.result_code, if (info.rejection) |err| @errorName(err) else "", record.chunks, duration_ms });
-    } else if (event != .failed) std.log.scoped(.network_reqresp).debug("request_completed direction={s} request={d}:{d} connection={d}:{d} method={s} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.conn.index, record.conn.generation, @tagName(record.protocol), record.chunks, duration_ms });
+        std.log.scoped(.network_reqresp_errors).debug("request_error_response request={d}:{d} connection={d}:{d} method={s} code={d} detail={s} chunks={d} elapsed_ms={d}", .{ index, record.generation, record.stream.conn.index, record.stream.conn.generation, @tagName(record.protocol), info.result_code, if (info.rejection) |err| @errorName(err) else "", record.chunks, duration_ms });
+    } else if (event != .failed) std.log.scoped(.network_reqresp).debug("request_completed direction={s} request={d}:{d} connection={d}:{d} method={s} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.stream.conn.index, record.stream.conn.generation, @tagName(record.protocol), record.chunks, duration_ms });
     if (record.direction == .outbound) counts.outgoing_time.observe(duration_ms) else counts.incoming_time.observe(duration_ms);
     if (event == .failed) owner.recordFailure(record, index, event, info, duration_ms);
 }
@@ -755,7 +755,7 @@ fn recordFailure(owner: *ReqResp, record: *const RequestState, index: u16, event
     const counts = &owner.protocol_counters[@backingInt(record.protocol)];
     const request_detail = info.rejection;
     if (reason == .cancelled) {
-        std.log.scoped(.network_reqresp).debug("request_cancelled direction={s} request={d}:{d} connection={d}:{d} method={s} request_detail={s} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.conn.index, record.conn.generation, @tagName(record.protocol), if (request_detail) |err| @errorName(err) else "", record.chunks, duration_ms });
+        std.log.scoped(.network_reqresp).debug("request_cancelled direction={s} request={d}:{d} connection={d}:{d} method={s} request_detail={s} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.stream.conn.index, record.stream.conn.generation, @tagName(record.protocol), if (request_detail) |err| @errorName(err) else "", record.chunks, duration_ms });
     } else {
         const detail: []const u8 = switch (reason) {
             .invalid_response => |err| @errorName(err),
@@ -763,7 +763,7 @@ fn recordFailure(owner: *ReqResp, record: *const RequestState, index: u16, event
             else => record.failure_detail,
         };
         const peer_code: u16 = if (reason == .peer_error) reason.peer_error.code else 0;
-        std.log.scoped(.network_reqresp_errors).debug("request_failed direction={s} request={d}:{d} connection={d}:{d} method={s} phase={s} reason={s} detail={s} request_detail={s} peer_code={d} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.conn.index, record.conn.generation, @tagName(record.protocol), info.phase_name, @tagName(reason), detail, if (request_detail) |err| @errorName(err) else "", peer_code, record.chunks, duration_ms });
+        std.log.scoped(.network_reqresp_errors).debug("request_failed direction={s} request={d}:{d} connection={d}:{d} method={s} phase={s} reason={s} detail={s} request_detail={s} peer_code={d} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.stream.conn.index, record.stream.conn.generation, @tagName(record.protocol), info.phase_name, @tagName(reason), detail, if (request_detail) |err| @errorName(err) else "", peer_code, record.chunks, duration_ms });
         if (record.direction == .outbound) {
             counts.outgoing_errors +|= 1;
             owner.outgoing_error_reasons[@backingInt(metrics.ErrorReason.fromFailure(reason, event.failed.phase.?))] +|= 1;
@@ -895,7 +895,7 @@ fn retire(self: *ReqResp, id: u32) void {
     assert(!self.recordOf(id).occupied());
     if (id < self.outbound.len) {
         const slot = &self.outbound[id];
-        self.outbound_by_connection[slot.request.conn.index].remove(self.outbound, id);
+        self.outbound_by_connection[slot.request.stream.conn.index].remove(self.outbound, id);
         self.outbound_release_revision += 1;
     } else {
         const slot = &self.inbound[id - self.outbound.len];
@@ -1006,7 +1006,7 @@ pub fn outboundProtocolPendingCount(self: *const ReqResp, conn: Handle, which: P
         const slot = &self.outbound[cursor];
         cursor = slot.conn_link.next;
         if (!slot.request.occupied() or slot.request.protocol != which) continue;
-        if (!std.meta.eql(slot.request.conn, conn)) continue;
+        if (!std.meta.eql(slot.request.stream.conn, conn)) continue;
         count +|= 1;
     }
     return count;
@@ -1020,7 +1020,7 @@ pub fn outboundOccupiedCount(self: *const ReqResp, conn: Handle) u16 {
         const slot = &self.outbound[cursor];
         cursor = slot.conn_link.next;
         if (!slot.request.occupied()) continue;
-        if (std.meta.eql(slot.request.conn, conn)) count += 1;
+        if (std.meta.eql(slot.request.stream.conn, conn)) count += 1;
     }
     return count;
 }
@@ -1035,7 +1035,7 @@ pub fn inboundProtocolRunningCount(self: *const ReqResp, conn: Handle, which: Pr
     var count: u8 = 0;
     for (self.inboundOf(conn)) |*slot| {
         if (!slot.request.running() or slot.request.protocol != which) continue;
-        if (std.meta.eql(slot.request.conn, conn)) count +|= 1;
+        if (std.meta.eql(slot.request.stream.conn, conn)) count +|= 1;
     }
     return count;
 }
@@ -1044,7 +1044,7 @@ pub fn inboundPendingCount(self: *const ReqResp, conn: Handle) u8 {
     var count: u8 = 0;
     for (self.inboundOf(conn)) |*slot| {
         if (!slot.request.occupied()) continue;
-        if (std.meta.eql(slot.request.conn, conn)) count +|= 1;
+        if (std.meta.eql(slot.request.stream.conn, conn)) count +|= 1;
     }
     return count;
 }

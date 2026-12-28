@@ -862,7 +862,7 @@ describe("sync / range / batch", async () => {
         }
       );
 
-      it("EXECUTION_ENGINE_INVALID => executionErrorAttempts, peer attributable", () => {
+      it("EXECUTION_ENGINE_INVALID => executionErrorAttempts, not peer attributable", () => {
         const batch = downloadedBatch();
         batch.startProcessing();
         batch.processingError(executionInvalidBlockError());
@@ -870,8 +870,8 @@ describe("sync / range / batch", async () => {
         // shares the EL budget rather than the processing budget
         expect(batch.failedProcessingAttempts.length).toBe(0);
         expect(batch.executionErrorAttempts.length).toBe(1);
-        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(true);
-        expect(batch.getPeerAttributableAttempts().flatMap((a) => a.peers)).toEqual([peer]);
+        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
+        expect(batch.getPeerAttributableAttempts()).toEqual([]);
       });
 
       // Under this PR, processBlocks passes PayloadError through UNWRAPPED, so range sync sees it
@@ -892,7 +892,7 @@ describe("sync / range / batch", async () => {
         expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
       });
 
-      it("PayloadError EXECUTION_ENGINE_INVALID => executionErrorAttempts, peer attributable", () => {
+      it("PayloadError EXECUTION_ENGINE_INVALID => executionErrorAttempts, not peer attributable", () => {
         const batch = downloadedBatch();
         batch.startProcessing();
         batch.processingError(
@@ -904,7 +904,7 @@ describe("sync / range / batch", async () => {
         );
 
         expect(batch.executionErrorAttempts.length).toBe(1);
-        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(true);
+        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
       });
 
       it("non execution error => failedProcessingAttempts, peer attributable", () => {
@@ -1054,13 +1054,13 @@ describe("sync / range / batch", async () => {
         expect(batch.getPeerAttributableAttempts()).toEqual([]);
       });
 
-      it("EXECUTION_ENGINE_INVALID => executionErrorAttempts, peer attributable", () => {
+      it("EXECUTION_ENGINE_INVALID => executionErrorAttempts, not peer attributable", () => {
         const batch = batchAwaitingValidation();
         batch.validationError(executionInvalidBlockError());
 
         expect(batch.executionErrorAttempts.length).toBe(1);
-        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(true);
-        expect(batch.getPeerAttributableAttempts().length).toBe(1);
+        expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
+        expect(batch.getPeerAttributableAttempts()).toEqual([]);
       });
 
       it("PayloadError EXECUTION_ENGINE_ERROR => executionErrorAttempts, not peer attributable", () => {
@@ -1097,16 +1097,15 @@ describe("sync / range / batch", async () => {
       expect(batch.getFailedPeers()).not.toContain(peer);
     });
 
-    it("getFailedPeers includes a peer that served a definitively invalid payload (BlockError)", () => {
+    it("getFailedPeers excludes a peer that served a definitively invalid payload (BlockError)", () => {
       const batch = downloadedBatch();
       batch.startProcessing();
       batch.processingError(executionInvalidBlockError());
 
-      // stored in executionErrorAttempts but peer-attributable => must not be retried
-      expect(batch.getFailedPeers()).toContain(peer);
+      expect(batch.getFailedPeers()).not.toContain(peer);
     });
 
-    it("getFailedPeers includes a peer that served a definitively invalid payload (PayloadError)", () => {
+    it("getFailedPeers excludes a peer that served a definitively invalid payload (PayloadError)", () => {
       const batch = downloadedBatch();
       batch.startProcessing();
       batch.processingError(
@@ -1117,7 +1116,7 @@ describe("sync / range / batch", async () => {
         })
       );
 
-      expect(batch.getFailedPeers()).toContain(peer);
+      expect(batch.getFailedPeers()).not.toContain(peer);
     });
   });
 
@@ -1162,7 +1161,7 @@ describe("sync / range / batch", async () => {
       expect(batch.failedProcessingAttempts[0].peers).toEqual([peer]);
     });
 
-    it("preserves the original peer across retain: an EL INVALID on reprocess is attributable", () => {
+    it("preserves the original peer across retain: an EL INVALID on reprocess is not attributable", () => {
       const batch = batchInProcessing();
       batch.retainForReprocessing();
       batch.startProcessing();
@@ -1175,10 +1174,9 @@ describe("sync / range / batch", async () => {
       );
 
       expect(batch.executionErrorAttempts).toHaveLength(1);
-      expect(batch.executionErrorAttempts[0].peerAttributable).toBe(true);
+      expect(batch.executionErrorAttempts[0].peerAttributable).toBe(false);
       expect(batch.executionErrorAttempts[0].peers).toEqual([peer]);
-      // and it must be excluded from the next retry
-      expect(batch.getFailedPeers()).toContain(peer);
+      expect(batch.getFailedPeers()).not.toContain(peer);
     });
   });
 });

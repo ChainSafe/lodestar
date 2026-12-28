@@ -267,7 +267,7 @@ pub fn promote(self: *InboundAdmission, owner: *ReqResp, index: u16, now: Now) P
         if (!self.chargeStart(owner.inbound, index, now)) return .waiting;
         progress = .charged;
     }
-    const source = self.sourceRow(request.conn);
+    const source = self.sourceRow(request.stream.conn);
     const account = self.limiter.accountKey(source);
     const execution: ?u16 = if (request.protocol.isControl()) null else owner.serving.?.available(account.address) orelse {
         state.wait = .serving;
@@ -299,7 +299,7 @@ fn chargeStart(self: *InboundAdmission, slots: []Server, index: u16, now: Now) b
     const slot = &slots[index];
     const state = &slot.admission;
     const limiter = &self.limiter;
-    const source = self.sourceRow(slot.request.conn);
+    const source = self.sourceRow(slot.request.stream.conn);
     if (!self.startQueued(slots, index) and limiter.start(source, now.millis()) == .allowed) {
         state.start_pending = false;
         return true;
@@ -327,7 +327,7 @@ fn startsPending(self: *const InboundAdmission, slots: []const Server, conn: Han
 
 fn startQueued(self: *const InboundAdmission, slots: []const Server, index: u16) bool {
     const slot = &slots[index];
-    const source = self.sourceRow(slot.request.conn);
+    const source = self.sourceRow(slot.request.stream.conn);
     for (self.connection_cursors, 0..) |cursor, connection| {
         const held = cursor.source orelse continue;
         if (held.row != source) continue;
@@ -347,7 +347,7 @@ fn startQueued(self: *const InboundAdmission, slots: []const Server, index: u16)
 pub fn chargeRejected(self: *InboundAdmission, owner: *ReqResp, slot: *const Server, now: Now) void {
     if (slot.admission.start_pending) return;
     const request = &slot.request;
-    const decision = self.limiter.take(self.sourceRow(request.conn), request.protocol, 1, slot.request_fork, now.millis());
+    const decision = self.limiter.take(self.sourceRow(request.stream.conn), request.protocol, 1, slot.request_fork, now.millis());
     if (decision == .allowed) return;
     owner.recordAdmissionRefusal(request.stream, request.protocol, switch (decision) {
         .allowed => unreachable,

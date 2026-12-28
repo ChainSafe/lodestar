@@ -165,7 +165,10 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       executionBuilder: {},
       builderCircuitBreaker: {
         isActive: vi.fn(),
+        isCurrentlyActive: vi.fn().mockReturnValue(false),
         update: vi.fn(),
+        isBuilderBanned: vi.fn().mockReturnValue(false),
+        updateBans: vi.fn(),
       },
       executionPayloadBidPool: {
         add: vi.fn(),
@@ -182,6 +185,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       },
       builderApiClient: {
         bidDeadline: DEFAULT_BUILDER_BID_DEADLINE_MS,
+        openBidStreams: vi.fn(),
         getExecutionPayloadBids: vi.fn().mockResolvedValue([]),
         submitBuilderPreferences: vi.fn(),
         submitSignedBeaconBlock: vi.fn(),

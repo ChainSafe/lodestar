@@ -1,7 +1,7 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {ErrorAborted} from "@lodestar/utils";
 import {getEventSource} from "../../utils/client/eventSource.js";
-import {stringifyQuery, urlJoin} from "../../utils/client/format.js";
+import {joinBaseUrl, stringifyQuery} from "../../utils/client/format.js";
 import {ApiClientMethods} from "../../utils/client/method.js";
 import {RouteDefinitionExtra} from "../../utils/client/request.js";
 import {ApiResponse} from "../../utils/client/response.js";
@@ -26,7 +26,7 @@ export function getClient(config: ChainForkConfig, baseUrl: string): ApiClient {
       onClose,
     }): Promise<ApiResponse<Endpoints["eventstream"]>> => {
       const query = stringifyQuery({topics});
-      const url = `${urlJoin(baseUrl, definitions.eventstream.url)}?${query}`;
+      const url = joinBaseUrl(baseUrl, definitions.eventstream.url, query).href;
       const EventSource = await getEventSource();
       if (signal.aborted) {
         throw new ErrorAborted("eventstream request");

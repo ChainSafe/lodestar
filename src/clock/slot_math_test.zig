@@ -176,7 +176,7 @@ test "config validate" {
 
     // from_slot == 0 is invalid (a transition at genesis is redundant with slot_duration_ms).
     var bad_zero: DurationTransitions = .{};
-    bad_zero.push(.{ .from_slot = 0, .new_duration_ms = 6_000 });
+    try bad_zero.append(.{ .from_slot = 0, .new_duration_ms = 6_000 });
     try testing.expectError(error.InvalidConfig, (ClockConfig{
         .genesis_time_sec = 0,
         .slot_duration_ms = 12_000,

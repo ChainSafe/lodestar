@@ -339,13 +339,15 @@ test "reqresp half close without a response retains the transfer deadline" {
 
 test "reqresp half close cancellation frees the only slot for a subsequent request" {
     var pair: Pair = .{};
-    try pair.init(.{ .outbound_max = 1, .serving_max = 1 }, .{});
+    try pair.init(.{ .control_outbound_max = 1 }, .{});
     defer pair.deinit();
     var sink: [25]u8 = undefined;
     const first = try negotiate(&pair, .metadata_v3, &.{}, &sink, .{});
     pair.shared.pair.server.shutdown(first.remote, .read, 0);
     for (0..4) |_| try std.testing.expectEqual(@as(usize, 0), (try pump(&pair)).len);
     try std.testing.expect(pair.shared.client.control_reqresp.cancel(&pair.shared.pair.client, &pair.shared.client.router, first.handle, pair.shared.pair.now));
+    var unused_sink: [25]u8 = undefined;
+    try std.testing.expectError(error.SlotsExhausted, pair.shared.client.control_reqresp.request(&pair.shared.pair.client, &pair.shared.client.router, pair.shared.handles.client, .metadata_v3, &.{}, &unused_sink, .{}, pair.shared.pair.now));
     try expectFailure(&pair, .cancelled);
 
     try std.testing.expectEqual(@as(usize, 0), (try pump(&pair)).len);

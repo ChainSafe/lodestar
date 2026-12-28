@@ -54,17 +54,7 @@ native: [2]bool = @splat(false),
 probes: [2]?net.Socket.Handle = .{ null, null },
 control: Control align(8) = undefined,
 
-pub const Mode = enum {
-    ip4,
-    ip6,
-    dual,
-    pub fn supports(self: Mode, address: Address) bool {
-        return switch (address) {
-            .ip4 => self != .ip6,
-            .ip6 => self != .ip4,
-        };
-    }
-};
+pub const Mode = @import("address.zig").Mode;
 
 pub const Bindings = union(enum) {
     ip4: net.Ip4Address,
