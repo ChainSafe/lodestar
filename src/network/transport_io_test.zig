@@ -40,7 +40,7 @@ test "transport reports stream events for the connections with stream data" {
     try server.init(8);
     defer server.deinit();
 
-    const handle = try client.transport.dialPeer(std.testing.io, server.transport.sockets.localAddress(), server.transport.peerId(), try Now.read(std.testing.io));
+    const handle = try client.transport.dialPeer(std.testing.io, server.transport.sockets.localAddress(), server.transport.engine.localPeerId(), try Now.read(std.testing.io));
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
     var server_handle: ?Engine.ConnectionHandle = null;
@@ -61,7 +61,7 @@ test "transport reports stream events for the connections with stream data" {
     var reported: usize = 0;
     var rounds: usize = 0;
     while (rounds < 50 and reported == 0) : (rounds += 1) {
-        _ = try writeSome(&client.transport.engine, stream, "ping", false);
+        _ = try writeSome(client.transport.engine, stream, "ping", false);
         _ = try support.step(&client.transport, std.testing.io, &client_events, step_options).unwrap();
         const wide =
             try support.step(&server.transport, std.testing.io, &server_events, step_options).check();
@@ -153,7 +153,7 @@ test "transport surfaces a send failure to an unreachable destination" {
     _ = try node.transport.engine.dial(
         &unreachable_peer,
         &node.transport.localAddress(),
-        node.transport.peerId(),
+        node.transport.engine.localPeerId(),
         now,
     );
 
@@ -177,7 +177,7 @@ test "transport surfaces a send failure to an unreachable destination" {
 
     try std.testing.expectError(
         error.DestinationUnreachable,
-        node.transport.dialPeer(std.testing.io, unreachable_peer, node.transport.peerId(), try Now.read(std.testing.io)),
+        node.transport.dialPeer(std.testing.io, unreachable_peer, node.transport.engine.localPeerId(), try Now.read(std.testing.io)),
     );
 }
 
@@ -188,7 +188,7 @@ test "transport treats temporary route failures as loss on authenticated connect
     var server: Node = .{};
     try server.init(2);
     defer server.deinit();
-    const handle = try client.transport.dialPeer(std.testing.io, server.transport.localAddress(), server.transport.peerId(), try Now.read(std.testing.io));
+    const handle = try client.transport.dialPeer(std.testing.io, server.transport.localAddress(), server.transport.engine.localPeerId(), try Now.read(std.testing.io));
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
     for (0..200) |_| {
@@ -223,7 +223,7 @@ test "transport completes a libp2p ping over loopback sockets" {
     try server.init(2);
     defer server.deinit();
 
-    const handle = try client.transport.dialPeer(std.testing.io, server.transport.sockets.localAddress(), server.transport.peerId(), try Now.read(std.testing.io));
+    const handle = try client.transport.dialPeer(std.testing.io, server.transport.sockets.localAddress(), server.transport.engine.localPeerId(), try Now.read(std.testing.io));
 
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
@@ -237,7 +237,7 @@ test "transport completes a libp2p ping over loopback sockets" {
             client_connected = true;
         };
         for (server_events[0..counts.b]) |event| if (event == .connected) {
-            try std.testing.expect(event.connected.peer_id.eql(&client.transport.peerId()));
+            try std.testing.expect(event.connected.peer_id.eql(&client.transport.engine.localPeerId()));
             server_handle = event.connected.conn;
         };
     }
@@ -248,7 +248,7 @@ test "transport completes a libp2p ping over loopback sockets" {
     var dialer = try multistream.Dialer.init(ping_protocol);
     var hello: [2 * multistream.message_length_max]u8 = undefined;
     const hello_bytes = try dialer.initialWrite(&hello);
-    try std.testing.expectEqual(hello_bytes.len, try writeSome(&client.transport.engine, stream, hello_bytes, false));
+    try std.testing.expectEqual(hello_bytes.len, try writeSome(client.transport.engine, stream, hello_bytes, false));
 
     var listener: multistream.Listener = .{};
     var inbound: ?Engine.StreamHandle = null;
@@ -270,11 +270,11 @@ test "transport completes a libp2p ping over loopback sockets" {
             if (read.len > 0 and !negotiated) {
                 var reply: [multistream.listener_write_max]u8 = undefined;
                 const outcome = try listener.feed(buffer[0..read.len], &.{.{ .id = ping_protocol, .index = 0 }}, &reply);
-                if (outcome.write.len > 0) _ = try writeSome(&server.transport.engine, server_stream, outcome.write, false);
+                if (outcome.write.len > 0) _ = try writeSome(server.transport.engine, server_stream, outcome.write, false);
                 if (outcome.status == .selected) negotiated = true;
                 cursor = outcome.consumed;
             }
-            if (negotiated and cursor < read.len) _ = try writeSome(&server.transport.engine, server_stream, buffer[cursor..read.len], false);
+            if (negotiated and cursor < read.len) _ = try writeSome(server.transport.engine, server_stream, buffer[cursor..read.len], false);
         }
         var client_buffer: [256]u8 = undefined;
         const client_read = try client.transport.engine.read(stream, &client_buffer);
@@ -282,7 +282,7 @@ test "transport completes a libp2p ping over loopback sockets" {
             const outcome = try dialer.feed(client_buffer[0..client_read.len]);
             if (outcome.status == .accepted) {
                 accepted = true;
-                try std.testing.expectEqual(@as(usize, 32), try writeSome(&client.transport.engine, stream, &payload, false));
+                try std.testing.expectEqual(@as(usize, 32), try writeSome(client.transport.engine, stream, &payload, false));
             }
         } else if (client_read.len > 0) {
             @memcpy(echo[echoed..][0..client_read.len], client_buffer[0..client_read.len]);
@@ -318,7 +318,7 @@ test "transport rotates dirty connections under one aggregate send allowance" {
     const destination = sink.localAddress();
     const now = try Now.read(std.testing.io);
     for (0..3) |_| {
-        _ = try node.transport.engine.dial(&destination, &node.transport.localAddress(), node.transport.peerId(), now);
+        _ = try node.transport.engine.dial(&destination, &node.transport.localAddress(), node.transport.engine.localPeerId(), now);
     }
     var events: [8]Engine.Event = undefined;
     var served: [3]u16 = undefined;
@@ -336,12 +336,10 @@ test "transport rotates dirty connections under one aggregate send allowance" {
 fn allocateTransport(allocator: std.mem.Allocator) !void {
     const keys = @import("wire/keys.zig");
     const host = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{14}));
+    var engine = try support.initEngine(allocator, std.testing.io, &host, .{ .connections_max = 4, .handshaking_max = 4 });
+    defer engine.deinit();
     var transport: Transport = .{};
-    try transport.init(allocator, std.testing.io, .{
-        .host = &host,
-        .bind = .{ .ip4 = .loopback(0) },
-        .limits = .{ .connections_max = 4, .handshaking_max = 4 },
-    });
+    try transport.init(&engine, std.testing.io, .{ .bind = .{ .ip4 = .loopback(0) } });
     defer transport.deinit(std.testing.io);
 }
 
@@ -353,11 +351,7 @@ test "transport requires startup seed entropy but no entropy for later dial and 
     var faults: FaultIo = .{ .entropy = .{ .at = 2 } };
     const io = faults.io();
     const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{41}));
-    var refused: Transport = .{};
-    try std.testing.expectError(error.EntropyUnavailable, refused.init(std.testing.allocator, io, .{
-        .host = &key,
-        .bind = .{ .ip4 = .loopback(0) },
-    }));
+    try std.testing.expectError(error.EntropyUnavailable, support.initEngine(std.testing.allocator, io, &key, .{}));
     try std.testing.expectEqual(@as(usize, 2), faults.entropy_calls);
 
     var node: Node = .{};
@@ -366,8 +360,8 @@ test "transport requires startup seed entropy but no entropy for later dial and 
     var remote: Node = .{};
     try remote.init(42);
     defer remote.deinit();
-    _ = try node.transport.dialPeer(io, remote.transport.localAddress(), remote.transport.peerId(), try Now.read(io));
-    _ = try remote.transport.dialPeer(io, node.transport.localAddress(), node.transport.peerId(), try Now.read(io));
+    _ = try node.transport.dialPeer(io, remote.transport.localAddress(), remote.transport.engine.localPeerId(), try Now.read(io));
+    _ = try remote.transport.dialPeer(io, node.transport.localAddress(), node.transport.engine.localPeerId(), try Now.read(io));
     var events: [4]Engine.Event = undefined;
     const received = try support.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(10) }).unwrap();
     try std.testing.expect(received.datagrams_received > 0);
@@ -399,13 +393,13 @@ test "transport isolates a failing destination in a mixed-owner batch" {
     const failing = try node.transport.engine.dial(
         &failing_address,
         &node.transport.localAddress(),
-        node.transport.peerId(),
+        node.transport.engine.localPeerId(),
         now,
     );
     const healthy = try node.transport.engine.dial(
         &healthy_address,
         &node.transport.localAddress(),
-        node.transport.peerId(),
+        node.transport.engine.localPeerId(),
         now,
     );
     var events: [4]Engine.Event = undefined;
@@ -431,10 +425,11 @@ test "transport isolates a failing destination in a mixed-owner batch" {
 test "transport fails only the connection whose destination the host refuses and keeps serving its batch" {
     const limits: Engine.Limits = .{ .connections_max = 3, .handshaking_max = 3, .dialing_max = 3, .outbound_max = 3 };
     const hub_key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{111}));
-    var hub: Transport = .{};
-    try hub.init(std.testing.allocator, std.testing.io, .{ .host = &hub_key, .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } }, .limits = limits });
-    defer hub.deinit(std.testing.io);
-    try support.singlePacketInitial(&hub);
+    var hub_node: support.Node = .{};
+    try hub_node.initHost(&hub_key, limits, .{ .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } } });
+    defer hub_node.deinit();
+    const hub = &hub_node.transport;
+    try support.singlePacketInitial(hub);
     var peers: [2]Node = .{ .{}, .{} };
     try peers[0].init(112);
     defer peers[0].deinit();
@@ -449,14 +444,14 @@ test "transport fails only the connection whose destination the host refuses and
             const io = faults.io();
             const turn: support.Options = .{ .wait_max = .fromMilliseconds(0) };
             const refused_address: types.Address = .{ .ip6 = .{ .octets = @as([15]u8, @splat(0)) ++ .{1}, .port = 9 } };
-            const expected = remotes[0].transport.peerId();
+            const expected = remotes[0].transport.engine.localPeerId();
             try std.testing.expectError(error.DestinationUnreachable, node.dialPeer(io, refused_address, expected, try Now.read(io)));
             try std.testing.expectEqual(@as(u16, 0), node.engine.registry.active_len);
             try std.testing.expectEqual(@as(u16, 0), node.engine.registry.outbound);
             const now = try Now.read(io);
             const first = try node.engine.dial(&remotes[0].transport.localAddress(), &node.localAddress(), expected, now);
             const refused = try node.engine.dial(&refused_address, &node.sockets.localAddresses()[1].?, expected, now);
-            const second = try node.engine.dial(&remotes[1].transport.localAddress(), &node.localAddress(), remotes[1].transport.peerId(), now);
+            const second = try node.engine.dial(&remotes[1].transport.localAddress(), &node.localAddress(), remotes[1].transport.engine.localPeerId(), now);
             var events: [8]Engine.Event = undefined;
             // One Initial each: the IPv4 prefix goes out, the refused one ends only its connection
             // and the rest of the batch follows.
@@ -495,7 +490,7 @@ test "transport fails only the connection whose destination the host refuses and
             try std.testing.expectEqual([2]bool{ true, true }, connected);
         }
     };
-    try Refused.serve(&hub, &peers);
+    try Refused.serve(hub, &peers);
 }
 
 test "transport bounds each turn's receive drain without active connections" {
@@ -533,7 +528,7 @@ test "transport drains dirty connections across small send budgets" {
         _ = try node.transport.engine.dial(
             &destination,
             &node.transport.localAddress(),
-            node.transport.peerId(),
+            node.transport.engine.localPeerId(),
             now,
         );
     }
@@ -575,7 +570,7 @@ test "transport restarts a completed quiet scan after host writes and reads" {
     var server: Node = .{};
     try server.init(20);
     defer server.deinit();
-    const handle = try client.transport.dialPeer(std.testing.io, server.transport.localAddress(), server.transport.peerId(), try Now.read(std.testing.io));
+    const handle = try client.transport.dialPeer(std.testing.io, server.transport.localAddress(), server.transport.engine.localPeerId(), try Now.read(std.testing.io));
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
     var connected = false;
@@ -618,7 +613,7 @@ test "transport keys quiche's timer from a clock read after the flush so it neve
     var server: Node = .{};
     try server.init(72);
     defer server.deinit();
-    const handle = try client.transport.dialPeer(io, server.transport.localAddress(), server.transport.peerId(), try Now.read(io));
+    const handle = try client.transport.dialPeer(io, server.transport.localAddress(), server.transport.engine.localPeerId(), try Now.read(io));
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
     var connected = false;
@@ -667,8 +662,8 @@ test "transport receive cancellation retains progress and events while deferring
     defer sink.close(std.testing.io);
     const destination = sink.localAddress();
     const now = try Now.read(std.testing.io);
-    _ = try node.transport.engine.dial(&destination, &node.transport.localAddress(), node.transport.peerId(), now);
-    const failed = try node.transport.engine.dial(&destination, &node.transport.localAddress(), node.transport.peerId(), now);
+    _ = try node.transport.engine.dial(&destination, &node.transport.localAddress(), node.transport.engine.localPeerId(), now);
+    const failed = try node.transport.engine.dial(&destination, &node.transport.localAddress(), node.transport.engine.localPeerId(), now);
     try std.testing.expect(node.transport.engine.failSend(failed));
     try sink.primary().send(std.testing.io, &node.transport.sockets.primary().address, "invalid");
     try support.awaitDatagrams(node.transport.sockets.primary(), 1);
@@ -701,30 +696,32 @@ test "transport bursts one busy connection among many idle ones in one flush vis
     };
     const hub_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{61}));
     const spoke_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{62}));
-    var hub: Transport = .{};
-    try hub.init(std.testing.allocator, std.testing.io, .{ .host = &hub_key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
-    defer hub.deinit(std.testing.io);
-    var spoke: Transport = .{};
-    try spoke.init(std.testing.allocator, std.testing.io, .{ .host = &spoke_key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
-    defer spoke.deinit(std.testing.io);
+    var hub_node: support.Node = .{};
+    try hub_node.initHost(&hub_key, limits, .{ .bind = .{ .ip4 = .loopback(0) } });
+    defer hub_node.deinit();
+    const hub = &hub_node.transport;
+    var spoke_node: support.Node = .{};
+    try spoke_node.initHost(&spoke_key, limits, .{ .bind = .{ .ip4 = .loopback(0) } });
+    defer spoke_node.deinit();
+    const spoke = &spoke_node.transport;
     var handles: [connections]Engine.ConnectionHandle = undefined;
     var events: [256]Engine.Event = undefined;
     var dialed: usize = 0;
     var established: usize = 0;
     for (0..2_000) |_| {
         while (dialed < connections and spoke.engine.registry.dialing < limits.dialing_max) : (dialed += 1) {
-            handles[dialed] = try spoke.dialPeer(std.testing.io, hub.localAddress(), hub.peerId(), try Now.read(std.testing.io));
+            handles[dialed] = try spoke.dialPeer(std.testing.io, hub.localAddress(), hub.engine.localPeerId(), try Now.read(std.testing.io));
         }
-        const spoke_step = try support.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
+        const spoke_step = try support.step(spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
         for (events[0..spoke_step.events]) |event| established += @intFromBool(event == .connected);
-        _ = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).unwrap();
+        _ = try support.step(hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).unwrap();
         if (established == connections) break;
     }
     try std.testing.expectEqual(@as(usize, connections), established);
     // Settle until neither side sends.
     for (0..200) |_| {
-        const a = try support.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(2) }).unwrap();
-        const b = try support.step(&hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(2) }).unwrap();
+        const a = try support.step(spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(2) }).unwrap();
+        const b = try support.step(hub, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(2) }).unwrap();
         if (a.datagrams_sent == 0 and b.datagrams_sent == 0 and !spoke.engine.backlog() and !hub.engine.backlog()) break;
     }
     try std.testing.expect(!spoke.engine.backlog());
@@ -749,9 +746,10 @@ test "transport reads only the ready families up to the turn quota and resumes t
     const wait = @import("wait.zig");
     if (!wait.supported) return error.SkipZigTest;
     const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{41}));
-    var hub: Transport = .{};
-    try hub.init(std.testing.allocator, std.testing.io, .{ .host = &key, .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } } });
-    defer hub.deinit(std.testing.io);
+    var hub_node: support.Node = .{};
+    try hub_node.initHost(&key, .{}, .{ .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } } });
+    defer hub_node.deinit();
+    const hub = &hub_node.transport;
     const quota = hub.work_limits.receive_per_turn_max;
     try std.testing.expectEqual(constants.receive_batch_max, quota);
     const sockets = hub.sockets.values;
@@ -804,7 +802,7 @@ test "transport drops a pressure suffix once and preserves every connection and 
         defer node.deinit();
         const now = try Now.read(std.testing.io);
         var handles: [3]Engine.ConnectionHandle = undefined;
-        for (&handles) |*handle| handle.* = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.peerId(), now);
+        for (&handles) |*handle| handle.* = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.engine.localPeerId(), now);
         Prefix.count = prefix;
         Prefix.calls = 0;
         Prefix.dropped_bytes = 0;
@@ -838,7 +836,7 @@ test "transport recovers a locally dropped first flight through QUIC loss recove
     try server.init(124);
     defer server.deinit();
     var faults: FaultIo = .{ .send = .{}, .send_failure = error.SystemResources };
-    const handle = try client.transport.dialPeer(faults.io(), server.transport.localAddress(), server.transport.peerId(), try Now.read(faults.io()));
+    const handle = try client.transport.dialPeer(faults.io(), server.transport.localAddress(), server.transport.engine.localPeerId(), try Now.read(faults.io()));
     try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
     try std.testing.expectEqual(@as(u64, 0), client.transport.counters.sent_datagrams);
     const reason = @backingInt(udp_mod.SocketPair.SendDrops.Reason.system_resources);
@@ -874,14 +872,15 @@ test "transport recovers a locally dropped first flight through QUIC loss recove
 
 test "transport pressure drops later families with exact cumulative accounting" {
     const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{127}));
-    var node: Transport = .{};
-    try node.init(std.testing.allocator, std.testing.io, .{ .host = &key, .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } } });
-    defer node.deinit(std.testing.io);
-    try support.singlePacketInitial(&node);
+    var local_node: support.Node = .{};
+    try local_node.initHost(&key, .{}, .{ .bind = .{ .dual = .{ .ip4 = .loopback(0), .ip6 = .loopback(0) } } });
+    defer local_node.deinit();
+    const node = &local_node.transport;
+    try support.singlePacketInitial(node);
     const now = try Now.read(std.testing.io);
     const local = node.sockets.localAddresses();
     var owners: [3]Engine.ConnectionHandle = undefined;
-    for (&owners, [_]usize{ 0, 1, 0 }) |*owner, family| owner.* = try node.engine.dial(&local[family].?, &local[family].?, node.peerId(), now);
+    for (&owners, [_]usize{ 0, 1, 0 }) |*owner, family| owner.* = try node.engine.dial(&local[family].?, &local[family].?, node.engine.localPeerId(), now);
     var faults: FaultIo = .{ .send = .{ .socket = node.sockets.values[1].?.handle }, .send_failure = error.SystemResources };
     var result: Transport.Progress = .{ .now = now };
     try node.flush(faults.io(), now, &result);
@@ -916,12 +915,13 @@ test "transport cancellation stops final and capacity flushes without failing ow
     for ([_]usize{ 3, 17 }) |count| {
         const key = try KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{123}));
         const limits: Engine.Limits = .{ .connections_max = 20, .handshaking_max = 20, .dialing_max = 20, .outbound_max = 20 };
-        var node: Transport = .{};
-        try node.init(std.testing.allocator, std.testing.io, .{ .host = &key, .bind = .{ .ip4 = .loopback(0) }, .limits = limits });
-        defer node.deinit(std.testing.io);
+        var local_node: support.Node = .{};
+        try local_node.initHost(&key, limits, .{ .bind = .{ .ip4 = .loopback(0) } });
+        defer local_node.deinit();
+        const node = &local_node.transport;
         const now = try Now.read(std.testing.io);
         var owners: [17]Engine.ConnectionHandle = undefined;
-        for (owners[0..count]) |*owner| owner.* = try node.engine.dial(&node.localAddress(), &node.localAddress(), node.peerId(), now);
+        for (owners[0..count]) |*owner| owner.* = try node.engine.dial(&node.localAddress(), &node.localAddress(), node.engine.localPeerId(), now);
         var vtable = std.testing.io.vtable.*;
         vtable.operate = Canceled.send;
         const io: std.Io = .{ .userdata = std.testing.io.userdata, .vtable = &vtable };
@@ -957,10 +957,10 @@ test "transport canceled step keeps its connections and canceled dial releases l
     vtable.operate = Canceled.send;
     const io: std.Io = .{ .userdata = std.testing.io.userdata, .vtable = &vtable };
     Canceled.calls = 0;
-    try std.testing.expectError(error.Canceled, node.transport.dialPeer(io, node.transport.localAddress(), node.transport.peerId(), try Now.read(io)));
+    try std.testing.expectError(error.Canceled, node.transport.dialPeer(io, node.transport.localAddress(), node.transport.engine.localPeerId(), try Now.read(io)));
     try std.testing.expectEqual(@as(u16, 0), node.transport.engine.registry.active_len);
     const now = try Now.read(std.testing.io);
-    for (0..3) |_| _ = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.peerId(), now);
+    for (0..3) |_| _ = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.engine.localPeerId(), now);
     var events: [8]Engine.Event = undefined;
     const result = support.step(&node.transport, io, &events, .{ .wait_max = .fromMilliseconds(0) });
     try std.testing.expect(result.cancelled);
@@ -978,7 +978,7 @@ test "established transport survives canceled output and recovers its lost paylo
     var server: Node = .{};
     try server.init(126);
     defer server.deinit();
-    const handle = try client.transport.dialPeer(std.testing.io, server.transport.localAddress(), server.transport.peerId(), try Now.read(std.testing.io));
+    const handle = try client.transport.dialPeer(std.testing.io, server.transport.localAddress(), server.transport.engine.localPeerId(), try Now.read(std.testing.io));
     var client_events: [8]Engine.Event = undefined;
     var server_events: [8]Engine.Event = undefined;
     var connected = false;
@@ -1019,9 +1019,9 @@ test "transport wait cancellation publishes existing events without flushing new
     try node.init(127);
     defer node.deinit();
     const now = try Now.read(std.testing.io);
-    const failed = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.peerId(), now);
+    const failed = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.engine.localPeerId(), now);
     try std.testing.expect(node.transport.engine.failSend(failed));
-    _ = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.peerId(), now);
+    _ = try node.transport.engine.dial(&node.transport.localAddress(), &node.transport.localAddress(), node.transport.engine.localPeerId(), now);
     var events: [4]Engine.Event = undefined;
     const result = support.advance(&node.transport, std.testing.io, .{ .now = now, .cancelled = true }, &events);
     try std.testing.expect(result.cancelled);
