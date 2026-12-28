@@ -112,6 +112,8 @@ pub const Negotiator = struct {
         /// `finishSelected` is sending the final response; the negotiation is released once QUIC has
         /// accepted it, or on failure.
         finishing_selected: bool = false,
+        /// The dialer's request slot owns the cursor, including after a partial write.
+        early_write: ?*stream_io.Outbox = null,
         /// Send progress through `out_buffer`.
         outbox: stream_io.Outbox = .{},
         /// Holds the bytes `outbox` is sending.
@@ -178,15 +180,18 @@ pub const Negotiator = struct {
         return count;
     }
 
-    /// Copies the bounded offer list; protocol strings must outlive negotiation.
+    /// Copies the offer list. Protocol strings must outlive negotiation. A single-offer
+    /// dialer may lend its write cursor until cancellation or outcome delivery. It must
+    /// resume any unfinished write itself after selection.
     pub fn beginOutbound(
         self: *Negotiator,
         engine: *Engine,
         conn: Handle,
         protocols: []const Protocol,
         now: types.Now,
-        options: struct { control: bool = false, timeout_ms: u64 = negotiate_timeout_ms },
+        options: struct { control: bool = false, timeout_ms: u64 = negotiate_timeout_ms, early_write: ?*stream_io.Outbox = null },
     ) Error!StreamHandle {
+        assert(options.early_write == null or protocols.len == 1);
         const timeout_ms = options.timeout_ms;
         const control = options.control;
         if (timeout_ms == 0) return error.InvalidLimits;
@@ -214,6 +219,7 @@ pub const Negotiator = struct {
         negotiation.finishing_selected = false;
         negotiation.inbox = .{};
         negotiation.outbox = .{};
+        negotiation.early_write = options.early_write;
         negotiation.outbox.queue(hello, false);
         self.begin(index);
         assert(negotiation.outbox.bytes.len == hello.len);
@@ -461,6 +467,22 @@ pub const Negotiator = struct {
         if (flushed != .done) {
             if (flushed == .yielded) self.markReady(index);
             return null;
+        }
+        if (negotiation.early_write) |outbox| {
+            // A peer can confirm or reject before granting more request credit.
+            const progress = outbox.pump(engine, negotiation.stream) catch |err| stopped: {
+                if (err != error.StreamStopped) return failStream(engine, negotiation, err);
+                // STOP_SENDING closes only the write side.
+                break :stopped .done;
+            };
+            switch (progress) {
+                .done => {
+                    outbox.* = .{};
+                    negotiation.early_write = null;
+                },
+                .yielded => self.markReady(index),
+                .blocked => {},
+            }
         }
         if (negotiation.selected != null) return readyResult(negotiation);
         const read = negotiation.inbox.fill(engine, negotiation.stream) catch |err| switch (err) {

@@ -24,6 +24,7 @@ const Client = @This();
 
 request: RequestState = .{},
 phase: ReqResp.RequestPhase = .negotiation,
+lazy: bool = false,
 timeouts: ReqResp.RequestOptions.Timeouts = .{},
 phase_deadline_ms: u64 = 0,
 response_budget: ResponseBudget = undefined,
@@ -97,13 +98,18 @@ fn sendRequest(owner: *ReqResp, engine: *Engine, router: *Router, slot: *Client,
         if (flushed == .yielded) owner.markReady(.outbound, index);
         return;
     }
+    slot.beginResponse(owner, now);
+    // Response bytes may have arrived while the request was still being written.
+    owner.markReady(.outbound, index);
+}
+
+fn beginResponse(slot: *Client, owner: *ReqResp, now: Now) void {
+    const request = &slot.request;
     request.io.payload = &.{};
     request.io.writer = undefined;
     slot.phase = .response;
     slot.response_budget = ResponseBudget.init(&now, slot.timeouts.response);
     slot.resetResponseDecoder(owner);
-    // Response bytes may have arrived while the request was still being written.
-    owner.markReady(.outbound, index);
 }
 
 fn readResponse(
@@ -234,6 +240,7 @@ pub const Start = struct {
     stream: Engine.StreamHandle,
     protocol: Protocol,
     request_ssz: []const u8,
+    lazy: bool,
     sink: []u8,
     timeouts: RequestOptions.Timeouts,
     protocol_chunks_max: u32,
@@ -245,6 +252,7 @@ pub fn start(self: *Client, input: *const Start, now: Now) void {
     assert(!self.conn_link.linked);
     self.* = .{
         .identity = input.identity,
+        .lazy = input.lazy,
         .protocol_chunks_max = input.protocol_chunks_max,
         .timeouts = input.timeouts,
         .phase_deadline_ms = now.deadlineMilliseconds(input.timeouts.negotiation),
@@ -259,6 +267,11 @@ pub fn start(self: *Client, input: *const Start, now: Now) void {
             .chunks_max = input.chunks_max,
         },
     };
+    if (input.lazy) {
+        const io = &self.request.io;
+        const bytes = if (input.protocol.info().request_max == 0) "" else codec.encodeRequest(input.request_ssz, io.scratch) catch unreachable;
+        io.outbox.queue(bytes, true);
+    }
 }
 
 pub fn negotiated(slot: *Client, owner: *ReqResp, engine: *Engine, router: *Router, index: u16, outcome: Router.Outcome, now: Now) void {
@@ -274,19 +287,23 @@ pub fn negotiated(slot: *Client, owner: *ReqResp, engine: *Engine, router: *Rout
                 slot.fail(owner, engine, router, index, .transport, now);
                 return;
             }
-            // A stream that is already gone fails on the slot's first write.
+            // QUIC may have retired both halves if the confirmation carried a final response.
             engine.bindStream(outcome.stream, .{ .owner = owner.options.routes.outbound, .row = index }) catch {};
             assert(ready.leftover.len <= request.io.read_buffer.len);
             @memcpy(request.io.read_buffer[0..ready.leftover.len], ready.leftover);
             request.io.buffered_start = 0;
             request.io.buffered_end = ready.leftover.len;
             request.io.fin_seen = ready.fin;
-            slot.phase = .request;
             owner.protocol_counters[@backingInt(request.protocol)].outgoing_opened +|= 1;
+            if (slot.lazy) {
+                if (request.io.outbox.idle()) return slot.beginResponse(owner, now);
+            } else {
+                request.io.writer = codec.ChunkWriter.initRequest(request.io.payload);
+                request.io.writing = request.protocol.info().request_max > 0;
+                if (!request.io.writing) request.io.outbox.queue("", true);
+            }
+            slot.phase = .request;
             slot.phase_deadline_ms = now.deadlineMilliseconds(slot.timeouts.request);
-            request.io.writer = codec.ChunkWriter.initRequest(request.io.payload);
-            request.io.writing = request.protocol.info().request_max > 0;
-            if (!request.io.writing) request.io.outbox.queue("", true);
         },
         .rejected => slot.fail(owner, engine, router, index, .negotiation_rejected, now),
         .failed => |failure| {

@@ -21,7 +21,7 @@ const statusBytes = harness.statusBytes;
 
 const Pair = harness.Pair;
 
-fn roundTrip(setup: *Pair, seed: u8) !void {
+fn roundTrip(setup: *Pair, seed: u8, options: reqresp.RequestOptions) !void {
     const request_ssz = statusBytes(seed);
     var sink: [ct.phase0.Status.fixed_size]u8 = undefined;
     _ = try setup.shared.client.control_reqresp.request(
@@ -31,7 +31,7 @@ fn roundTrip(setup: *Pair, seed: u8) !void {
         .status_v1,
         &request_ssz,
         &sink,
-        .{},
+        options,
         setup.shared.pair.now,
     );
     const reply = statusBytes(seed +% 1);
@@ -65,7 +65,7 @@ test "protocol stack round trips a status request through the collapsed host loo
     try setup.init(.{ .outbound_max = 4, .serving_max = 4 }, .{ .outbound_max = 4, .serving_max = 4 });
     defer setup.deinit();
 
-    try roundTrip(&setup, 5);
+    try roundTrip(&setup, 5, .{});
     try std.testing.expectEqual(@as(u16, 0), setup.shared.client.control_reqresp.pendingCounts().outbound);
     try std.testing.expectEqual(@as(u16, 0), setup.shared.server.control_reqresp.pendingCounts().inbound);
 }
@@ -79,7 +79,7 @@ test "protocol stack stream capture contains application framing exactly once" {
     capture.connected(setup.shared.handles.client, &setup.shared.pair.server_ctx.local_peer_id, support.server_address, support.client_address, .outbound);
     setup.shared.pair.client.stream_capture = &capture;
     defer setup.shared.pair.client.stream_capture = null;
-    try roundTrip(&setup, 5);
+    try roundTrip(&setup, 5, .{ .peer_protocols = setup.shared.server.router.capabilities().receive });
     const batch = capture.drain();
     try std.testing.expect(!batch.reset and !batch.pending);
     var alias: ?u64 = null;
@@ -127,7 +127,7 @@ test "protocol stack reclaims inbound sinks across more requests than it has slo
     defer setup.deinit();
 
     var seed: u8 = 0;
-    while (seed < 12) : (seed += 1) try roundTrip(&setup, seed);
+    while (seed < 12) : (seed += 1) try roundTrip(&setup, seed, .{});
     try std.testing.expectEqual(@as(u16, 0), setup.shared.server.control_reqresp.pendingCounts().inbound);
 }
 
@@ -193,7 +193,7 @@ test "protocol stack control wakeup includes negotiation after application quies
     try std.testing.expectEqual(@as(usize, 1), setup.shared.client.process(&setup.shared.pair.client, &.{}, setup.shared.pair.now, .{ .control = &events }).control);
     try std.testing.expect(events[0].failed.reason == .cancelled);
     setup.shared.server.closeApplications(&setup.shared.pair.server, setup.shared.pair.now);
-    try roundTrip(&setup, 7);
+    try roundTrip(&setup, 7, .{});
 }
 
 test "protocol stack preserves drained native stream events across a partial request sweep" {
@@ -793,5 +793,98 @@ test "protocol stack shutdown retains both instances terminals across graceful a
         try std.testing.expectEqual(@as(usize, 0), shared.client.control_reqresp.pump(&shared.pair.client, &shared.client.router, shared.pair.now, &controls));
         try std.testing.expectEqual(@as(u16, 0), shared.client.reqresp.pendingCounts().outbound);
         try std.testing.expectEqual(@as(u16, 0), shared.client.control_reqresp.pendingCounts().outbound);
+    }
+}
+
+test "lazy negotiation validates confirmation before delivering coalesced or split control responses" {
+    const multistream = @import("wire/multistream.zig");
+    const Case = enum { coalesced, split, rejected, mismatch, early_fin, reset, timeout, empty_response };
+    var setup: Pair = .{};
+    try setup.init(.{ .control_outbound_max = 1 }, .{});
+    defer setup.deinit();
+    for (0..10) |_| try setup.pumpOnce();
+    const shared = &setup.shared;
+    const pair = &shared.pair;
+    const owner = &shared.client.control_reqresp;
+    const ping: [8]u8 = @splat(3);
+    var sink: [32]u8 = undefined;
+    var events: [2]Event = undefined;
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case={s}\n", .{@tagName(case)});
+        const method: Protocol = if (case == .split) .metadata_v2 else .ping_v1;
+        const input: []const u8 = if (method == .ping_v1) &ping else "";
+        var options: reqresp.RequestOptions = .{ .timeouts = .{ .negotiation = .fromMilliseconds(10) } };
+        options.peer_protocols.insert(.{ .reqresp = method });
+        const handle = try owner.request(&pair.client, &shared.client.router, shared.handles.client, method, input, &sink, options, pair.now);
+        const stream = owner.outbound[handle.index].request.stream;
+        try std.testing.expectEqual(0, shared.processClient(.{ .control = &events }).control);
+        try pair.pump();
+        var storage: [8]Engine.Event = undefined;
+        const remote = for (pair.events(&pair.server, &storage)) |event| {
+            if (event == .stream_opened and event.stream_opened.id == stream.id) break event.stream_opened;
+        } else return error.TestUnexpectedResult;
+        var wire: [512]u8 = undefined;
+        const hello = try (try multistream.Dialer.init(method.id())).initialWrite(&wire);
+        const body: []const u8 = if (input.len == 0) "" else try codec.encodeRequest(input, wire[hello.len..]);
+        var received: [512]u8 = undefined;
+        const read = try pair.server.read(remote, &received);
+        try std.testing.expect(read.fin);
+        try std.testing.expectEqualSlices(u8, wire[0 .. hello.len + body.len], received[0..read.len]);
+
+        const response = @as([32]u8, @splat(9))[0..method.info().response_max];
+        const header = try multistream.encodeMessage(multistream.header, &wire);
+        const token = switch (case) {
+            .rejected => multistream.na,
+            .mismatch => Protocol.status_v1.id(),
+            else => method.id(),
+        };
+        const selection = try multistream.encodeMessage(token, wire[header.len..]);
+        const confirmed = header.len + selection.len;
+        const chunk = try codec.encodeChunk(0, null, response, wire[confirmed..]);
+        switch (case) {
+            .timeout => pair.advance(10),
+            .reset => pair.server.shutdown(remote, .write, 1),
+            else => {
+                const end = switch (case) {
+                    .early_fin => confirmed - 1,
+                    .empty_response => confirmed,
+                    else => confirmed + chunk.len,
+                };
+                var start: usize = 0;
+                if (case == .split) {
+                    for ([_]usize{ 2, confirmed - 1, confirmed + 2 }) |cut| {
+                        try std.testing.expectEqual(cut - start, try pair.server.write(remote, wire[start..cut], false));
+                        try pair.pump();
+                        try std.testing.expectEqual(0, shared.processClient(.{ .control = &events }).control);
+                        start = cut;
+                    }
+                }
+                try std.testing.expectEqual(end - start, try pair.server.write(remote, wire[start..end], true));
+            },
+        }
+        try pair.pump();
+        try std.testing.expectEqual(1, shared.processClient(.{ .control = &events }).control);
+        if (case == .coalesced or case == .split) {
+            try std.testing.expectEqualSlices(u8, response, events[0].chunk.bytes);
+            try std.testing.expect(owner.consume(&pair.client, &shared.client.router, handle, pair.now));
+            try std.testing.expectEqual(1, shared.processClient(.{ .control = &events }).control);
+            try std.testing.expectEqual(1, events[0].done.chunks);
+        } else {
+            const expected: reqresp.Failure = switch (case) {
+                .rejected => .negotiation_rejected,
+                .mismatch => .{ .negotiation_failed = .malformed },
+                .early_fin, .reset => .{ .negotiation_failed = .stream_closed },
+                .timeout => .timeout,
+                .empty_response => .empty_response,
+                else => unreachable,
+            };
+            const failed = events[0].failed;
+            try std.testing.expectEqualDeep(expected, failed.reason);
+            try std.testing.expectEqual(if (case == .empty_response) reqresp.RequestPhase.response else .negotiation, failed.phase.?);
+            try std.testing.expectEqual(case == .mismatch, failed.peer_fault != null);
+        }
+        try std.testing.expectEqual(0, owner.pendingCounts().outbound);
+        try std.testing.expectEqual(0, shared.client.router.negotiator.negotiatingCount());
+        try std.testing.expect(pair.client.route(stream) == null);
     }
 }

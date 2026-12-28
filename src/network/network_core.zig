@@ -296,7 +296,9 @@ pub const NetworkCore = struct {
         const snapshot = self.peer_manager.catalog.get(peer) orelse return error.StalePeer;
         const conn = snapshot.connection orelse return error.Disconnected;
         if (self.peer_manager.phase != .running) return error.Stopped;
-        return self.protocols.request(&self.transport.engine, conn, protocol, request, sink, options, now);
+        var request_options = options;
+        request_options.peer_protocols = if (snapshot.identify) |*info| info.protocols else .{};
+        return self.protocols.request(&self.transport.engine, conn, protocol, request, sink, request_options, now);
     }
     /// Releases the delivered response chunk and permits the next write into the sink.
     pub fn consumeResponse(self: *NetworkCore, request: rr.ReqResp.RequestHandle, now: Now) bool {

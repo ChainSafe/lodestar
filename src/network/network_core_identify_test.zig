@@ -122,3 +122,83 @@ test "identify local refusal retries after one second without resetting accepted
     try std.testing.expectEqual(.done, schedule.identify_state);
     try std.testing.expectEqualStrings("core", setup.client.peer_manager.catalog.get(peer).?.identify.?.agent.?.constSlice());
 }
+
+test "lazy negotiation sends the advertised application request and FIN before confirmation" {
+    const rr = @import("reqresp/root.zig");
+    const multistream = @import("wire/multistream.zig");
+    const method = rr.Protocol.blocks_by_root_v2;
+    const sink = try std.testing.allocator.alloc(u8, method.info().response_max);
+    defer std.testing.allocator.free(sink);
+    var setup: Setup = .{};
+    try setup.initOwners(&.{});
+    defer setup.deinit();
+    const window = 4096;
+    @import("quic/binding.zig").c.quiche_config_set_initial_max_stream_data_bidi_remote(setup.pair.server.config.ptr, window);
+    _ = try setup.pair.dial();
+    for (0..50) |_| try setup.step(0);
+    var snapshots: [4]t.Snapshot = undefined;
+    try std.testing.expectEqual(1, setup.client.peer_manager.snapshots(&snapshots));
+    const peer = snapshots[0];
+    var metadata = peer.identify.?;
+    try std.testing.expect(metadata.protocols.contains(.{ .reqresp = method }));
+    var roots: [4096]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(17);
+    random.random().bytes(&roots);
+    var expected: [5120]u8 = undefined;
+    const hello = try (try multistream.Dialer.init(method.id())).initialWrite(&expected);
+    const body = try rr.codec.encodeRequest(&roots, expected[hello.len..]);
+    const Case = enum { credit, rejected, stopped, confirmed, unadvertised };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case={s}\n", .{@tagName(case)});
+        const advertised = case != .unadvertised;
+        if (!advertised) {
+            metadata.protocols = .{};
+            metadata.protocols.insert(.{ .reqresp = .blocks_by_range_v2 });
+            try std.testing.expect(setup.client.peer_manager.catalog.updateIdentify(peer.peer, peer.connection.?, &metadata));
+        }
+        const handle = try setup.client.sendReqRespRequest(&peer.identity, method, &roots, sink, .{}, setup.pair.now);
+        _ = try setup.turn(&setup.client, .{});
+        try setup.pair.pump();
+        var events: [16]Engine.Event = undefined;
+        const remote = for (setup.pair.events(setup.pair.server, &events)) |event| {
+            if (event == .stream_opened) break event.stream_opened;
+        } else return error.TestUnexpectedResult;
+        var buffer: [5120]u8 = undefined;
+        var output: [1]rr.ReqResp.Event = undefined;
+        if (case == .rejected or case == .stopped or case == .confirmed) {
+            // The peer can decide from the offer alone while the send window is full.
+            if (case == .stopped) setup.pair.server.shutdown(remote, .read, 1);
+            const reply = if (case == .confirmed) hello else "\x13/multistream/1.0.0\n\x03na\n";
+            try std.testing.expectEqual(reply.len, try setup.pair.server.write(remote, reply, case != .confirmed));
+            try setup.pair.pump();
+            const result = try setup.turn(&setup.client, .{ .application = &output });
+            if (case != .confirmed) {
+                try std.testing.expectEqual(1, result.counts.application);
+                try std.testing.expect(output[0].failed.reason == .negotiation_rejected);
+                try std.testing.expectEqual(0, setup.client.protocols.reqresp.pendingCounts().outbound);
+                continue;
+            }
+            try std.testing.expectEqual(0, result.counts.application);
+            try std.testing.expectEqual(.request, setup.client.protocols.reqresp.outbound[handle.index].phase);
+        }
+        const first = try setup.pair.server.read(remote, &buffer);
+        try std.testing.expect(!first.fin);
+        try std.testing.expectEqual(if (advertised) @as(usize, window) else hello.len, first.len);
+        try std.testing.expectEqualSlices(u8, expected[0..first.len], buffer[0..first.len]);
+        if (advertised) {
+            // Reading grants more QUIC credit. Only the confirmed case has a protocol reply.
+            try setup.pair.pump();
+            _ = try setup.turn(&setup.client, .{});
+            try setup.pair.pump();
+            const last = try setup.pair.server.read(remote, &buffer);
+            try std.testing.expect(last.fin);
+            try std.testing.expectEqualSlices(u8, expected[first.len .. hello.len + body.len], buffer[0..last.len]);
+        }
+        try std.testing.expect(setup.client.cancelRequest(handle, setup.pair.now));
+        const result = try setup.turn(&setup.client, .{ .application = &output });
+        try std.testing.expectEqual(1, result.counts.application);
+        try std.testing.expect(output[0].failed.reason == .cancelled);
+        try std.testing.expectEqual(0, setup.client.protocols.reqresp.pendingCounts().outbound);
+        try std.testing.expectEqual(0, setup.client.protocols.router.negotiator.negotiatingCount());
+    }
+}
