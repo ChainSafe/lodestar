@@ -20,7 +20,6 @@ notification: union(enum) { none, pending: Event, borrowed_chunk } = .none,
 stream_owner: enum { router, protocol, closed } = .protocol,
 direction: types.Direction = .outbound,
 generation: u32 = 0,
-conn: Engine.ConnectionHandle = undefined,
 stream: Engine.StreamHandle = undefined,
 protocol: protocol_mod.Protocol = .status_v1,
 started_ms: u64 = 0,
@@ -104,9 +103,11 @@ pub fn terminate(self: *RequestState, engine: *Engine, router: *Router, event: E
     assert(event == .done or event == .served or event == .failed);
     self.completion = .{ .terminal = event };
     self.io.clear();
-    if (self.pendingEvent()) |pending| if (pending == .request) {
+    // The host must not start a request that has already ended, but it still needs a queued
+    // chunk or chunk_sent to settle the bytes it lent.
+    if (self.notification == .pending and self.notification.pending == .request) {
         self.notification = .none;
-    };
+    }
     const close_code = if (event == .failed) switch (event.failed.reason) {
         .timeout => constants.app_error_timeout,
         .invalid_response, .too_many_chunks, .unknown_context => constants.app_error_invalid_response,

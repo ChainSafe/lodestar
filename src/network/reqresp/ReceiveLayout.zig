@@ -39,18 +39,22 @@ pub fn init(policy: *const Policy, protocols: Protocol.Set) ReceiveLayout {
     var layout: ReceiveLayout = .{ .protocols = protocols, .slots_per_connection = protocols.len() * constants.MAX_CONCURRENT_REQUESTS, .entries = undefined };
     for (std.enums.values(Protocol)) |which| {
         const index = protocols.index(which) orelse continue;
-        const size = policy.requestMaxFor(which);
+        const request_size = policy.requestMaxFor(which);
         const response_size = if (which.isControl()) which.info().response_max else 0;
-        const scratch = codec.frameLengthMax(@min(constants.frame_uncompressed_max, @max(size, response_size, codec.error_message_max)));
-        const read = @max(handoff_max, @min(read_max, codec.header_max + codec.frameLengthMax(@min(size, constants.frame_uncompressed_max))));
+        const payload_max = @max(request_size, response_size, codec.error_message_max);
+        const frame_max = constants.frame_uncompressed_max;
+
+        const scratch = codec.frameLengthMax(@min(payload_max, frame_max));
+        const request_frame = codec.frameLengthMax(@min(request_size, frame_max));
+        const read = @max(handoff_max, @min(read_max, codec.header_max + request_frame));
         layout.entries[index] = .{
             .sink_offset = layout.sink_bytes,
             .io_offset = layout.io_bytes,
-            .sink_bytes = size,
+            .sink_bytes = request_size,
             .scratch_bytes = scratch,
             .read_bytes = read,
         };
-        layout.sink_bytes += constants.MAX_CONCURRENT_REQUESTS * size;
+        layout.sink_bytes += constants.MAX_CONCURRENT_REQUESTS * request_size;
         layout.io_bytes += constants.MAX_CONCURRENT_REQUESTS * (scratch + read);
     }
     return layout;
@@ -98,6 +102,7 @@ test "protocol subsets partition receive storage without duplicating buffers" {
             const slices = layout.buffers(index, sinks, arena);
             try std.testing.expectEqual(@intFromPtr(sinks.ptr) + sink_bytes, @intFromPtr(slices.sink.ptr));
             try std.testing.expectEqual(@intFromPtr(arena.ptr) + io_bytes, @intFromPtr(slices.scratch.ptr));
+            try std.testing.expectEqual(slices.scratch.ptr + slices.scratch.len, slices.read.ptr);
             sink_bytes += slices.sink.len;
             io_bytes += slices.scratch.len + slices.read.len;
         }
