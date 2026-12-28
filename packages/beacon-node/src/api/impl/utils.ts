@@ -48,7 +48,7 @@ export function notWhileSyncing(chain: IBeaconChain, syncState: SyncState): void
     case SyncState.Stalled: {
       const currentSlot = chain.clock.currentSlot;
       const headSlot = chain.forkChoice.getHead().slot;
-      // Regen also reads block roots of epoch starts before the head block (checkpoint state persistence)
+      // Caps how many empty epoch transitions a duty request may run on the main thread to dial the head state forward
       if (currentSlot - headSlot >= SLOTS_PER_HISTORICAL_ROOT - SLOTS_PER_EPOCH) {
         throw new NodeIsSyncing(`headSlot ${headSlot} currentSlot ${currentSlot}`);
       }

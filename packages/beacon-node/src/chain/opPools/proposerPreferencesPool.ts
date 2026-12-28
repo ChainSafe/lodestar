@@ -1,5 +1,5 @@
 import {RootHex, Slot, ValidatorIndex, gloas} from "@lodestar/types";
-import {toHex, toRootHex} from "@lodestar/utils";
+import {toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {persistDiff} from "./utils.js";
 
@@ -79,8 +79,7 @@ export class ProposerPreferencesPool {
   async toPersisted(db: IBeaconDb): Promise<void> {
     await persistDiff(
       db.proposerPreferences,
-      this.getAll().map((signed) => ({key: db.proposerPreferences.getId(signed), value: signed})),
-      toHex
+      this.getAll().map((signed) => ({key: db.proposerPreferences.getId(signed), value: signed}))
     );
   }
 }
