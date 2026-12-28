@@ -355,12 +355,13 @@ function getDataAvailabilityStatusForFork(fork: ForkName): DataAvailabilityStatu
 function computePostState(
   parentState: IBeaconStateView,
   signedBlock: SignedBeaconBlock,
-  fork: ForkName
+  fork: ForkName,
+  verifyStateRoot = true
 ): IBeaconStateView {
   return parentState.stateTransition(
     {block: signedBlock},
     {
-      verifyStateRoot: true,
+      verifyStateRoot,
       verifyProposer: true,
       executionPayloadStatus: ExecutionPayloadStatus.valid,
       dataAvailabilityStatus: getDataAvailabilityStatusForFork(fork),
@@ -620,7 +621,8 @@ export async function runGossipValidationTest(
           continue;
         }
 
-        const postState = computePostState(parentState, signedBlock, fork);
+        // Failed blocks have a wrong state root
+        const postState = computePostState(parentState, signedBlock, fork, !blockEntry.failed);
 
         if (blockEntry.failed) {
           // payload_status === "VALID" (filtered above)
