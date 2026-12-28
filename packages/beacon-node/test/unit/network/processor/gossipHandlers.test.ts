@@ -671,7 +671,10 @@ describe("getGossipHandlers", () => {
   );
 
   it("does not report the gossip peer when the payload of a block is invalid", async () => {
-    const {reportPeer, prune} = await runBeaconBlockProcessingError(denebConfig, BlockErrorCode.EXECUTION_ENGINE_INVALID);
+    const {reportPeer, prune} = await runBeaconBlockProcessingError(
+      denebConfig,
+      BlockErrorCode.EXECUTION_ENGINE_INVALID
+    );
 
     expect(reportPeer).not.toHaveBeenCalled();
     expect(prune).toHaveBeenCalledOnce();
@@ -1382,7 +1385,6 @@ describe("execution payload bid gossip", () => {
         config,
         logger,
         metrics: null,
-        core: {reportPeer: vi.fn()} as unknown as INetworkCore,
         events: new NetworkEventBus(),
         aggregatorTracker: {} as AggregatorTracker,
       },
@@ -1395,6 +1397,7 @@ describe("execution payload bid gossip", () => {
       topic: {boundary: {fork: ForkName.gloas, epoch: 0}, type: GossipType.execution_payload_bid},
       peerIdStr: "16Uiu2HAmTestGossipPeer" as PeerIdStr,
       seenTimestampSec: Date.now() / 1000,
+      reportPeer: vi.fn(),
     });
 
     expect(validateGossipExecutionPayloadBid).toHaveBeenCalledOnce();

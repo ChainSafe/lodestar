@@ -1,4 +1,5 @@
 import {PrivateKey} from "@libp2p/interface";
+import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {ENR} from "@chainsafe/enr";
 import {BeaconConfig} from "@lodestar/config";
 import bindings from "@lodestar/native";
@@ -15,9 +16,12 @@ import {
 import {ATTESTATION_SUBNET_COUNT} from "@lodestar/params";
 import {computeEpochAtSlot, getCurrentSlot} from "@lodestar/state-transition";
 import {Status} from "@lodestar/types";
+import {CustodyConfig} from "../../../util/dataColumns.js";
 import {computeGossipPeerScoreParams} from "../../gossip/scoringParameters.js";
 import {parseGossipTopic} from "../../gossip/topic.js";
+import {NetworkConfig} from "../../networkConfig.js";
 import {NetworkOptions} from "../../options.js";
+import {computeNodeId} from "../../subnets/interface.js";
 import {NativePeerAddress, parseNativeEndpoint, parseNativePeerAddress} from "./addresses.js";
 import {NativeNetworkError, NativeNetworkErrorCode, nativeInteger} from "./errors.js";
 import {validateNativeOptions} from "./options.js";
@@ -170,7 +174,12 @@ function validateChainConfig(config: BeaconConfig): void {
   nativeInteger(config.forkBoundariesAscendingEpochOrder.length, "fork boundaries", 64, 1);
 }
 
-function gossipScore(config: BeaconConfig, genesisTime: number, activeValidatorCount: number): NativeGossipScoreParams {
+function gossipScore(
+  networkConfig: NetworkConfig,
+  genesisTime: number,
+  activeValidatorCount: number
+): NativeGossipScoreParams {
+  const {config} = networkConfig;
   const currentSlot = getCurrentSlot(config, genesisTime);
   const {
     IPColocationFactorWeight = 0,
@@ -179,7 +188,7 @@ function gossipScore(config: BeaconConfig, genesisTime: number, activeValidatorC
     topicScoreCap = 0,
     topics: byTopic = {},
   } = computeGossipPeerScoreParams({
-    config,
+    networkConfig,
     eth2Context: {activeValidatorCount, currentSlot, currentEpoch: computeEpochAtSlot(currentSlot)},
   });
   const topics: Partial<Record<NativeTopicKind, NativeTopicScoreParams>> = {};
@@ -213,6 +222,12 @@ export function createNativeConfig(
     throw new NativeNetworkError({code: NativeNetworkErrorCode.CONFIGURATION, resource: "secp256k1 identity required"});
   nativeInteger(activeValidatorCount, "active validators", Number.MAX_SAFE_INTEGER, 1);
   const listeners = nativeListeners(opts.localMultiaddrs, true);
+  const nodeId = computeNodeId(peerIdFromPrivateKey(key));
+  const networkConfig: NetworkConfig = {
+    nodeId,
+    config,
+    custodyConfig: new CustodyConfig({nodeId, config, initialCustodyGroupCount: custodyGroupCount}),
+  };
   const application: Omit<NativeApplicationConfig, "logLevel"> = {
     traceGossip: opts.native?.traceGossip,
     ...(opts.xrayAddress ? {xray: {address: opts.xrayAddress, waitForAttach: opts.xrayWaitForAttach ?? false}} : {}),
@@ -250,7 +265,7 @@ export function createNativeConfig(
     },
     gossipPolicy: {
       topicConcurrency: opts.maxGossipTopicConcurrency,
-      score: gossipScore(config, genesisTime, activeValidatorCount),
+      score: gossipScore(networkConfig, genesisTime, activeValidatorCount),
     },
     identitySecretKey: Uint8Array.from(key.raw),
   };
