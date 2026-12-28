@@ -162,7 +162,7 @@ test "transport send failure releases lookup call ownership" {
         try pair.init(setup_io.io(), 1_000, true);
         defer pair.deinit();
         try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
-        try std.testing.expectEqual(@as(usize, 1), try pair.transport_a.startLookup(pair.record_b.node_id, null, null));
+        try std.testing.expectEqual(@as(usize, 1), try pair.transport_a.engine.startLookup(pair.record_b.node_id, null, null));
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
         const result = try pair.transport_a.advance(faults.io(), 1, null);
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
@@ -189,7 +189,7 @@ test "transport drains outbound after a local receive failure" {
     try pair.init(setup_io.io(), 1_000, true);
     defer pair.deinit();
     try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
-    try std.testing.expectEqual(@as(usize, 1), try pair.transport_a.startLookup(pair.record_b.node_id, null, null));
+    try std.testing.expectEqual(@as(usize, 1), try pair.transport_a.engine.startLookup(pair.record_b.node_id, null, null));
     var host: fault_io = .{ .base = setup_io.io() };
     const result = try pair.transport_a.advance(host.io(), 1, error.SystemResources);
     try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);
@@ -300,7 +300,7 @@ test "transport preserves challenge resends, admission, and handshake delivery" 
     try std.testing.expect(authenticated.datagram.accepted == .request);
 }
 
-test "transport seeds once and leaves sockets with the caller if seeding fails" {
+test "transport starts a call without drawing entropy" {
     const enr = @import("identity/enr.zig");
     var setup_io: test_support.ManualIo = .{};
     const key = try test_support.keyPair(1);
@@ -308,20 +308,18 @@ test "transport seeds once and leaves sockets with the caller if seeding fails" 
     var owned = true;
     defer if (owned) sockets.close(setup_io.io());
     const record = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
+    var engine: Engine = undefined;
+    try engine.init(std.testing.allocator, key, record, .{ .ip_mode = sockets.mode() }, &test_support.seed(1));
+    defer engine.deinit(std.testing.allocator);
     var transport: Transport = undefined;
-    var failure = fault_io{ .base = setup_io.io(), .entropy = .{} };
-    try std.testing.expectError(error.EntropyUnavailable, transport.init(std.testing.allocator, failure.io(), sockets, key, record, .{}));
-    try std.testing.expectEqual(@as(usize, 1), failure.entropy_calls);
-    try std.testing.expect(setup_io.sockets[0]);
-    var success = fault_io{ .base = setup_io.io() };
-    try transport.init(std.testing.allocator, success.io(), sockets, key, record, .{});
+    transport.init(&engine, sockets);
     owned = false;
-    defer transport.deinit(std.testing.allocator, setup_io.io());
-    try std.testing.expectEqual(@as(usize, 1), success.entropy_calls);
+    defer transport.deinit(setup_io.io());
+    var counting = fault_io{ .base = setup_io.io() };
     const remote_key = try test_support.keyPair(2);
     const remote = try enr.Record.initTrusted(&remote_key, 1, address4(203, 2, 1, 1, 9000));
-    try transport.startCall(success.io(), endpoint(&remote), &remote, &.{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = record.sequence } }, 0);
-    try std.testing.expectEqual(@as(usize, 1), success.entropy_calls);
+    try transport.startCall(counting.io(), endpoint(&remote), &remote, &.{ .ping = .{ .request_id = try .init(&.{1}), .enr_sequence = record.sequence } }, 0);
+    try std.testing.expectEqual(@as(usize, 0), counting.entropy_calls);
     try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&transport.engine.calls));
     try std.testing.expectEqual(@as(usize, 1), transport.engine.expire(1_000));
 }
