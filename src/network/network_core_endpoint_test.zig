@@ -76,8 +76,8 @@ test "address-less discovery learns from ten authenticated prefixes and updates 
     var node: NetworkCore = undefined;
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
     defer node.deinit(std.testing.io);
-    const policy = node.discovery.?.transport.engine.config.address_votes;
-    try std.testing.expect(policy[0].enabled and !policy[1].enabled);
+    const votes = &node.discovery.?.transport.engine.votes.?.tables;
+    try std.testing.expect(votes[0].policy.enabled and !votes[1].policy.enabled);
     try std.testing.expect(node.localRecord().?.ip4 == null);
     const initial = node.localRecord().?.sequence;
     try peers.observe(&node, 9, 1);
@@ -90,7 +90,7 @@ test "address-less discovery learns from ten authenticated prefixes and updates 
     try std.testing.expectEqual(node.transport.localAddress().port(), learned.quic.?);
     try std.testing.expectEqual(initial + 1, node.localRecord().?.sequence);
     const identify = node.protocols.identify.local;
-    try std.testing.expect(identify.address_count > 0);
+    try std.testing.expect(!identify.addresses.empty());
     try peers.observe(&node, 10, 3);
     try std.testing.expectEqual(initial + 1, node.localRecord().?.sequence);
     var intent = core_test.intent(&node, &.{});
@@ -168,10 +168,10 @@ test "core constructs complete dual-family Identify with existing address preced
         try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
         defer node.deinit(std.testing.io);
         const local = node.protocols.identify.local;
-        try std.testing.expectEqualStrings("complete", local.agent.slice());
-        try std.testing.expectEqual(@as(u8, if (case == 3) 0 else 2), local.address_count);
-        for (local.addresses[0..local.address_count], 0..) |encoded, family| {
-            const addr = (try Multiaddr.decode(encoded.bytes[0..encoded.len])).address;
+        try std.testing.expectEqualStrings("complete", local.agent.constSlice());
+        try std.testing.expectEqual(@as(usize, if (case == 3) 0 else 2), local.addresses.constSlice().len);
+        for (local.addresses.constSlice(), 0..) |encoded, family| {
+            const addr = (try Multiaddr.decode(encoded.constSlice())).address;
             const expected = switch (case) {
                 0 => node.transport.sockets.localAddresses()[family].?,
                 1 => explicit[family],

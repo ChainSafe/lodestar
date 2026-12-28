@@ -10,11 +10,11 @@ test "identify advertises each usable bound address despite another wildcard fam
     const address: types.Address = .{ .ip6 = .{ .octets = std.Io.net.Ip6Address.loopback(9000).bytes, .port = 9000 } };
     const bound = [2]?types.Address{ .{ .ip4 = .{ .octets = @splat(0), .port = 9000 } }, address };
     const local = try (identify.Handler.Options{}).makeLocal(&peer, &bound);
-    try std.testing.expectEqual(@as(u8, 1), local.address_count);
+    try std.testing.expectEqual(1, local.addresses.constSlice().len);
     var encoded: [multiaddr.binary_length_max]u8 = undefined;
     const expected = try (multiaddr.Multiaddr{ .address = address }).encode(&encoded);
-    const retained = local.addresses[0];
-    try std.testing.expectEqualSlices(u8, expected, retained.bytes[0..retained.len]);
+    const retained = local.addresses.constSlice()[0];
+    try std.testing.expectEqualSlices(u8, expected, retained.constSlice());
 }
 
 test "identify local construction copies explicit text and address intent" {
@@ -29,16 +29,16 @@ test "identify local construction copies explicit text and address intent" {
     const local = try opts.makeLocal(&peer, &bound);
     agent[0] = 'x';
     addresses[0].ip4.port = 19999;
-    try std.testing.expectEqualStrings("old", local.agent.slice());
-    try std.testing.expectEqual(@as(u8, 2), local.address_count);
-    const retained = local.addresses[0];
-    const decoded = try multiaddr.Multiaddr.decode(retained.bytes[0..retained.len]);
+    try std.testing.expectEqualStrings("old", local.agent.constSlice());
+    try std.testing.expectEqual(2, local.addresses.constSlice().len);
+    const retained = local.addresses.constSlice()[0];
+    const decoded = try multiaddr.Multiaddr.decode(retained.constSlice());
     try std.testing.expectEqual(@as(u16, 19001), decoded.address.port());
     var encoded: [identify.codec.encoded_frame_max]u8 = undefined;
     const frame = try local.encode(.{}, null, &encoded);
     var decoder = identify.codec.Decoder.init(&peer);
     try decoder.feed(frame, true);
-    try std.testing.expectEqualStrings("old", decoder.result().?.agent.?.slice());
+    try std.testing.expectEqualStrings("old", decoder.result().?.agent.?.constSlice());
 }
 
 test "identify options validate the same capacities text and addresses as construction" {
@@ -48,7 +48,7 @@ test "identify options validate the same capacities text and addresses as constr
     const valid: identify.Handler.Options = .{ .addresses = addresses[0..8] };
     try valid.validate();
     const accepted = try valid.makeLocal(&peer, &bound);
-    try std.testing.expectEqual(@as(u8, 8), accepted.address_count);
+    try std.testing.expectEqual(8, accepted.addresses.constSlice().len);
     addresses[0].ip4.port = 0;
     const Case = struct { options: identify.Handler.Options, err: identify.Handler.Options.Error };
     for ([_]Case{

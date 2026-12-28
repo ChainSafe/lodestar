@@ -474,14 +474,14 @@ test "identify advertisement follows committed endpoints and rejected updates pr
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
     defer node.deinit(std.testing.io);
     const initial = node.protocols.identify.local;
-    const address = try Multiaddr.decode(initial.addresses[0].bytes[0..initial.addresses[0].len]);
+    const address = try Multiaddr.decode(initial.addresses.constSlice()[0].constSlice());
     try std.testing.expectEqual(node.transport.localAddress(), address.address);
     var endpoints = node.advertisementEndpoints().?;
     endpoints.quic = 443;
     const now = node.last_now;
     try std.testing.expect(try updateLocalWithEndpoints(&node, &node.peer_manager.local, node.fork_schedule, endpoints, now));
     const updated = node.protocols.identify.local;
-    const next = try Multiaddr.decode(updated.addresses[0].bytes[0..updated.addresses[0].len]);
+    const next = try Multiaddr.decode(updated.addresses.constSlice()[0].constSlice());
     try std.testing.expectEqual(@as(u16, 443), next.address.port());
     endpoints.quic = 0;
     try std.testing.expectError(error.InvalidAdvertisement, updateLocalWithEndpoints(&node, &node.peer_manager.local, node.fork_schedule, endpoints, now));

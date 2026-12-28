@@ -537,12 +537,13 @@ test "identify catalog metadata copies only to current full peer and transport g
     try std.testing.expect(c.updateStatus(ref, first, &.{}, 0));
     var events: [1]t.Event = undefined;
     try std.testing.expectEqual(@as(usize, 1), c.pollEvents(&events));
-    var metadata: identify.Metadata = .{ .agent = try .init("stock") };
+    var metadata: identify.Metadata = .{ .agent = .{} };
+    try metadata.agent.?.appendSlice("stock");
     try std.testing.expect(c.updateIdentify(ref, first, &metadata));
-    metadata.agent.?.bytes[0] = 'x';
+    metadata.agent.?.buffer[0] = 'x';
     try std.testing.expectEqual(@as(usize, 1), c.pollEvents(&events));
     try std.testing.expectEqual(.updated, std.meta.activeTag(events[0]));
-    try std.testing.expectEqualStrings("stock", events[0].updated.identify.?.agent.?.slice());
+    try std.testing.expectEqualStrings("stock", events[0].updated.identify.?.agent.?.constSlice());
     _ = admit(&c, &remote, replacement, .outbound, 1).admitted;
     try std.testing.expect(c.get(ref).?.identify == null);
     try std.testing.expect(!c.updateIdentify(ref, first, &metadata));
