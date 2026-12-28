@@ -38,10 +38,10 @@ test "identify protocol integration completes both directions with zero applicat
     var counts = client.process(&pair.client, &.{}, pair.now, .{ .identify = &results });
     try std.testing.expectEqual(@as(usize, 1), counts.identify);
     try std.testing.expectEqual(.success, std.meta.activeTag(results[0].outcome));
-    try std.testing.expectEqualStrings("server", results[0].outcome.success.agent.?.slice());
+    try std.testing.expectEqualStrings("server", results[0].outcome.success.agent.?.constSlice());
     counts = server.process(&pair.server, &.{}, pair.now, .{ .identify = &results });
     try std.testing.expectEqual(@as(usize, 1), counts.identify);
-    try std.testing.expectEqualStrings("client", results[0].outcome.success.agent.?.slice());
+    try std.testing.expectEqualStrings("client", results[0].outcome.success.agent.?.constSlice());
     counts = client.process(&pair.client, &.{}, pair.now, .{ .identify = &results });
     try std.testing.expectEqual(@as(usize, 0), counts.identify);
     try client.identify.start(&client.router, &pair.client, .{ .index = 0, .generation = 1 }, handles.client, pair.now);
@@ -141,7 +141,8 @@ test "identify blocked responder finishes immutable advertisement while new requ
     const length = inbound.outbox.bytes.len;
     @memcpy(retained[0..length], inbound.outbox.bytes);
     const deadline = inbound.deadline;
-    server.identify.local.agent = try .init("new");
+    server.identify.local.agent = .{};
+    try server.identify.local.agent.appendSlice("new");
     try server.identify.local.setAddresses(&.{.{ .ip4 = .{ .octets = .{ 127, 0, 0, 1 }, .port = 19001 } }});
     var active = server.router.capabilities();
     active.receive = .{};
@@ -161,7 +162,7 @@ test "identify blocked responder finishes immutable advertisement while new requ
     }
     try std.testing.expect(completed);
     try std.testing.expectEqual(.success, std.meta.activeTag(results[0].outcome));
-    try std.testing.expectEqualStrings("old", results[0].outcome.success.agent.?.slice());
+    try std.testing.expectEqualStrings("old", results[0].outcome.success.agent.?.constSlice());
     try std.testing.expect(results[0].outcome.success.protocols.contains(.{ .reqresp = .ping_v1 }));
     try client.identify.start(&client.router, &pair.client, .{ .index = 0, .generation = 1 }, handles.client, pair.now);
     completed = false;
@@ -175,6 +176,6 @@ test "identify blocked responder finishes immutable advertisement while new requ
     }
     try std.testing.expect(completed);
     try std.testing.expectEqual(.success, std.meta.activeTag(results[0].outcome));
-    try std.testing.expectEqualStrings("new", results[0].outcome.success.agent.?.slice());
+    try std.testing.expectEqualStrings("new", results[0].outcome.success.agent.?.constSlice());
     try std.testing.expectEqual(1, results[0].outcome.success.protocols.bits.count());
 }
