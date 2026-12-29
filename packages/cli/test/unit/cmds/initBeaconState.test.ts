@@ -10,12 +10,17 @@ import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {BeaconStateAllForks, computeAnchorCheckpoint, computeWeakSubjectivityPeriod} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
-import {toRootHex} from "@lodestar/utils";
+import {fetch, toRootHex} from "@lodestar/utils";
 import {initBeaconState} from "../../../src/cmds/beacon/initBeaconState.js";
 import {BeaconArgs} from "../../../src/cmds/beacon/options.js";
 import {StateInitializationErrorCode} from "../../../src/cmds/beacon/stateInitialization/errors.js";
 import {GlobalArgs} from "../../../src/options/globalOptions.js";
 import {getMockedLogger} from "../../utils/loggerMock.js";
+
+vi.mock("@lodestar/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@lodestar/utils")>()),
+  fetch: vi.fn(),
+}));
 
 type Fixture = {state: BeaconStateAllForks; bytes: Uint8Array; file: string};
 type AnchorSummary = {slot: number; stateRoot: string; isFinalized: boolean};
@@ -122,14 +127,18 @@ describe("initBeaconState", () => {
   }
 
   // Reduce the result to a summary, a failing assertion would otherwise try to print the whole state
-  async function init(db: BeaconDb, args: Partial<BeaconArgs & GlobalArgs>): Promise<AnchorSummary> {
+  async function init(
+    db: BeaconDb,
+    args: Partial<BeaconArgs & GlobalArgs>,
+    logger = getMockedLogger()
+  ): Promise<AnchorSummary> {
     const {anchorState, isFinalized} = await initBeaconState(
       {network: "dev", ...args} as BeaconArgs & GlobalArgs,
       fixturesDir,
       path.join(fixturesDir, "pubkeys"),
       config,
       db,
-      getMockedLogger()
+      logger
     );
     return {slot: anchorState.slot, stateRoot: toRootHex(anchorState.hashTreeRoot()), isFinalized};
   }
@@ -327,5 +336,16 @@ describe("initBeaconState", () => {
     await expect(init(db, {forceCheckpointSync: true})).rejects.toMatchObject({
       type: {code: StateInitializationErrorCode.INVALID_CHECKPOINT_SOURCE},
     });
+  });
+
+  it("only logs the server if checkpointState is a URL", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(new Uint8Array(checkpointFresh.bytes)));
+    const logger = getMockedLogger();
+
+    await init(await createDb(), {checkpointState: "https://example.com/s3cr3t/state.ssz?key=s3cr3t"}, logger);
+
+    const checkpointState = "https://example.com";
+    expect(logger.info).toHaveBeenCalledWith("Loading checkpoint state", {checkpointState});
+    expect(logger.info).toHaveBeenCalledWith("Loaded checkpoint state", {checkpointState, size: expect.any(String)});
   });
 });

@@ -77,4 +77,29 @@ describe("getSignersFromArgs / external signer fetch", () => {
       }
     );
   });
+
+  it("only prints the server of the signer URLs", async () => {
+    const args = {
+      ...baseArgs,
+      "externalSigner.urls": ["http://user:s3cr3t@signer1:9000", "http://signer2:9000/s3cr3t?key=s3cr3t"],
+    };
+    const pk = pubkeyHex(0);
+    externalSignerGetKeysMock.mockResolvedValueOnce([pk]).mockResolvedValueOnce([pk]);
+
+    await getSignersFromArgs(args, network, {logger, signal});
+
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(expect.any(String), {
+      pubkey: pk,
+      firstUrl: "http://signer1:9000",
+      duplicateUrl: "http://signer2:9000",
+    });
+
+    externalSignerGetKeysMock.mockRejectedValue(new Error("Unauthorized"));
+
+    await expect(getSignersFromArgs(args, network, {logger, signal})).rejects.toThrow(
+      "Failed to fetch pubkeys from external signer(s):\n" +
+        "  http://signer1:9000: Unauthorized\n" +
+        "  http://signer2:9000: Unauthorized\n"
+    );
+  });
 });

@@ -2,7 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import tmp from "tmp";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
-import {readFile, writeFile600Perm} from "../../../src/util/file.js";
+import {fetch} from "@lodestar/utils";
+import {
+  downloadFile,
+  downloadOrLoadFile,
+  readFile,
+  toPrintablePathOrUrl,
+  writeFile600Perm,
+} from "../../../src/util/file.js";
+
+vi.mock("@lodestar/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@lodestar/utils")>()),
+  fetch: vi.fn(),
+}));
 
 describe("writeFile600Perm", () => {
   let tmpDir: tmp.DirResult;
@@ -129,4 +141,31 @@ describe("writeFile600Perm", () => {
     const fd = openSpy.mock.results[0].value;
     expect(() => fs.fstatSync(fd)).toThrow(expect.objectContaining({code: "EBADF"}));
   });
+});
+
+describe("download errors", () => {
+  it("only print the server of the URL", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(null, {status: 401, statusText: "Unauthorized"}));
+    const url = "https://example.com/s3cr3t/state.ssz?key=s3cr3t";
+    const error = new Error("Failed to download file from https://example.com: 401 Unauthorized");
+
+    await expect(downloadOrLoadFile(url)).rejects.toThrow(error);
+    await expect(downloadFile(path.join(tmp.tmpdir, "lodestar-not-downloaded"), url)).rejects.toThrow(error);
+  });
+});
+
+describe("toPrintablePathOrUrl", () => {
+  const testCases: {value: string; expected: string}[] = [
+    {value: "https://user:pa%ss@example.com:8080/key/state.ssz?key=1", expected: "https://example.com:8080"},
+    {value: "HTTPS://example.com/key/state.ssz", expected: "https://example.com"},
+    {value: "/data/state.ssz", expected: "/data/state.ssz"},
+    {value: "C:\\data\\state.ssz", expected: "C:\\data\\state.ssz"},
+    {value: "http://%zz/state.ssz", expected: "http://%zz/state.ssz"},
+  ];
+
+  for (const {value, expected} of testCases) {
+    it(value, () => {
+      expect(toPrintablePathOrUrl(value)).toBe(expected);
+    });
+  }
 });

@@ -9,7 +9,7 @@ import {
 import {formatBytes, toRootHex} from "@lodestar/utils";
 import {getGenesisFileUrl, getGenesisStateRoot} from "../../../networks/index.js";
 import {defaultNetwork} from "../../../options/globalOptions.js";
-import {downloadOrLoadFile} from "../../../util/index.js";
+import {downloadOrLoadFile, toPrintablePathOrUrl} from "../../../util/index.js";
 import {StateInitializationError, StateInitializationErrorCode} from "./errors.js";
 import {StateInitialization, StateInitializationOptions, StatePreparationContext} from "./types.js";
 import {assertAnchorStateForkMatchesConfig} from "./validation.js";
@@ -25,7 +25,7 @@ export async function prepareGenesisInitialization(
       "Failed to initialize beacon state, please provide a genesis state file or use checkpoint sync"
     );
   }
-  logger.info("Loading genesis state", {genesisStateFile: source});
+  logger.info("Loading genesis state", {genesisStateFile: toPrintablePathOrUrl(source)});
   const bytes = await downloadOrLoadFile(source);
   const stateBytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   logger.info("Loaded genesis state", {size: formatBytes(stateBytes.length)});
