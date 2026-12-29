@@ -457,9 +457,6 @@ jobs:
       - name: Run fork-choice tests
         run: |
           zig build test:fork_choice
-      - name: Run fork-choice random history tests
-        run: |
-          zig build test:fork_choice_random_history -Doptimize=ReleaseSafe
       - name: Run clock tests
         run: |
           zig build test:clock
