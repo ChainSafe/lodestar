@@ -477,6 +477,21 @@ pub const RootContext = struct {
 pub const RootIndexMap = std.HashMapUnmanaged(Root, BlockIndex, RootContext, 80);
 pub const PayloadIndexMap = std.HashMapUnmanaged(Root, PayloadIndex, RootContext, 80);
 
+/// What the store keeps of a block `prune` dropped that was imported after the finalized block.
+/// The spec store keeps every block, so a vote for such a block still replaces the validator's
+/// earlier vote. A proto-array store keeps these blocks until a block imported after them is
+/// finalized, and the store forgets them at the same point.
+pub const PrunedBlock = struct {
+    slot: Slot,
+    /// Root of the checkpoint block of the block's own epoch, null if an earlier prune dropped it.
+    target_root: ?Root,
+    payload_known: bool,
+    /// How many of the kept blocks were imported before this one.
+    kept_before: BlockIndex,
+};
+
+pub const PrunedBlockMap = std.HashMapUnmanaged(Root, PrunedBlock, RootContext, 80);
+
 pub const Store = struct {
     allocator: Allocator,
     config: *const BeaconConfig,
@@ -491,6 +506,7 @@ pub const Store = struct {
     equivocating_indices: std.bit_set.Dynamic,
     blocks: std.MultiArrayList(Block),
     index_by_root: RootIndexMap,
+    pruned_blocks: PrunedBlockMap,
     /// Delivered payloads in delivery order, so a payload's parent has a smaller index.
     payloads: std.MultiArrayList(Payload),
     /// Every payload with a non-zero hash. A zero hash names no payload, so a payload delivered
@@ -643,6 +659,7 @@ pub const Store = struct {
             .equivocating_indices = .{},
             .blocks = .empty,
             .index_by_root = .empty,
+            .pruned_blocks = .empty,
             .payloads = .empty,
             .payload_by_hash = .empty,
             .ptc_votes = .empty,
@@ -748,6 +765,7 @@ pub const Store = struct {
         self.payload_by_hash.deinit(self.allocator);
         self.payloads.deinit(self.allocator);
         self.index_by_root.deinit(self.allocator);
+        self.pruned_blocks.deinit(self.allocator);
         self.blocks.deinit(self.allocator);
         self.equivocating_indices.deinit(self.allocator);
         self.* = undefined;
@@ -1288,8 +1306,13 @@ pub const Store = struct {
             }
         }
         if (target.epoch != computeEpochAtSlot(data.slot)) return error.AttestationTargetEpochSlotMismatch;
+        const block = self.blockIndex(data.beacon_block_root) orelse {
+            const pruned = self.pruned_blocks.get(data.beacon_block_root) orelse {
+                return if (self.hasBlock(target.root)) error.UnknownAttestationBlock else error.UnknownAttestationTarget;
+            };
+            return self.validatePrunedVote(pruned, data);
+        };
         if (!self.hasBlock(target.root)) return error.UnknownAttestationTarget;
-        const block = self.blockIndex(data.beacon_block_root) orelse return error.UnknownAttestationBlock;
         const block_slot = self.blockSlot(block);
         if (block_slot > data.slot) return error.AttestationForFutureBlock;
         if (self.config.forkSeq(data.slot).gte(.gloas)) {
@@ -1303,6 +1326,23 @@ pub const Store = struct {
         if (!std.mem.eql(u8, &self.blockRoot(checkpoint_block), &target.root)) return error.AttestationTargetNotInChain;
     }
 
+    /// The checks of `validateOnAttestation` for a vote on a block in `pruned_blocks`.
+    fn validatePrunedVote(self: *const Store, pruned: PrunedBlock, data: *const AttestationData) Error!void {
+        const target = data.target;
+        if (!self.hasBlock(target.root) and !self.pruned_blocks.contains(target.root)) return error.UnknownAttestationTarget;
+        if (pruned.slot > data.slot) return error.AttestationForFutureBlock;
+        if (self.config.forkSeq(data.slot).gte(.gloas)) {
+            if (data.index != 0 and data.index != 1) return error.InvalidAttestationIndex;
+            if (pruned.slot == data.slot and data.index != 0) return error.SameSlotFullVote;
+            if (data.index == 1 and !pruned.payload_known) return error.AttestationPayloadNotVerified;
+        }
+        const expected_target = if (target.epoch > computeEpochAtSlot(pruned.slot))
+            data.beacon_block_root
+        else
+            pruned.target_root orelse return error.AttestationTargetNotInChain;
+        if (!std.mem.eql(u8, &expected_target, &target.root)) return error.AttestationTargetNotInChain;
+    }
+
     /// Spec `on_attestation` for an attestation the caller already indexed and verified against
     /// the target checkpoint state.
     pub fn onAttestation(self: *Store, attestation: AnyIndexedAttestation, is_from_block: bool) !void {
@@ -1312,7 +1352,7 @@ pub const Store = struct {
 
     pub fn onAttestationData(self: *Store, data: *const AttestationData, indices: []const ValidatorIndex, is_from_block: bool) !void {
         try self.validateOnAttestation(data, is_from_block);
-        const block = self.blockIndex(data.beacon_block_root).?;
+        const block = self.blockIndex(data.beacon_block_root) orelse NO_BLOCK;
         const message: LatestMessage = .{
             .slot = data.slot,
             .block = block,
@@ -1341,7 +1381,8 @@ pub const Store = struct {
         if (self.distinct_votes.needsCompaction()) {
             try self.distinct_votes.compact(self.allocator, &.{ self.latest_votes.items, self.queued_votes.items, self.head_cache.applied_votes.items });
         }
-        return self.distinct_votes.getOrInsert(self.allocator, message, nodeId(head_mod.supportedNode(self, message)));
+        const node = if (message.block == NO_BLOCK) NO_NODE else nodeId(head_mod.supportedNode(self, message));
+        return self.distinct_votes.getOrInsert(self.allocator, message, node);
     }
 
     /// Spec `update_latest_messages` for one validator. Before Gloas the epoch of `message.slot`
@@ -1854,7 +1895,8 @@ pub const Store = struct {
 
     /// Drops every block other than the finalized block and its descendants and returns how many
     /// it dropped. Block indices held by callers are invalid afterwards. Latest messages for
-    /// dropped blocks keep their slot but lose their block.
+    /// dropped blocks keep their slot but lose their block. Dropped blocks imported after the
+    /// finalized block stay in `pruned_blocks`.
     pub fn prune(self: *Store) !usize {
         const finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
         if (finalized == 0) return 0;
@@ -1885,6 +1927,7 @@ pub const Store = struct {
             target.* = if (block == NO_BLOCK) NO_PAYLOAD else kept_payloads;
             if (block != NO_BLOCK) kept_payloads += 1;
         }
+        try self.rememberPruned(remap, finalized, kept);
         // Votes are ids into `distinct_votes`, so remapping its entries carries every vote over.
         self.distinct_votes.remap(remap);
         self.head_cache.remapVoteWeight(remap, kept);
@@ -1928,6 +1971,43 @@ pub const Store = struct {
         }
         self.head_cache.dirty = true;
         return n - kept;
+    }
+
+    /// Adds the blocks `prune` is about to drop that were imported after `finalized` to
+    /// `pruned_blocks` and removes those imported before it. Allocates before changing anything.
+    fn rememberPruned(self: *Store, remap: []const BlockIndex, finalized: BlockIndex, kept: BlockIndex) !void {
+        var dropped: u32 = 0;
+        for (remap[finalized..]) |target| dropped += @intFromBool(target == NO_BLOCK);
+        try self.pruned_blocks.ensureUnusedCapacity(self.allocator, dropped);
+        var entries = self.pruned_blocks.iterator();
+        while (entries.next()) |entry| {
+            const pruned = entry.value_ptr;
+            if (pruned.kept_before <= finalized) {
+                self.pruned_blocks.removeByPtr(entry.key_ptr);
+                continue;
+            }
+            // Kept blocks keep their order, so the first kept block from here on gives the count.
+            const first_kept = std.mem.findNone(BlockIndex, remap[pruned.kept_before..], &.{NO_BLOCK});
+            pruned.kept_before = if (first_kept) |offset| remap[pruned.kept_before + offset] else kept;
+        }
+        const roots = self.blocks.items(.root);
+        const slots = self.blocks.items(.slot);
+        const forks = self.blocks.items(.fork);
+        var kept_before: BlockIndex = 0;
+        for (remap[finalized..], finalized..) |target, i| {
+            if (target != NO_BLOCK) {
+                kept_before += 1;
+                continue;
+            }
+            const block: BlockIndex = @intCast(i);
+            const checkpoint_block = self.getCheckpointBlock(block, computeEpochAtSlot(slots[i]));
+            self.pruned_blocks.putAssumeCapacity(roots[i], .{
+                .slot = slots[i],
+                .target_root = if (checkpoint_block) |index| roots[index] else null,
+                .payload_known = forks[i].lt(.gloas) or self.isPayloadVerified(block),
+                .kept_before = kept_before,
+            });
+        }
     }
 
     // --- head -------------------------------------------------------------------------

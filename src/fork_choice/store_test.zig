@@ -1816,6 +1816,50 @@ test "a queued vote for a block pruned before the drain takes the weight off the
     try testing.expectEqual(store.blockIndex(tagRoot(0x50)).?, (try store.getHead()).block);
 }
 
+test "a vote for a pruned block imported after the finalized block replaces the validator's earlier vote" {
+    const config = &@import("config").mainnet.config;
+    var store = try Store.initFromSummary(testing.allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+    defer store.deinit();
+    try store.onTick(store.slotStartMs(3));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x10, .parent = 1, .slot = 1, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 1, .slot = 1, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 2, .status = .pre_merge }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x30, .slot = 2, .status = .pre_merge }));
+
+    var v0 = [_]u64{0};
+    var earlier = indexedAttestation(&v0, 2, tagRoot(0x40), .{ .epoch = 0, .root = tagRoot(1) });
+    try store.onAttestation(.{ .electra = &earlier }, false);
+    try testing.expectEqual(store.blockIndex(tagRoot(0x40)).?, (try store.getHead()).block);
+
+    store.finalized_checkpoint = .{ .epoch = 0, .root = tagRoot(0x30) };
+    store.justified_checkpoint = store.finalized_checkpoint;
+    try testing.expectEqual(@as(usize, 3), try store.prune());
+    try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 1));
+
+    var later = indexedAttestation(&v0, preset.SLOTS_PER_EPOCH, tagRoot(0x20), .{ .epoch = 1, .root = tagRoot(0x20) });
+    try store.onAttestation(.{ .electra = &later }, false);
+    try testing.expectEqual(NO_BLOCK, store.latestMessage(0).?.block);
+    try testing.expectEqual(@as(u64, preset.SLOTS_PER_EPOCH), store.latestMessage(0).?.slot);
+    try testing.expectEqual(@as(u64, 0), try store.getWeight(Store.pendingNode(store.blockIndex(tagRoot(0x40)).?)));
+    try testing.expectEqual(store.blockIndex(tagRoot(0x50)).?, (try store.getHead()).block);
+
+    // 0x10 was imported before the finalized block, as proto-array forgets it at the prune.
+    var v1 = [_]u64{1};
+    var older = indexedAttestation(&v1, preset.SLOTS_PER_EPOCH, tagRoot(0x10), .{ .epoch = 1, .root = tagRoot(0x10) });
+    try testing.expectError(error.UnknownAttestationTarget, store.onAttestation(.{ .electra = &older }, false));
+
+    // Finalizing 0x40, imported after 0x20, forgets 0x20 and remembers 0x50.
+    store.finalized_checkpoint = .{ .epoch = 0, .root = tagRoot(0x40) };
+    store.justified_checkpoint = store.finalized_checkpoint;
+    try testing.expectEqual(@as(usize, 2), try store.prune());
+    var forgotten = indexedAttestation(&v1, preset.SLOTS_PER_EPOCH, tagRoot(0x20), .{ .epoch = 1, .root = tagRoot(0x20) });
+    try testing.expectError(error.UnknownAttestationTarget, store.onAttestation(.{ .electra = &forgotten }, false));
+    var remembered = indexedAttestation(&v1, preset.SLOTS_PER_EPOCH, tagRoot(0x50), .{ .epoch = 1, .root = tagRoot(0x50) });
+    try store.onAttestation(.{ .electra = &remembered }, false);
+    try testing.expectEqual(NO_BLOCK, store.latestMessage(1).?.block);
+}
+
 test "getHead returns the justified EMPTY node when nothing under a Gloas justified block is viable" {
     const config = gloasConfig();
     var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
