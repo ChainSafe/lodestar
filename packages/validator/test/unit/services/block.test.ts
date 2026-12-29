@@ -60,6 +60,9 @@ describe("BlockDutiesService", () => {
     adversarialWithholdExecutionPayload?: boolean;
     adversarialDelayExecutionPayload?: boolean;
     adversarialDelayExecutionPayloadBps?: number;
+    adversarialEquivocateSelfBuilt?: boolean;
+    adversarialEquivocateBlockCount?: number;
+    adversarialEquivocateRevealSiblingPayloads?: boolean;
   }): {
     blockService: BlockProposingService;
     clock: ClockMock;
@@ -566,6 +569,54 @@ describe("BlockDutiesService", () => {
       expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledTimes(revealedPayloads);
     }
   );
+
+  it("Should equivocate with self-built siblings if the block has no builder bid", async () => {
+    const slot = 1;
+    const {blockService, block} = setupGloasSelfBuild({
+      adversarialActiveSlots: {from: slot, to: slot},
+      adversarialEquivocateSelfBuilt: true,
+      adversarialEquivocateBlockCount: 3,
+      adversarialEquivocateRevealSiblingPayloads: true,
+    });
+    api.validator.produceBlockV4.mockReset();
+    api.validator.produceBlockV4.mockImplementation(async ({graffiti}) => {
+      const produced = ssz.gloas.BeaconBlock.clone(block);
+      produced.body.graffiti = Buffer.concat([Buffer.from(graffiti ?? ""), Buffer.alloc(32)], 32);
+      return mockApiResponse({
+        data: produced,
+        meta: {
+          version: ForkName.gloas,
+          executionPayloadValue: BigInt(0),
+          consensusBlockValue: BigInt(0),
+          executionPayloadIncluded: false,
+        },
+      });
+    });
+    validatorStore.signBlock.mockClear();
+    validatorStore.signBlockForEquivocation.mockReset();
+    validatorStore.signBlockForEquivocation.mockImplementation(
+      async (_pubkey, message) => ({message, signature: Buffer.alloc(96)}) as SignedBeaconBlock
+    );
+    api.lodestar.publishBlockEquivocation.mockReset();
+    api.lodestar.publishBlockEquivocation.mockResolvedValue(mockApiResponse({}));
+
+    await blockService["createAndPublishBlockGloas"](pubkeys[0], slot);
+
+    // The block that a honest proposer would publish stays the canonical one, only that one is signed normally
+    expect(api.beacon.publishBlockV2).not.toHaveBeenCalled();
+    expect(validatorStore.signBlock).toHaveBeenCalledOnce();
+    expect(validatorStore.signBlockForEquivocation).toHaveBeenCalledTimes(2);
+    const [{selfBuiltBlock, builderBlock, extraBlocks}] = api.lodestar.publishBlockEquivocation.mock.calls[0];
+    const published = [selfBuiltBlock, builderBlock, ...(extraBlocks ?? [])].map(({message}) => message);
+    expect(published.map(({body}) => Buffer.from(body.graffiti).toString().replaceAll("\0", ""))).toEqual([
+      "deathstar",
+      "#2 deathstar",
+      "#3 deathstar",
+    ]);
+    expect(
+      api.validator.getExecutionPayloadEnvelope.mock.calls.map(([args]) => toHexString(args.beaconBlockRoot))
+    ).toEqual(published.map((message) => toHexString(ssz.gloas.BeaconBlock.hashTreeRoot(message as typeof block))));
+  });
 
   it("Should publish a self-built beacon block without revealing its execution payload", async () => {
     const slot = 1;

@@ -82,12 +82,21 @@ type BlockProposalOpts = {
   requestTimeoutMs?: number;
   adversarialActiveSlots?: AdversarialActiveSlots;
   adversarialEquivocateBlockProposal?: boolean;
+  adversarialEquivocateSelfBuilt?: boolean;
   adversarialEquivocateBuilderBlockPeersBps?: number;
   adversarialEquivocateBlockCount?: number;
   adversarialEquivocateRevealSiblingPayloads?: boolean;
   adversarialWithholdExecutionPayload?: boolean;
   adversarialDelayExecutionPayload?: boolean;
   adversarialDelayExecutionPayloadBps?: number;
+};
+
+/** ADVERSARIAL (devnet test only): self-built block that conflicts with the canonical own block */
+type EquivocationSibling = {
+  signedBlock: SignedBeaconBlock<ForkAll>;
+  blockRoot: Root;
+  blockRootHex: string;
+  contents: BlockContents<ForkPostGloas> | null;
 };
 
 /** Excludes all p2p bids, builder API bids are excluded by not sending any builder entries */
@@ -365,25 +374,22 @@ export class BlockProposingService {
     // builder block to a disjoint minority, so the view splits and resolves to the self-built block.
     let signedBuilderEquivocation: SignedBeaconBlock<ForkAll> | null = null;
     let builderEquivocationBlockRootHex: string | null = null;
-    const extraEquivocations: {
-      signedBlock: SignedBeaconBlock<ForkAll>;
-      blockRoot: Root;
-      blockRootHex: string;
-      contents: BlockContents<ForkPostGloas> | null;
-    }[] = [];
+    let extraEquivocations: EquivocationSibling[] = [];
     const isAdversarial = isAdversarialSlot(this.opts.adversarialActiveSlots, slot);
+    const blockCount = this.opts.adversarialEquivocateBlockCount ?? DEFAULT_EQUIVOCATION_BLOCK_COUNT;
+    const siblingRequest = {
+      slot,
+      randaoReveal,
+      graffiti,
+      feeRecipient,
+      strictFeeRecipientCheck,
+      includePayload: !payloadLocal,
+      // A zero boost factor without builders always selects the local block, no bid is considered
+      builderConfig: {minBid: 0n, builderBoostFactor: 0n, builders: []},
+    };
     if (isAdversarial && this.opts.adversarialEquivocateBlockProposal && !isSelfBuild) {
       try {
-        const selfBuildRes = await this.api.validator.produceBlockV4({
-          slot,
-          randaoReveal,
-          graffiti,
-          feeRecipient,
-          strictFeeRecipientCheck,
-          includePayload: !payloadLocal,
-          // A zero boost factor without builders always selects the local block, no bid is considered
-          builderConfig: {minBid: 0n, builderBoostFactor: 0n, builders: []},
-        });
+        const selfBuildRes = await this.api.validator.produceBlockV4(siblingRequest);
         const selfBuildBlockOrContents = selfBuildRes.value();
         const selfBuildMeta = selfBuildRes.meta();
         const selfBuildBlock = selfBuildMeta.executionPayloadIncluded
@@ -433,64 +439,32 @@ export class BlockProposingService {
           // Blocks beyond the self-built and the builder block are self-built siblings that only differ in graffiti,
           // each one splits off its own share of the minority peers. The self-built block is produced before them
           // so its payload stays the one that is revealed.
-          const blockCount = this.opts.adversarialEquivocateBlockCount ?? DEFAULT_EQUIVOCATION_BLOCK_COUNT;
-          for (let blockNumber = DEFAULT_EQUIVOCATION_BLOCK_COUNT + 1; blockNumber <= blockCount; blockNumber++) {
-            try {
-              const extraRes = await this.api.validator.produceBlockV4({
-                slot,
-                randaoReveal,
-                graffiti: `#${blockNumber} ${graffiti ?? ""}`,
-                feeRecipient,
-                strictFeeRecipientCheck,
-                includePayload: !payloadLocal,
-                builderConfig: {minBid: 0n, builderBoostFactor: 0n, builders: []},
-              });
-              const extraBlockOrContents = extraRes.value();
-              const extraContents = extraRes.meta().executionPayloadIncluded
-                ? (extraBlockOrContents as BlockContents<ForkPostGloas>)
-                : null;
-              const extraBlock =
-                extraContents !== null ? extraContents.block : (extraBlockOrContents as BeaconBlock<ForkPostGloas>);
-              const extraBlockRoot = this.config.getForkTypes(slot).BeaconBlock.hashTreeRoot(extraBlock);
-              const extraBlockRootHex = toRootHex(extraBlockRoot);
-
-              if (
-                extraBlock.slot !== block.slot ||
-                extraBlock.proposerIndex !== block.proposerIndex ||
-                toRootHex(extraBlock.parentRoot) !== builderParentRootHex ||
-                extraBlock.body.signedExecutionPayloadBid.message.builderIndex !== BUILDER_INDEX_SELF_BUILD ||
-                extraBlockRootHex === blockRootHex ||
-                extraBlockRootHex === builderEquivocationBlockRootHex ||
-                extraEquivocations.some((extra) => extra.blockRootHex === extraBlockRootHex)
-              ) {
-                this.logger.warn("ADVERSARIAL: Skipping invalid extra proposer equivocation block", {
-                  ...logCtx,
-                  extraBlockRoot: extraBlockRootHex,
-                });
-                continue;
-              }
-
-              extraEquivocations.push({
-                signedBlock: await this.validatorStore.signBlockForEquivocation(pubkey, extraBlock, slot, this.logger),
-                blockRoot: extraBlockRoot,
-                blockRootHex: extraBlockRootHex,
-                contents: extraContents,
-              });
-            } catch (e) {
-              this.logger.warn("ADVERSARIAL: Failed to prepare extra proposer equivocation block", logCtx, e as Error);
-            }
-          }
+          extraEquivocations = await this.produceEquivocationSiblings(
+            pubkey,
+            block,
+            siblingRequest,
+            DEFAULT_EQUIVOCATION_BLOCK_COUNT + 1,
+            blockCount
+          );
         }
       } catch (e) {
         this.logger.warn("ADVERSARIAL: Failed to prepare self-build proposer equivocation", logCtx, e as Error);
       }
+    } else if (isAdversarial && this.opts.adversarialEquivocateSelfBuilt && isSelfBuild) {
+      // ADVERSARIAL (devnet test only): without a builder bid the block stays the canonical one, all siblings are
+      // self-built and split off the minority peers
+      extraEquivocations = await this.produceEquivocationSiblings(pubkey, block, siblingRequest, 2, blockCount);
     }
 
     // Step 2: Sign the beacon block
     proposal?.reached("signing");
     const signedBlock = await this.validatorStore.signBlock(pubkey, block, slot, this.logger);
 
-    if (signedBuilderEquivocation !== null && builderEquivocationBlockRootHex !== null) {
+    const [firstSibling, ...otherSiblings] = [
+      ...(signedBuilderEquivocation !== null ? [signedBuilderEquivocation] : []),
+      ...extraEquivocations.map(({signedBlock}) => signedBlock),
+    ];
+    if (firstSibling !== undefined) {
       // ADVERSARIAL (devnet test only): split the network in one operation. The beacon node imports the self-built
       // (canonical) block locally, gossips it to the majority of peers and gossips the builder block to the disjoint
       // minority (`builderPeersBps`) simultaneously. Each half observes its own block one hop before the other block's
@@ -503,8 +477,8 @@ export class BlockProposingService {
         await this.api.lodestar
           .publishBlockEquivocation({
             selfBuiltBlock: signedBlock as SignedBeaconBlock<ForkAll>,
-            builderBlock: signedBuilderEquivocation,
-            extraBlocks: extraEquivocations.map((extra) => extra.signedBlock),
+            builderBlock: firstSibling,
+            extraBlocks: otherSiblings,
             builderPeersBps,
             importExtraBlocks: this.opts.adversarialEquivocateRevealSiblingPayloads,
           })
@@ -520,7 +494,7 @@ export class BlockProposingService {
         canonicalBlockRoot: blockRootHex,
         builderBlockRoot: builderEquivocationBlockRootHex,
         extraBlockRoots: extraEquivocations.map((extra) => extra.blockRootHex).join(","),
-        blockCount: DEFAULT_EQUIVOCATION_BLOCK_COUNT + extraEquivocations.length,
+        blockCount: DEFAULT_EQUIVOCATION_BLOCK_COUNT + otherSiblings.length,
         builderPeersBps,
       });
     } else {
@@ -723,6 +697,62 @@ export class BlockProposingService {
         blockRoot: blockRootHex,
       });
     }
+  }
+
+  /**
+   * ADVERSARIAL (devnet test only): produce and sign the self-built siblings number `from` to `to` of `block`, which
+   * only differ in graffiti. They bypass slashing protection, each one is signed at an own leaf of an XMSS key.
+   */
+  private async produceEquivocationSiblings(
+    pubkey: BLSPubkey,
+    block: BeaconBlock<ForkPostGloas>,
+    request: Parameters<ApiClient["validator"]["produceBlockV4"]>[0],
+    from: number,
+    to: number
+  ): Promise<EquivocationSibling[]> {
+    const {slot} = block;
+    const {BeaconBlock} = this.config.getForkTypes(slot);
+    const logCtx = {slot, validator: prettyBytes(toPubkeyHex(pubkey))};
+    const knownRoots = new Set([toRootHex(BeaconBlock.hashTreeRoot(block))]);
+    const siblings: EquivocationSibling[] = [];
+    for (let blockNumber = from; blockNumber <= to; blockNumber++) {
+      try {
+        const res = await this.api.validator.produceBlockV4({
+          ...request,
+          graffiti: `#${blockNumber} ${request.graffiti ?? ""}`,
+        });
+        const blockOrContents = res.value();
+        const contents = res.meta().executionPayloadIncluded ? (blockOrContents as BlockContents<ForkPostGloas>) : null;
+        const sibling = contents !== null ? contents.block : (blockOrContents as BeaconBlock<ForkPostGloas>);
+        const blockRoot = BeaconBlock.hashTreeRoot(sibling);
+        const blockRootHex = toRootHex(blockRoot);
+
+        if (
+          sibling.slot !== slot ||
+          sibling.proposerIndex !== block.proposerIndex ||
+          toRootHex(sibling.parentRoot) !== toRootHex(block.parentRoot) ||
+          sibling.body.signedExecutionPayloadBid.message.builderIndex !== BUILDER_INDEX_SELF_BUILD ||
+          knownRoots.has(blockRootHex)
+        ) {
+          this.logger.warn("ADVERSARIAL: Skipping invalid extra proposer equivocation block", {
+            ...logCtx,
+            extraBlockRoot: blockRootHex,
+          });
+          continue;
+        }
+
+        knownRoots.add(blockRootHex);
+        siblings.push({
+          signedBlock: await this.validatorStore.signBlockForEquivocation(pubkey, sibling, slot, this.logger),
+          blockRoot,
+          blockRootHex,
+          contents,
+        });
+      } catch (e) {
+        this.logger.warn("ADVERSARIAL: Failed to prepare extra proposer equivocation block", logCtx, e as Error);
+      }
+    }
+    return siblings;
   }
 
   private publishBlockWrapper = async (

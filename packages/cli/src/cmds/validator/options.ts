@@ -59,6 +59,7 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     payloadLocal?: boolean;
     "adversarial.activeSlots"?: string;
     "adversarial.equivocate.blockProposal"?: boolean;
+    "adversarial.equivocate.selfBuilt"?: boolean;
     "adversarial.equivocate.builderBlockPeersBps"?: number;
     "adversarial.equivocate.blockCount"?: number;
     "adversarial.equivocate.revealSiblingPayloads"?: boolean;
@@ -369,6 +370,15 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     type: "boolean",
     description:
       "ADVERSARIAL (devnet test only): when a Gloas proposer selects an external builder bid, flood a valid self-built sibling block as canonical (bypassing slashing protection) and publish the builder block to only a minority of peers so the builder still reveals its payload for the losing block",
+    default: false,
+    group: "adversarial",
+  },
+
+  "adversarial.equivocate.selfBuilt": {
+    hidden: true,
+    type: "boolean",
+    description:
+      "ADVERSARIAL (devnet test only): when a Gloas proposer selects its own payload, publish self-built sibling blocks that only differ in graffiti (bypassing slashing protection) to the builderBlockPeersBps fraction of peers and the canonical block to all others; blockCount and revealSiblingPayloads apply as well",
     default: false,
     group: "adversarial",
   },

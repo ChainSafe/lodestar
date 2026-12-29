@@ -1,7 +1,7 @@
 # ePBS (gloas) Adversarial Node: Potential Features
 
-Status: catalog. Twelve features shipped so far (Tier 1 #1, #1b, #2, #3, #3b, #4, #4b, #4c,
-#4d, Tier 2 #6, and Tier 3 #10b, #12b, see Conventions); the rest are planned.
+Status: catalog. Thirteen features shipped so far (Tier 1 #1, #1b, #2, #3, #3b, #4, #4b,
+#4c, #4d, Tier 2 #6, #6b, and Tier 3 #10b, #12b, see Conventions); the rest are planned.
 
 Purpose: a list of adversarial behaviors we could build into a test-only "deathstar"
 Lodestar build to stress the gloas (ePBS) fork on a devnet, find consensus
@@ -89,7 +89,10 @@ available; binary, default false). Eleventh:
 `--adversarial.fork.envelopeOnNextForkTopic=before|instead` (Tier 3 #12b, gossip own
 envelopes on the topic of the next fork with the types of that fork; default off).
 Twelfth: `--adversarial.ptc.vote=flip|silent` (Tier 1 #3, as a PTC member vote the
-opposite of what was observed or do not vote; default off).
+opposite of what was observed or do not vote; default off). Thirteenth:
+`--adversarial.equivocate.selfBuilt` (Tier 2 #6b, the same equivocation as #6 for a
+proposer that selects its own payload, all conflicting blocks are self-built; default
+false). It uses the other `equivocate.*` flags of #6.
 
 Log lines that differ from the scheme in 4:
 
@@ -97,8 +100,8 @@ Log lines that differ from the scheme in 4:
   exists, their lines have the `parentRoot` it is built on instead of `root`.
 - `delay.blockAfterEnvelope` is logged when the block is gossiped, `envelopeFirst=false`
   means that no envelope was revealed in time.
-- `equivocate.blockProposal` is logged by the beacon node, which knows how many peers got
-  each block, although its flag belongs to the validator client.
+- `equivocate.blockProposal` and `equivocate.selfBuilt` are logged by the beacon node, which
+  knows how many peers got each block, although their flags belong to the validator client.
 
 ## Heze and Izar
 
@@ -116,7 +119,8 @@ deadlines are the ones of Gloas, except for the following:
   an equivocation. Slashings with XMSS signatures are included in Izar blocks.
 - `--adversarial.equivocate.blockProposal` (#6) only activates when the block selects an
   external builder bid. The validator client requests no bids through the builder API from
-  Izar on, only gossiped bids are left, and those need a builder with an XMSS key.
+  Izar on, only gossiped bids are left, and those need a builder with an XMSS key. Without
+  such a builder use `--adversarial.equivocate.selfBuilt` (#6b).
 - Both `--adversarial.bid.*` flags (#1b) make the proposer miss its slot on every fork,
   see their spec status.
 - The votes of the last slot before Izar do not count in its fork choice. If the payload of
@@ -424,6 +428,29 @@ then imports the siblings locally as well (`importExtraBlocks` of
   mapping); a larger minority fraction raises the odds the builder is in it but
   must stay below half or the builder fork wins. Peer-fraction approximates
   attester-weight-fraction only when validators are spread evenly across nodes.
+
+### 6b. Proposer equivocation without a builder
+
+Implemented as the validator-client flag `--adversarial.equivocate.selfBuilt`. #6 does
+nothing if the block commits to the own payload, which is always the case without builders.
+With this flag such a block stays the canonical one, and the blocks up to
+`--adversarial.equivocate.blockCount` are self-built siblings on the same parent with the
+same payload that differ in graffiti (`#2 <graffiti>`, `#3 <graffiti>`, ...). They share
+the `--adversarial.equivocate.builderBlockPeersBps` fraction of the peers, all other peers
+get the canonical block. `--adversarial.equivocate.revealSiblingPayloads` reveals the
+payloads of all siblings. Both equivocation flags can be set, #6 then acts on slots with a
+builder bid and #6b on all others.
+
+- Injection point: `produceEquivocationSiblings` in
+  `packages/validator/src/services/block.ts`, published over the route of #6.
+- Effect: honest nodes import at most one second block of a proposer and do not forward it,
+  and one of them includes a proposer slashing. Only one of the blocks becomes canonical. If
+  the votes are split so far that the block is weak, the next proposer builds on its parent
+  and orphans all of them. If it builds on the weak block instead, its own block gets no
+  proposer boost.
+- A slashed validator gets no new proposals and misses the ones that are already in the
+  proposer lookahead, so the attacker loses one proposer per attacked slot. A long run
+  needs enough validators.
 
 ### 7. PTC vote splitting / withholding
 

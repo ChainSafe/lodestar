@@ -271,6 +271,7 @@ export async function validatorHandler(
       payloadLocal: args.payloadLocal,
       adversarialActiveSlots: parseAdversarialActiveSlots(args["adversarial.activeSlots"]),
       adversarialEquivocateBlockProposal: args["adversarial.equivocate.blockProposal"],
+      adversarialEquivocateSelfBuilt: args["adversarial.equivocate.selfBuilt"],
       adversarialEquivocateBuilderBlockPeersBps: args["adversarial.equivocate.builderBlockPeersBps"],
       adversarialEquivocateBlockCount: args["adversarial.equivocate.blockCount"],
       adversarialEquivocateRevealSiblingPayloads: args["adversarial.equivocate.revealSiblingPayloads"],

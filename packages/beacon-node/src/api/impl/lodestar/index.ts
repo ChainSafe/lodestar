@@ -2,14 +2,21 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {ChainForkConfig} from "@lodestar/config";
 import {Repository} from "@lodestar/db";
-import {ForkAll, ForkPostGloas, ForkSeq, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {
+  BUILDER_INDEX_SELF_BUILD,
+  ForkAll,
+  ForkPostGloas,
+  ForkSeq,
+  SLOTS_PER_EPOCH,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
   getIndexedAttestation,
   isStatePostCapella,
 } from "@lodestar/state-transition";
-import {Attestation, Epoch, IndexedAttestation, SignedBeaconBlock, ssz} from "@lodestar/types";
+import {Attestation, BeaconBlock, Epoch, IndexedAttestation, SignedBeaconBlock, ssz} from "@lodestar/types";
 import {Checkpoint} from "@lodestar/types/phase0";
 import {fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {BlockInputSource} from "../../../chain/blocks/blockInput/index.js";
@@ -25,6 +32,14 @@ import {getStateResponseWithRegen} from "../beacon/state/utils.js";
 import {ApiError} from "../errors.js";
 import {ApiModules} from "../types.js";
 import {getAttesterSlashingsFromIndexedAttestations} from "./attesterSlashing.js";
+
+/** ADVERSARIAL (devnet test only): true if this node has to reveal the payload of the own block */
+function isSelfBuilt({message}: SignedBeaconBlock<ForkAll>): boolean {
+  return (
+    (message as BeaconBlock<ForkPostGloas>).body.signedExecutionPayloadBid.message.builderIndex ===
+    BUILDER_INDEX_SELF_BUILD
+  );
+}
 
 export function getLodestarApi({
   chain,
@@ -392,7 +407,8 @@ export function getLodestarApi({
       );
       // Without enough minority peers no sibling is published
       if (minorityPeers.some((peers) => peers > 0)) {
-        chain.logger.warn("ADVERSARIAL: equivocate.blockProposal", {
+        const behavior = isSelfBuilt(builderBlock) ? "equivocate.selfBuilt" : "equivocate.blockProposal";
+        chain.logger.warn(`ADVERSARIAL: ${behavior}`, {
           slot,
           root: blockRootHex,
           siblingRoots: siblings
@@ -409,9 +425,10 @@ export function getLodestarApi({
       });
 
       if (importExtraBlocks && isForkPostGloas(fork)) {
-        // Import the extra blocks after the self-built block so that one keeps the proposer boost. Not awaited to
+        // The payload of a builder block is not revealed by this node, it does not need that block.
+        // Import the other blocks after the self-built block so that one keeps the proposer boost. Not awaited to
         // not delay the payload reveal of the self-built block, publishExecutionPayloadEnvelope waits for its block.
-        for (const extraBlock of extraBlocks ?? []) {
+        for (const extraBlock of siblings.filter(isSelfBuilt)) {
           const extraBlockRootHex = toRootHex(config.getForkTypes(slot).BeaconBlock.hashTreeRoot(extraBlock.message));
           const extraBlockForImport = chain.seenBlockInputCache.getByBlock({
             block: extraBlock,

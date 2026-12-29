@@ -439,7 +439,8 @@ export type Endpoints = {
    * `builderPeersBps` minority, so the network's view splits and resolves to the self-built block. Any
    * `extraBlocks` share that minority evenly with the builder block. The request body carries
    * [selfBuiltBlock, builderBlock, ...extraBlocks]. With `importExtraBlocks` the extra blocks are imported locally
-   * as well, which is required to publish their execution payload envelopes through this node.
+   * as well, which is required to publish their execution payload envelopes through this node. Without a builder bid
+   * `builderBlock` is another self-built block and treated like an extra block.
    */
   publishBlockEquivocation: Endpoint<
     "POST",
