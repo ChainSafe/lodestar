@@ -412,17 +412,17 @@ describe("izar gossip validation", () => {
       expect(getBlockSlotState).not.toHaveBeenCalled();
     });
 
-    it("loads the XMSS keys with the upgrade of the head for a gossip vote for another block", async () => {
+    it("ignores a gossip vote for another block until the XMSS keys are loaded", async () => {
       const {chain, getBlockSlotState} = getChain();
+      const vote = toGossip(await getAttestation(chain, 10));
       const getXmssPubkey = vi.fn<PubkeyCache["getXmssPubkey"]>(() => undefined);
-      const getHeadStateAtEpoch = vi.fn(async () => {
-        getXmssPubkey.mockImplementation(pubkeyCache.getXmssPubkey);
-        return getUpgradedState(lastBlockBeforeUpgrade.blockRoot);
-      });
-      Object.assign(chain, {pubkeyCache: {size: 64, getXmssPubkey}, getHeadStateAtEpoch});
+      Object.assign(chain, {pubkeyCache: {size: 64, getXmssPubkey}});
 
-      expect(await validateGossip(chain, [toGossip(await getAttestation(chain, 10))])).toEqual([null]);
-      expect(getHeadStateAtEpoch).toHaveBeenCalledOnce();
+      expect(await validateGossip(chain, [vote])).toEqual([AttestationErrorCode.ATTESTER_PUBKEY_NOT_LOADED]);
+      expect(getBlockSlotState).not.toHaveBeenCalled();
+
+      getXmssPubkey.mockImplementation(pubkeyCache.getXmssPubkey);
+      expect(await validateGossip(chain, [vote])).toEqual([null]);
       expect(getBlockSlotState).toHaveBeenCalledOnce();
     });
   });

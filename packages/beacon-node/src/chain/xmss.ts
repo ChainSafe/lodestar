@@ -18,7 +18,6 @@ import {
 } from "@lodestar/state-transition";
 import {BLSPubkey, Epoch, Root, ValidatorIndex} from "@lodestar/types";
 import {IBeaconChain} from "./interface.js";
-import {RegenCaller} from "./regen/index.js";
 
 /** The message leanXMSS signs: the signing root followed by zero bytes */
 export function xmssMessage(signingRoot: Root): Uint8Array {
@@ -92,17 +91,6 @@ export function needsNonHeadIzarUpgrade(chain: IBeaconChain, epoch: Epoch, block
     computeEpochAtSlot(block.slot) < IZAR_FORK_EPOCH &&
     block.blockRoot !== chain.forkChoice.getHead().blockRoot
   );
-}
-
-/** Load the XMSS key of validator `index` if it is missing. The upgrade of the head loads the keys of all validators */
-export async function loadXmssPubkey(
-  chain: IBeaconChain,
-  index: ValidatorIndex,
-  regenCaller: RegenCaller
-): Promise<void> {
-  if (isXmssPubkeyNotLoaded(chain.pubkeyCache, ForkName.izar, index)) {
-    await chain.getHeadStateAtEpoch(chain.config.IZAR_FORK_EPOCH, regenCaller);
-  }
 }
 
 /**

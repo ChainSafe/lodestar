@@ -58,7 +58,12 @@ import {
   PRE_ELECTRA_SINGLE_ATTESTATION_COMMITTEE_INDEX,
   SeenAttDataKey,
 } from "../seenCache/seenAttestationData.js";
-import {loadXmssPubkey, needsNonHeadIzarUpgrade, verifyXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
+import {
+  isXmssPubkeyNotLoaded,
+  needsNonHeadIzarUpgrade,
+  verifyXmssSignatureSet,
+  verifyXmssSignatureSets,
+} from "../xmss.js";
 
 export type BatchResult = {
   results: Result<AttestationValidationResult>[];
@@ -480,7 +485,12 @@ async function validateAttestationNoSignatureCheck(
       !chain.shufflingCache.has(attEpoch, attHeadBlock.blockRoot)
     ) {
       const {attesterIndex, signature} = attestationOrCache.attestation as SingleAttestation<ForkPostElectra>;
-      await loadXmssPubkey(chain, attesterIndex, RegenCaller.validateGossipAttestation);
+      if (isXmssPubkeyNotLoaded(chain.pubkeyCache, ForkName.izar, attesterIndex)) {
+        throw new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.ATTESTER_PUBKEY_NOT_LOADED,
+          attesterIndex,
+        });
+      }
       const signingRoot = getAttestationDataSigningRoot(chain.config, attData);
       const signatureSet = createIndexedSignatureSetFromComponents(attesterIndex, signingRoot, signature);
       if (!verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)) {

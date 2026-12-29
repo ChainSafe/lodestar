@@ -601,19 +601,17 @@ describe("gossip block validation", () => {
       expect(regen.getPreState).toHaveBeenCalledTimes(upgradeCount);
     });
 
-    it("valid - loads the XMSS keys with the upgrade of the head if the parent is another block", async () => {
+    it("ignores a block on another parent until the XMSS keys are loaded", async () => {
       const key = await XmssSecretKey.generate(new Uint8Array(32), 0, 0);
       const {signingRoot} = getBlockProposerSignatureSet(upgradeConfig, signedBlock);
       signedBlock.signature = await key.sign(xmssMessage(signingRoot), 0);
+
       getXmssPubkey.mockReturnValue(undefined);
-      chain.getHeadStateAtEpoch.mockImplementation(async () => {
-        getXmssPubkey.mockReturnValue(key.publicKey());
-        return {} as IBeaconStateView;
-      });
+      await expectRejectedWithLodestarError(validate(otherRoot), BlockErrorCode.PROPOSER_PUBKEY_NOT_LOADED);
+      expect(regen.getPreState).not.toHaveBeenCalled();
 
+      getXmssPubkey.mockReturnValue(key.publicKey());
       await validate(otherRoot);
-
-      expect(chain.getHeadStateAtEpoch).toHaveBeenCalledOnce();
       expect(regen.getPreState).toHaveBeenCalledOnce();
     });
   });

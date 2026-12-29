@@ -171,6 +171,10 @@ export enum AttestationErrorCode {
    * Izar: attestations are not aggregated anymore
    */
   AGGREGATES_REMOVED_IN_IZAR = "ATTESTATION_ERROR_AGGREGATES_REMOVED_IN_IZAR",
+  /**
+   * Izar: the XMSS key of the attester is not loaded, no Izar upgrade has run yet
+   */
+  ATTESTER_PUBKEY_NOT_LOADED = "ATTESTATION_ERROR_ATTESTER_PUBKEY_NOT_LOADED",
 }
 
 export type AttestationErrorType =
@@ -215,7 +219,8 @@ export type AttestationErrorType =
   | {code: AttestationErrorCode.EXECUTION_PAYLOAD_INVALID; beaconBlockRoot: RootHex}
   | {code: AttestationErrorCode.PRE_IZAR_TARGET_EPOCH; targetEpoch: Epoch}
   | {code: AttestationErrorCode.TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH; targetEpoch: Epoch; headEpoch: Epoch}
-  | {code: AttestationErrorCode.AGGREGATES_REMOVED_IN_IZAR};
+  | {code: AttestationErrorCode.AGGREGATES_REMOVED_IN_IZAR}
+  | {code: AttestationErrorCode.ATTESTER_PUBKEY_NOT_LOADED; attesterIndex: ValidatorIndex};
 
 export class AttestationError extends GossipActionError<AttestationErrorType> {
   getMetadata(): Record<string, string | number | null> {
