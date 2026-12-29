@@ -1,9 +1,13 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
+import {toRootHex} from "@lodestar/utils";
 import {getValidatorApi} from "../../../../../../src/api/impl/validator/index.js";
 import {defaultApiOptions} from "../../../../../../src/api/options.js";
+import {ZERO_HASH} from "../../../../../../src/constants/index.js";
 import {ApiTestModules, getApiTestModules} from "../../../../../utils/api.js";
+import {zeroProtoBlock} from "../../../../../utils/state.js";
 
 describe("get attester duties api impl", () => {
   const config = getConfig(ForkName.fulu);
@@ -43,5 +47,34 @@ describe("get attester duties api impl", () => {
         "Cannot get duties for epoch more than one ahead"
       );
     });
+  });
+
+  it("skips unknown validator indices and returns duties for known indices", async () => {
+    setup(0);
+    const pubkeys = [new Uint8Array(48).fill(1), new Uint8Array(48).fill(2)];
+    const decisionRoot = toRootHex(ZERO_HASH);
+    const shuffling: EpochShuffling = {
+      epoch: 0,
+      activeIndices: Uint32Array.from([0, 1]),
+      shuffling: Uint32Array.from([0, 1]),
+      committees: Array.from({length: SLOTS_PER_EPOCH}, (_, slot) => (slot === 0 ? [Uint32Array.from([0, 1])] : [])),
+      committeesPerSlot: 1,
+    };
+    const state = {
+      validatorCount: pubkeys.length,
+      getValidator: (i: number) => ({pubkey: pubkeys[i]}),
+      getShufflingDecisionRoot: () => decisionRoot,
+    } as unknown as IBeaconStateView;
+    modules.chain.getHeadStateAtCurrentEpoch.mockResolvedValue(state);
+    modules.forkChoice.getHead.mockReturnValue(zeroProtoBlock);
+    modules.chain.shufflingCache.get.mockResolvedValue(shuffling);
+
+    const mixed = await api.getAttesterDuties({epoch: 0, indices: [0, 1, 2]});
+    expect(mixed.data, "mixed known and unknown indices").toEqual([
+      expect.objectContaining({validatorIndex: 0, pubkey: pubkeys[0], slot: 0}),
+      expect.objectContaining({validatorIndex: 1, pubkey: pubkeys[1], slot: 0}),
+    ]);
+    expect(mixed.meta.dependentRoot).toBe(decisionRoot);
+    expect((await api.getAttesterDuties({epoch: 0, indices: [2]})).data, "all unknown indices").toEqual([]);
   });
 });
