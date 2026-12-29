@@ -171,6 +171,8 @@ pub const Protocols = struct {
         };
         self.identify.transportEvents(engine, events);
         for (events) |event| {
+            // The caller controls gossip admission via peerConnected. Forwarding .connected
+            // could let Gossipsub admit a peer the caller rejected.
             if (!self.applications_open or event == .connected) continue;
             self.gossipsub.transportEvents(&self.router, engine, &.{event}, now);
         }
