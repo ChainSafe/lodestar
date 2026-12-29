@@ -75,6 +75,29 @@ if both are set; pair with `--adversarial.withhold.executionPayload`). Tenth:
 the PTC deadline before attesting instead of attesting as soon as the payload is
 available; binary, default false).
 
+## Heze and Izar
+
+All features run on Heze and Izar blocks as well. The PTC, the envelope and the slot
+deadlines are the ones of Gloas, except for the following:
+
+- Heze has no inclusion lists, FOCIL (EIP-7805) is not part of the fork. Nothing changes
+  for the features here.
+- Izar blocks carry no payload attestations, PTC votes only reach other nodes over gossip.
+  `--adversarial.reorg.omitPtcAttestations` (#4b) has no effect there.
+- In Izar all proposer messages are signed with XMSS keys. Each block and each envelope of
+  an equivocation (#6) is signed at a new leaf of the key, as the spec requires. The leaf
+  store does not stop a second block, only slashing protection does, which the siblings
+  bypass. The same root can be signed at two leaves, so two signatures of one block are not
+  an equivocation. Slashings with XMSS signatures are included in Izar blocks.
+- `--adversarial.equivocate.blockProposal` (#6) only activates when the block selects an
+  external builder bid. The validator client requests no bids through the builder API from
+  Izar on, only gossiped bids are left, and those need a builder with an XMSS key.
+- Both `--adversarial.bid.*` flags (#1b) make the proposer miss its slot on every fork,
+  see their spec status.
+- The votes of the last slot before Izar do not count in its fork choice. If the payload of
+  the second to last block is revealed late (#2), nodes switch to its FULL variant at the
+  fork and orphan the last block before it, even if every attester voted for that block.
+
 ## How ePBS changes the threat model
 
 Pre-gloas a block was atomic: header and payload shipped together as one signed
@@ -184,8 +207,11 @@ unambiguously encode that the parent was EMPTY.
   proposer never attempts the doomed envelope reveal. The bid flag alone still
   reproduces the shape, since the committed hash is unverifiable either way;
   withholding just keeps the run quiet.
-- Spec status: no consensus-specs rule rejects this bid shape as of writing;
-  candidate fix is a REJECT in `process_execution_payload_bid` and bid gossip.
+- Spec status: closed. Since v1.7.0-beta.0 `process_execution_payload_bid` and bid gossip
+  reject a bid with `block_hash == parent_block_hash`. Lodestar has the check in its state
+  transition, so with either flag the own block production fails (`BidBlockHashEqualsParent`)
+  and the proposer misses its slot. Sending such a block to test clients without the check
+  would need a bypass in the native state transition.
 
 ### 2. Late payload reveal (timing straddle)
 
