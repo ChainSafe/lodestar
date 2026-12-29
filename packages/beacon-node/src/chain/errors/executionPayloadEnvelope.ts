@@ -1,3 +1,4 @@
+import {ForkName} from "@lodestar/params";
 import {BuilderIndex, RootHex, Slot} from "@lodestar/types";
 import {GossipActionError} from "./gossipValidation.js";
 
@@ -23,6 +24,7 @@ export enum ExecutionPayloadEnvelopeErrorCode {
   INVALID_BLOCK_HASH = "EXECUTION_PAYLOAD_ENVELOPE_ERROR_INVALID_BLOCK_HASH",
   INVALID_SIGNATURE = "EXECUTION_PAYLOAD_ENVELOPE_ERROR_INVALID_SIGNATURE",
   PAYLOAD_ENVELOPE_INPUT_MISSING = "EXECUTION_PAYLOAD_ENVELOPE_ERROR_PAYLOAD_ENVELOPE_INPUT_MISSING",
+  INCORRECT_TYPE = "EXECUTION_PAYLOAD_ENVELOPE_ERROR_INCORRECT_TYPE",
 }
 export type ExecutionPayloadEnvelopeErrorType =
   | {code: ExecutionPayloadEnvelopeErrorCode.BELONG_TO_FINALIZED_BLOCK; envelopeSlot: Slot; finalizedSlot: Slot}
@@ -121,6 +123,7 @@ export type ExecutionPayloadEnvelopeErrorType =
       computedBlockHash: RootHex;
     }
   | {code: ExecutionPayloadEnvelopeErrorCode.INVALID_SIGNATURE; slot: Slot; root: RootHex}
-  | {code: ExecutionPayloadEnvelopeErrorCode.PAYLOAD_ENVELOPE_INPUT_MISSING; blockRoot: RootHex};
+  | {code: ExecutionPayloadEnvelopeErrorCode.PAYLOAD_ENVELOPE_INPUT_MISSING; blockRoot: RootHex}
+  | {code: ExecutionPayloadEnvelopeErrorCode.INCORRECT_TYPE; slot: Slot; blockRoot: RootHex; topicFork: ForkName};
 
 export class ExecutionPayloadEnvelopeError extends GossipActionError<ExecutionPayloadEnvelopeErrorType> {}

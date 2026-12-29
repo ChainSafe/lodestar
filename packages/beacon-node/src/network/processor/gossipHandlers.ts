@@ -103,7 +103,7 @@ import {
   GossipType,
   SequentialGossipHandlers,
 } from "../gossip/interface.js";
-import {sszDeserialize} from "../gossip/topic.js";
+import {getGossipSSZType, sszDeserialize} from "../gossip/topic.js";
 import {INetwork} from "../interface.js";
 import {PeerAction} from "../peers/index.js";
 import {AggregatorTracker} from "./aggregatorTracker.js";
@@ -1205,6 +1205,20 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       validateGossipExecutionPayloadEnvelopeSerialized(chain, serializedData);
       const signedEnvelope = sszDeserialize(topic, serializedData);
       const envelope = signedEnvelope.message;
+      const slot = envelope.payload.slotNumber;
+
+      const slotFork = chain.config.getForkName(slot);
+      if (
+        isForkPostGloas(slotFork) &&
+        getGossipSSZType(topic) !== sszTypesFor(slotFork).SignedExecutionPayloadEnvelope
+      ) {
+        throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
+          code: ExecutionPayloadEnvelopeErrorCode.INCORRECT_TYPE,
+          slot,
+          blockRoot: toRootHex(envelope.beaconBlockRoot),
+          topicFork: topic.boundary.fork,
+        });
+      }
 
       // unlike BlockInput, we send the envelope into UnknownBlockInput sync
       // inside the sync it'll reconcile into PayloadEnvelopeInput and share the same cache with gossip
@@ -1213,7 +1227,6 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
       } catch (e) {
         if (e instanceof ExecutionPayloadEnvelopeError) {
           const {beaconBlockRoot} = signedEnvelope.message;
-          const slot = signedEnvelope.message.payload.slotNumber;
           logger.debug("Gossip envelope has error", {slot, root: toRootHex(beaconBlockRoot), code: e.type.code});
 
           if (e.action === GossipAction.REJECT) {
@@ -1225,7 +1238,6 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
         throw e;
       }
 
-      const slot = envelope.payload.slotNumber;
       const delaySec = chain.clock.secFromSlot(slot, seenTimestampSec);
 
       logger.debug("Received gossip payload envelope", {
