@@ -1141,10 +1141,10 @@ pub const Store = struct {
         const parent = self.blockIndex(summary.parent_root).?;
 
         const parent_node: ForkChoiceNode = .{ .block = parent, .payload_status = self.parentPayloadStatus(summary, parent) };
-        const head = self.getHead() catch |err| {
+        const head = self.getHead() catch |err| switch (err) {
             // `getHead` derives every execution status before it fails on an invalid justified payload.
-            if (err == error.InvalidJustifiedPayload and head_mod.execution(self, parent_node) == .invalid) return error.ParentPayloadInvalid;
-            return err;
+            error.InvalidJustifiedPayload => pendingNode(self.blockIndex(self.justified_checkpoint.root).?),
+            else => return err,
         };
         if (head_mod.execution(self, parent_node) == .invalid) return error.ParentPayloadInvalid;
 
@@ -1545,6 +1545,8 @@ pub const Store = struct {
             } else if (self.root_base_status == .invalid) {
                 return error.PayloadInvalidToValid;
             }
+        } else {
+            _ = self.validWalk(parent_payload) catch return error.ParentPayloadInvalid;
         }
 
         const payload = delivered orelse self.appendPayloadAssumeCapacity(.{ .hash = hash, .parent = parent_payload, .status = execution_status });
@@ -1703,9 +1705,9 @@ pub const Store = struct {
         const from = self.blockIndex(from_root) orelse return error.UnknownBlock;
         const start = self.nodeByPayloadHash(from, &from_block_hash) orelse return error.UnknownBlock;
         const own_payloads = self.blocks.items(.own_payload);
-        switch (self.payloadChainStatus(start)) {
-            .syncing => {},
-            .invalid => return .already_applied,
+        const start_status = self.payloadChainStatus(start);
+        switch (start_status) {
+            .syncing, .invalid => {},
             .valid, .pre_merge => return .contradiction,
         }
 
@@ -1716,13 +1718,14 @@ pub const Store = struct {
             count += 1;
         } else self.isRootBaseHash(&lvh) else false;
         if (!lvh_found) {
+            if (start_status == .invalid) return .already_applied;
             if (judged == .child_payload) return .unusable_lvh;
             count = 1;
         }
 
         // Payloads in the justified checkpoint's chain are never invalidated. Starting from the
         // justified `pending` node skips a Gloas block's own payload, which is not part of the
-        // checkpoint. A zero-hash payload belongs to one block only, so `block < j` covers it.
+        // checkpoint. Blocks outside that chain stay open to invalidation, whatever their index.
         const justified = self.blockIndex(self.justified_checkpoint.root);
         var justified_payloads: std.bit_set.Dynamic = try .initEmpty(self.allocator, self.payloads.len);
         defer justified_payloads.deinit(self.allocator);
@@ -1730,7 +1733,7 @@ pub const Store = struct {
             var justified_chain = self.payloadChain(pendingNode(j));
             while (justified_chain.next()) |block| {
                 const payload = own_payloads[block];
-                if (std.mem.eql(u8, &self.payloadHash(payload), &constants.ZERO_HASH)) continue;
+                if (payload >= PRE_MERGE_PAYLOAD) continue;
                 justified_payloads.set(payload);
             }
         }
@@ -1741,25 +1744,31 @@ pub const Store = struct {
                 break;
             };
             const payload = own_payloads[block];
+            if (self.payloadStatus(payload) == .invalid) continue;
             const conflict = self.payloadStatus(payload) != .syncing;
             const shares_justified_payload = payload < PRE_MERGE_PAYLOAD and justified_payloads.isSet(payload);
             // A justified anchor ancestor has no known payloads, so protect the anchor and its ancestors directly.
             const protected = (self.anchor_ancestor_count > 0 and block <= self.anchor_ancestor_count) or
-                if (justified) |j| block < j or shares_justified_payload else false;
+                if (justified) |_| shares_justified_payload else false;
             if (!conflict and !protected) continue;
             if (judged == .child_payload and conflict) return .contradiction;
-            count = if (judged == .from_block) @min(i, 1) else i;
+            count = if (conflict) @min(i, 1) else i;
             break;
         }
         if (count == 0) return .nothing_to_invalidate;
 
         const statuses = self.payloads.items(.status);
         const parents = self.payloads.items(.parent);
+        var lowest = self.nearestPayload(start);
+        for (1..count) |_| lowest = parents[lowest];
+        _ = self.validWalk(lowest) catch return .already_applied;
+
         var previous: PayloadIndex = NO_PAYLOAD;
         chain = self.payloadChain(start);
         for (0..count) |_| {
             const payload = own_payloads[chain.next().?];
             std.debug.assert(previous == NO_PAYLOAD or parents[previous] == payload);
+            std.debug.assert(statuses[payload] != .valid);
             statuses[payload] = .invalid;
             previous = payload;
         }

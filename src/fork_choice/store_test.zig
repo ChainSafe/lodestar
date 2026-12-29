@@ -1130,6 +1130,39 @@ test "onPayloadInvalid invalidates through the merge block when the latest valid
     try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = 3 })));
 }
 
+test "onBlockSummary imports a block that justifies a higher epoch while the justified checkpoint builds on an invalid payload" {
+    const config = gloasConfig();
+    var store = try Store.initFromSummary(testing.allocator, &config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas }), 0, Provider.stateProvider());
+    defer store.deinit();
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
+    try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
+    try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 1, .slot = 3, .fork = .gloas, .bid_parent = 1 }));
+    var justifies_invalid = optimisticSummary(.{ .tag = 0x31, .parent = 0x30, .slot = preset.SLOTS_PER_EPOCH, .fork = .gloas, .bid_parent = 0x20 });
+    justifies_invalid.unrealized_justified_checkpoint = .{ .epoch = 1, .root = tagRoot(0x30) };
+    try store.onBlockSummary(justifies_invalid);
+
+    // The epoch tick realizes the checkpoint after the verdict on a payload it builds on.
+    try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), null, .from_block));
+    const slot = 3 * preset.SLOTS_PER_EPOCH;
+    try store.onTick(store.slotStartMs(slot));
+    try testing.expectEqual(justifies_invalid.unrealized_justified_checkpoint, store.justified_checkpoint);
+    try testing.expectError(error.InvalidJustifiedPayload, store.getHead());
+
+    try testing.expectError(error.ParentPayloadInvalid, store.onBlockSummary(optimisticSummary(.{ .tag = 0x32, .parent = 0x31, .slot = slot, .fork = .gloas, .bid_parent = 0x20 })));
+    var justifies_higher = optimisticSummary(.{ .tag = 0x41, .parent = 0x40, .slot = slot, .fork = .gloas, .bid_parent = 1 });
+    justifies_higher.justified_checkpoint = .{ .epoch = 2, .root = tagRoot(0x40) };
+    justifies_higher.unrealized_justified_checkpoint = justifies_higher.justified_checkpoint;
+    try store.onBlockSummary(justifies_higher);
+
+    try testing.expectEqual(justifies_higher.justified_checkpoint, store.justified_checkpoint);
+    // The head before the block is the justified block 0x30, whose dependent root differs.
+    try testing.expectEqual(ZERO, store.proposer_boost_root);
+    try testing.expectEqual(store_mod.ForkChoiceNode{ .block = store.blockIndex(tagRoot(0x41)).?, .payload_status = .empty }, try store.getHead());
+}
+
 test "executionStatus skips the parent's own payload across a Gloas empty link" {
     const allocator = testing.allocator;
     const config_mod = @import("config");
@@ -1458,6 +1491,22 @@ test "onExecutionPayloadEnvelope rejects an envelope delivering an invalidated p
     try expectPayloadsConsistent(&store);
 }
 
+test "onExecutionPayloadEnvelope rejects a syncing payload that stands on an invalidated one" {
+    const config = gloasConfig();
+    var store = try bidOnlyStore(testing.allocator, &config);
+    defer store.deinit();
+    // 0x50 builds on 0x30's full node, 0x51 on its empty node.
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x30 }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 0x51, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x20 }));
+    try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), null, .from_block));
+
+    try testing.expectError(error.ParentPayloadInvalid, store.onExecutionPayloadEnvelope(tagRoot(0x50), .syncing));
+    try testing.expect(!store.isPayloadVerified(store.blockIndex(tagRoot(0x50)).?));
+    try store.onExecutionPayloadEnvelope(tagRoot(0x51), .syncing);
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x51)));
+    try expectPayloadsConsistent(&store);
+}
+
 test "onBlockSummary applies a valid verdict to every block delivering the payload" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
@@ -1491,6 +1540,33 @@ test "onBlockSummary applies a valid verdict to every block delivering the paylo
     try expectPayloadsConsistent(&store);
 }
 
+test "onPayloadInvalid extends an earlier verdict to an older latest valid hash" {
+    const config = gloasConfig();
+    // 0x50 is judged first, or is invalid only because it builds on 0x30.
+    for ([_]u8{ 0x50, 0x30 }) |first| {
+        for ([_]store_mod.InvalidJudged{ .from_block, .child_payload }) |judged| {
+            var store = try bidOnlyStore(testing.allocator, &config);
+            defer store.deinit();
+            try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x30 }));
+            try store.onExecutionPayloadEnvelope(tagRoot(0x50), .syncing);
+            try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(first), tagHash(first), null, .from_block));
+            try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 0x50)));
+            try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x20)));
+
+            try testing.expectEqual(VerdictResult.already_applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), tagHash(0x30), .from_block));
+            try testing.expectEqual(VerdictResult.already_applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), null, judged));
+            try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x20)));
+
+            try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), tagHash(1), judged));
+            for ([_]u8{ 0x20, 0x30, 0x50 }) |tag| try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&store, tag));
+            try testing.expectEqual(ExecutionStatus.valid, ownStatus(&store, 1));
+            try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x40));
+            try testing.expectEqual(VerdictResult.already_applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), tagHash(1), judged));
+            try expectPayloadsConsistent(&store);
+        }
+    }
+}
+
 test "onExecutionPayloadEnvelope applies a valid verdict to every block delivering the payload" {
     const config = gloasConfig();
     var store = try bidOnlyStore(testing.allocator, &config);
@@ -1504,6 +1580,26 @@ test "onExecutionPayloadEnvelope applies a valid verdict to every block deliveri
     // 0x41 only bids for the payload.
     try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x41));
     try expectPayloadsConsistent(&store);
+}
+
+test "onPayloadInvalid invalidates down to the justified checkpoint when the latest valid hash lies below it" {
+    const config = gloasConfig();
+    for ([_]store_mod.InvalidJudged{ .from_block, .child_payload }) |judged| {
+        var store = try bidOnlyStore(testing.allocator, &config);
+        defer store.deinit();
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x30 }));
+        try store.onExecutionPayloadEnvelope(tagRoot(0x50), .syncing);
+        // The checkpoint builds on 0x20's payload, not on 0x30's own.
+        store.justified_checkpoint.root = tagRoot(0x30);
+
+        try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), tagHash(1), judged));
+        try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&store, 0x50));
+        try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&store, 0x30));
+        try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x20));
+        const head = try store.getHead();
+        try testing.expectEqual(store.blockIndex(tagRoot(0x30)).?, head.block);
+        try testing.expectEqual(.empty, head.payload_status);
+    }
 }
 
 test "onBlockSummary rejects a block delivering an invalidated payload" {
