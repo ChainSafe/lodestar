@@ -210,6 +210,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
         getOrReload: vi.fn(),
         remove: vi.fn(),
         removeInvalid: vi.fn(),
+        removeEnvelope: vi.fn(),
       },
       seenPayloadEnvelope: vi.fn(),
       seenExecutionPayloadBids: new SeenExecutionPayloadBids(),
