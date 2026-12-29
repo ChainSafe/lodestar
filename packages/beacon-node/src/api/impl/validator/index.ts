@@ -1461,6 +1461,13 @@ export function getValidatorApi(
       if (isAdversarialBuildOnEmpty) {
         logger.warn("ADVERSARIAL: reorg.buildOnEmpty", {slot, root: blockRoot, parentRoot: parentBlockRootHex});
       }
+      if (bestResult.value.adversarialInvalidBody) {
+        logger.warn("ADVERSARIAL: block.invalidBody", {
+          slot,
+          root: blockRoot,
+          mode: chain.opts.adversarialBlockInvalidBody,
+        });
+      }
       if (
         chain.opts.adversarialReorgOmitPtcAttestations &&
         isAdversarialSlot(chain.opts.adversarialActiveSlots, slot) &&

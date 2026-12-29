@@ -32,6 +32,7 @@ export type AdversarialArgs = {
   "adversarial.spam.unknownRootEnvelopes"?: boolean;
   "adversarial.spam.unknownRootEnvelopesCount"?: number;
   "adversarial.fork.envelopeOnNextForkTopic"?: "before" | "instead";
+  "adversarial.block.invalidBody"?: "wrongStateRoot" | "wrongVoteSignature";
 };
 
 export const options: CliCommandOptions<AdversarialArgs> = {
@@ -201,6 +202,16 @@ export const options: CliCommandOptions<AdversarialArgs> = {
     choices: ["before", "instead"],
     description:
       "ADVERSARIAL (devnet test only): in the two epochs before a fork, gossip own execution payload envelopes on the topic of the next fork with the types of that fork, before the genuine one or instead of it",
+    defaultDescription: "off",
+    group: "adversarial",
+  },
+
+  "adversarial.block.invalidBody": {
+    hidden: true,
+    type: "string",
+    choices: ["wrongStateRoot", "wrongVoteSignature"],
+    description:
+      "ADVERSARIAL (devnet test only): propose invalid blocks that pass gossip validation, with a wrong state root or with genuine vote signatures that belong to other votes",
     defaultDescription: "off",
     group: "adversarial",
   },

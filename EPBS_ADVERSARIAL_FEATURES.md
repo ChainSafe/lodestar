@@ -1,8 +1,8 @@
 # ePBS (gloas) Adversarial Node: Potential Features
 
-Status: catalog. Fifteen features shipped so far (Tier 1 #1, #1b, #2, #2b, #2c, #3, #3b,
-#4, #4b, #4c, #4d, Tier 2 #6, #6b, and Tier 3 #10b, #12b, see Conventions); the rest are
-planned. #1b has no effect any more, the spec forbids its blocks.
+Status: catalog. Sixteen features shipped so far (Tier 1 #1, #1b, #2, #2b, #2c, #3, #3b,
+#4, #4b, #4c, #4d, Tier 2 #6, #6b, and Tier 3 #10b, #12b, #12c, see Conventions); the rest
+are planned. #1b has no effect any more, the spec forbids its blocks.
 
 Purpose: a list of adversarial behaviors we could build into a test-only "deathstar"
 Lodestar build to stress the gloas (ePBS) fork on a devnet, find consensus
@@ -99,7 +99,9 @@ false). It uses the other `equivocate.*` flags of #6. Fourteenth:
 basis points, more than 10000 is after it; default off). Fifteenth:
 `--adversarial.delay.firstPeersBps` (Tier 1 #2c, gossip own blocks and envelopes to this
 share of the peers first and to all others at `--adversarial.delay.otherPeersBps`, default
-8000; default off).
+8000; default off). Sixteenth:
+`--adversarial.block.invalidBody=wrongStateRoot|wrongVoteSignature` (Tier 3 #12c, propose
+blocks that pass gossip validation and are invalid; default off).
 
 Log lines that differ from the scheme in 4:
 
@@ -118,6 +120,8 @@ deadlines are the ones of Gloas, except for the following:
 
 - Heze has no inclusion lists, FOCIL (EIP-7805) is not part of the fork. Nothing changes
   for the features here.
+- #12c swaps two vote signatures on Izar and uses the RANDAO reveal as a vote signature
+  before it.
 - Izar blocks carry no payload attestations, PTC votes only reach other nodes over gossip.
   `--adversarial.reorg.omitPtcAttestations` (#4b) has no effect there.
 - In Izar all proposer messages are signed with XMSS keys. Each block and each envelope of
@@ -599,6 +603,30 @@ the ones of the genuine envelope.
 - `instead` still publishes the data columns, so that a client that wrongly takes the
   envelope can import the payload and shows it as FULL. With
   `--adversarial.delay.blockAfterEnvelope` the block is released by its 2 seconds fallback.
+
+### 12c. Invalid block that passes gossip validation
+
+Implemented as the beacon node flag
+`--adversarial.block.invalidBody=wrongStateRoot|wrongVoteSignature`. The proposer signs the
+invalid block, so its signature is genuine. Nodes forward a block after they checked the
+proposer and before they import it, so the block reaches every node.
+
+- `wrongStateRoot`: all bits of the state root are inverted.
+- `wrongVoteSignature`: a genuine signature that does not belong to the vote. From Izar on
+  two votes of the block swap their signatures. An Izar block with less than two votes stays
+  valid. Before Izar the first attestation gets the RANDAO reveal of the block as its
+  signature, because blocks often have a single aggregate only.
+- Injection point: `produceBlockWrapper` in `packages/beacon-node/src/chain/chain.ts`, the
+  signatures are changed by `chain/produceBlock/adversarialInvalidBody.ts`. The line is
+  logged when the block is produced.
+- Effect: no client may import the block, the next proposer builds on its parent. The own node
+  does not import it either, so publishing fails after the gossip and the validator client
+  does not reveal the payload.
+- Penalties: Lodestar takes 10 points from the peer that delivered the block first, also from
+  an honest one that only forwarded it, and disconnects below -20. An attacker connected
+  to everybody loses its peers after three blocks. With `--adversarial.delay.firstPeersBps`
+  (#2c) the honest first peers deliver the block to all others and lose their peers instead.
+  So check in each run that the honest nodes stay connected to each other.
 
 ### 13. Req/resp griefing
 

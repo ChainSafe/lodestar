@@ -46,6 +46,7 @@ import {
 } from "@lodestar/state-transition";
 import {
   BeaconBlock,
+  BeaconBlockBody,
   BlindedBeaconBlock,
   BlindedBeaconBlockBody,
   DataColumnSidecar,
@@ -69,7 +70,16 @@ import {
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
-import {Logger, fromHex, gweiToWei, isErrorAborted, pruneSetToMax, sleep, toRootHex} from "@lodestar/utils";
+import {
+  Logger,
+  fromHex,
+  gweiToWei,
+  isAdversarialSlot,
+  isErrorAborted,
+  pruneSetToMax,
+  sleep,
+  toRootHex,
+} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {GENESIS_EPOCH, HALF_SLOT_BPS, ZERO_HASH} from "../constants/index.js";
 import {IBeaconDb} from "../db/index.js";
@@ -134,6 +144,7 @@ import {
   readOtlpEnv,
 } from "./pq/telemetry/index.js";
 import {PrepareNextSlotScheduler} from "./prepareNextSlot.js";
+import {setWrongVoteSignature} from "./produceBlock/adversarialInvalidBody.js";
 import {computeNewStateRoot} from "./produceBlock/computeNewStateRoot.js";
 import {AssembledBlockType, BlockType, ProduceResult} from "./produceBlock/index.js";
 import {BlockAttributes, produceBlockBody, produceCommonBlockBody} from "./produceBlock/produceBlockBody.js";
@@ -1389,6 +1400,7 @@ export class BeaconChain implements IBeaconChain {
     executionPayloadValue: Wei;
     consensusBlockValue: Wei;
     shouldOverrideBuilder?: boolean;
+    adversarialInvalidBody?: boolean;
   }> {
     return this.produceBlockWrapper<BlockType.Full>(BlockType.Full, blockAttributes);
   }
@@ -1409,6 +1421,7 @@ export class BeaconChain implements IBeaconChain {
     executionPayloadValue: Wei;
     consensusBlockValue: Wei;
     shouldOverrideBuilder?: boolean;
+    adversarialInvalidBody?: boolean;
   }> {
     const {slot, parentBlock, parentState} = blockAttributes;
     const proposerIndex = parentState.getBeaconProposer(slot);
@@ -1423,6 +1436,15 @@ export class BeaconChain implements IBeaconChain {
         proposerPubKey,
       }
     );
+
+    // ADVERSARIAL (devnet test only): make the own block invalid in a way that only its import can detect
+    const invalidBody = isAdversarialSlot(this.opts.adversarialActiveSlots, slot)
+      ? this.opts.adversarialBlockInvalidBody
+      : undefined;
+    let adversarialInvalidBody = invalidBody === "wrongStateRoot";
+    if (invalidBody === "wrongVoteSignature") {
+      adversarialInvalidBody = setWrongVoteSignature(this.config.getForkName(slot), body as BeaconBlockBody);
+    }
 
     // The hashtree root computed here for debug log will get cached and hence won't introduce additional delays
     const bodyRoot =
@@ -1448,7 +1470,8 @@ export class BeaconChain implements IBeaconChain {
     // `parentState` is the un-applied production state; `computeNewStateRoot` re-applies the parent
     // payload during state transition, so it must not receive the already-applied state
     const {newStateRoot, proposerReward} = computeNewStateRoot(this.metrics, parentState, block);
-    block.stateRoot = newStateRoot;
+    block.stateRoot =
+      invalidBody === "wrongStateRoot" ? Uint8Array.from(newStateRoot, (byte) => 0xff - byte) : newStateRoot;
     const blockRoot =
       produceResult.type === BlockType.Full
         ? this.config.getForkTypes(slot).BeaconBlock.hashTreeRoot(block)
@@ -1466,7 +1489,13 @@ export class BeaconChain implements IBeaconChain {
     this.metrics?.blockProductionCacheSize.set(this.blockProductionCache.size);
     blockAttributes.orbitBuild?.close(blockRootHex);
 
-    return {block, executionPayloadValue, consensusBlockValue: gweiToWei(proposerReward), shouldOverrideBuilder};
+    return {
+      block,
+      executionPayloadValue,
+      consensusBlockValue: gweiToWei(proposerReward),
+      shouldOverrideBuilder,
+      adversarialInvalidBody,
+    };
   }
 
   async processBlock(block: IBlockInput, opts?: ImportBlockOpts): Promise<void> {

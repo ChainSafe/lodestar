@@ -312,6 +312,7 @@ describe("options / adversarial", () => {
       "adversarial.spam.unknownRootEnvelopes": true,
       "adversarial.spam.unknownRootEnvelopesCount": 16,
       "adversarial.fork.envelopeOnNextForkTopic": "before",
+      "adversarial.block.invalidBody": "wrongStateRoot",
     } as BeaconNodeArgs);
 
     expect(options.chain).toMatchObject({
@@ -330,6 +331,7 @@ describe("options / adversarial", () => {
       adversarialSpamUnknownRootEnvelopes: true,
       adversarialSpamUnknownRootEnvelopesCount: 16,
       adversarialForkEnvelopeOnNextForkTopic: "before",
+      adversarialBlockInvalidBody: "wrongStateRoot",
     });
   });
 

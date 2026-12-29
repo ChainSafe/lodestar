@@ -98,6 +98,8 @@ export type IChainOptions = BlockProcessOpts &
     adversarialSpamUnknownRootEnvelopesCount?: number;
     /** ADVERSARIAL (devnet test only): gossip own envelopes on the topic of the next fork, before the genuine one or instead of it */
     adversarialForkEnvelopeOnNextForkTopic?: "before" | "instead";
+    /** ADVERSARIAL (devnet test only): produce own blocks that pass gossip validation and fail in the import */
+    adversarialBlockInvalidBody?: "wrongStateRoot" | "wrongVoteSignature";
     /** Length in slots of the first ban of a builder that did not deliver a valid payload, 0 disables builder bans */
     builderBanSlots?: number;
   };

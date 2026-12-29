@@ -271,6 +271,8 @@ export interface IBeaconChain {
     executionPayloadValue: Wei;
     consensusBlockValue: Wei;
     shouldOverrideBuilder?: boolean;
+    /** ADVERSARIAL (devnet test only): whether the block was made invalid */
+    adversarialInvalidBody?: boolean;
   }>;
   produceBlindedBlock(blockAttributes: BlockAttributes & {commonBlockBodyPromise: Promise<CommonBlockBody>}): Promise<{
     block: BlindedBeaconBlock;
