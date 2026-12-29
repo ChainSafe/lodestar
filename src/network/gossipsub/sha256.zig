@@ -412,7 +412,8 @@ test "gossip sha256 selects once across concurrent first use" {
     var results: [8][32]u8 = undefined;
     var chosen: [8]Backend = undefined;
     var threads: [8]std.Thread = undefined;
-    for (&threads, &results, &chosen) |*thread, *result, *backend_chosen| {
+    for (&threads, &results, &chosen, 0..) |*thread, *result, *backend_chosen, i| {
+        errdefer for (threads[0..i]) |started| started.join();
         thread.* = try std.Thread.spawn(.{}, Worker.run, .{ result, backend_chosen });
     }
     for (threads) |thread| thread.join();
