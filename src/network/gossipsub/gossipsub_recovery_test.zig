@@ -221,7 +221,7 @@ test "gossipsub IHAVE samples eligible IDs across the advertisement independentl
         support.control(&g, peer.index, .{ .ihave = .{ .topic = name, .body = writer.written() } }, Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 0 }));
     }
     try std.testing.expectEqual(@as(usize, 2), g.recovery.batch_len);
-    var selected: [2]std.StaticBitSet(512) = @splat(.empty);
+    var selected: [2]std.bit_set.Static(512) = @splat(.empty);
     for (g.recovery.batches[0..2], 0..) |batch, peer| {
         try std.testing.expectEqual(@as(u16, constants.gossip_ids_max), batch.count);
         var slot = batch.head;
@@ -521,7 +521,7 @@ test "gossip bounded advertisements vary the first active topic across heartbeat
         try std.testing.expect(support.activate(&g, name) != null);
         try std.testing.expect(g.overlay.peerSubscription(&g.overlayContext(0), peer.index, name, true) != null);
     }
-    var advertised = std.StaticBitSet(names.len).empty;
+    var advertised = std.bit_set.Static(names.len).empty;
     for (0..32) |heartbeat| {
         const now = Now.fromMilliseconds(.{ .mono_ms = 1 + heartbeat * 1000, .unix_s = 0 });
         row.io.tx.cancelStream();

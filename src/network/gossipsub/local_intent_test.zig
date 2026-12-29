@@ -211,7 +211,7 @@ test "resident topics above the live limit preserve pins scores diagnostics and 
     g.overlay.synchronize(reused, 3);
     try std.testing.expectEqual(@as(?u16, high), reused.nextSubscription());
     g.cycle.begin(g.sessions, &g.peers, 3, false, g.overlay.rng.random());
-    var seen: std.DynamicBitSetUnmanaged = try .initEmpty(std.testing.allocator, g.overlay.rows.len);
+    var seen: std.bit_set.Dynamic = try .initEmpty(std.testing.allocator, g.overlay.rows.len);
     defer seen.deinit(std.testing.allocator);
     var visited: usize = 0;
     for (0..g.overlay.rows.len) |_| {

@@ -157,7 +157,7 @@ pub const Outbox = struct {
     blocked_since: ?u64 = null,
     subscription_since: ?u64 = null,
     /// Borrows the session owner's startup-sized words; resets preserve this slice.
-    subscription_dirty: std.DynamicBitSetUnmanaged = .{},
+    subscription_dirty: std.bit_set.Dynamic = .{},
     subscription_cursor: usize = 0,
     drops: [drop_reason_count]u64 = @splat(0),
     pressure_pending: bool = false,

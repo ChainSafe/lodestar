@@ -17,7 +17,7 @@ pub const Error = error{InvalidTopicPolicy};
 pub const Subnets = struct {
     attnets: u64 = 0,
     syncnets: u4 = 0,
-    columns: std.StaticBitSet(128) = .empty,
+    columns: std.bit_set.Static(128) = .empty,
     column_subnet_count: u16 = 0,
 
     pub fn add(self: *Subnets, name: topic.Name) void {

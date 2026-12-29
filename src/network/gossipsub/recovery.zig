@@ -99,7 +99,7 @@ pub const Recovery = struct {
             ids[unique] = id;
             unique += 1;
         }
-        var requested = std.StaticBitSet(constants.max_ihave_ids_per_heartbeat).empty;
+        var requested = std.bit_set.Static(constants.max_ihave_ids_per_heartbeat).empty;
         assert(peers.matches(peer));
         var pending: [constants.retained_peers_cap]u16 = @splat(0);
         for (self.batches[0..self.batch_len]) |batch| {
@@ -137,7 +137,7 @@ pub const Recovery = struct {
         // compaction, binary-search comparisons and the batch/bitset scans.
         return 2 * @sizeOf([constants.retained_peers_cap]u16) + 16 * ids * (levels + 1) * @sizeOf(MessageId) +
             requests * (levels + 1) * 2 * @sizeOf(MessageId) +
-            batches * @sizeOf(Batch) + @sizeOf(std.StaticBitSet(constants.max_ihave_ids_per_heartbeat));
+            batches * @sizeOf(Batch) + @sizeOf(std.bit_set.Static(constants.max_ihave_ids_per_heartbeat));
     }
 
     fn lessThan(_: void, left: MessageId, right: MessageId) bool {

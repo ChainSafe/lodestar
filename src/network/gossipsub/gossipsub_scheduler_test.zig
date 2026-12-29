@@ -33,7 +33,7 @@ test "gossip maintenance yields between bounded topics and resumes without repea
         var wire: [topic.topic_max_len]u8 = undefined;
         ordinal.* = g.overlay.namespace.lookup(topic.build(.{ 1, 2, 3, 4 }, name, &wire)).?.ordinal;
     }
-    var visited = std.StaticBitSet(3).empty;
+    var visited = std.bit_set.Static(3).empty;
     for (0..ordinals.len) |_| {
         g.maintainTopics(now);
         const last = g.cycle.order[g.cycle.cursor - 1];
@@ -75,7 +75,7 @@ fn saturatedPeers(peers: u16, budget: Budget) !void {
         g.options.calls_per_pump = 4096;
         g.options.output_per_pump = 256;
     }
-    var progressed = std.StaticBitSet(128).empty;
+    var progressed = std.bit_set.Static(128).empty;
     const rounds = @divExact(peers, 4);
     for (0..rounds) |_| {
         for (g.sessions.rows, 0..) |*row, index| {
