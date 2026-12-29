@@ -49,7 +49,7 @@ export class ForkChoicePersister {
    * the hot DB; it runs after the capture, so the snapshot never references data that is not on disk. Returns the
    * finalized checkpoint of the written snapshot, or null when the write was skipped: another write is running and
    * `skipIfBusy` is set, the imported data could not be made durable, the clock is before genesis, or the head is too
-   * far from finality and no checkpoint state is cached to seed the next start.
+   * far from finality and no cached checkpoint is close enough to replay the head on restart.
    */
   async persist(
     forkChoice: ForkChoice,
@@ -142,7 +142,7 @@ export class ForkChoicePersister {
 
   /**
    * The newest in-memory checkpoint state on the head chain when the head is too far from finality to replay from
-   * there: undefined when not needed, null when needed but none is cached
+   * there: undefined when not needed, null when no cached checkpoint is within the restore replay limit
    */
   private selectSeedState(
     forkChoice: ForkChoice
@@ -152,7 +152,9 @@ export class ForkChoicePersister {
     if (head.slot - computeStartSlotAtEpoch(finalizedEpoch) <= SEED_STATE_MIN_SLOTS_FROM_FINALIZED) return undefined;
 
     for (let epoch = computeEpochAtSlot(head.slot); epoch > finalizedEpoch; epoch--) {
-      const checkpointBlock = forkChoice.getAncestor(head.blockRoot, computeStartSlotAtEpoch(epoch));
+      const checkpointSlot = computeStartSlotAtEpoch(epoch);
+      if (head.slot - checkpointSlot > MAX_EPOCH_TO_PROCESS * SLOTS_PER_EPOCH) break;
+      const checkpointBlock = forkChoice.getAncestor(head.blockRoot, checkpointSlot);
       const state = this.modules.checkpointStateCache.get({rootHex: checkpointBlock.blockRoot, epoch});
       if (state !== null) return {epoch, root: checkpointBlock.blockRoot, state};
     }

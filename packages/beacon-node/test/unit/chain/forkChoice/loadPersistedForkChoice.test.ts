@@ -4,23 +4,34 @@ import path from "node:path";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {config as chainConfig} from "@lodestar/config/default";
-import {ForkChoiceSnapshot, PayloadStatus, encodeForkChoiceSnapshot} from "@lodestar/fork-choice";
+import {
+  ForkChoice,
+  ForkChoiceSnapshot,
+  ForkChoiceStore,
+  PayloadStatus,
+  encodeForkChoiceSnapshot,
+} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ACTIVE_PRESET, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {BeaconStateView, IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {SignedBeaconBlock, ssz} from "@lodestar/types";
 import {LogLevel, fromHex, toHex} from "@lodestar/utils";
 import {
   ForkChoiceRestoreResult,
   loadPersistedForkChoice,
 } from "../../../../src/chain/forkChoice/loadPersistedForkChoice.js";
+import {ForkChoicePersister, PersistForkChoiceReason} from "../../../../src/chain/forkChoice/persistForkChoice.js";
 import {
   ForkChoiceSnapshotMeta,
   ForkChoiceSnapshotStore,
   hashSeedStateBytes,
 } from "../../../../src/chain/forkChoice/snapshotStore.js";
 import {MAX_EPOCH_TO_PROCESS} from "../../../../src/chain/regen/regen.js";
+import {FIFOBlockStateCache} from "../../../../src/chain/stateCache/fifoBlockStateCache.js";
+import {PersistentCheckpointStateCache} from "../../../../src/chain/stateCache/persistentCheckpointsCache.js";
 import {MockedBeaconDb, getMockedBeaconDb} from "../../../mocks/mockedBeaconDb.js";
+import {getTestDatastore} from "../../../utils/chain/stateCache/datastore.js";
+import {generateCachedState} from "../../../utils/state.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
 
 describe("loadPersistedForkChoice", () => {
@@ -263,6 +274,45 @@ describe("loadPersistedForkChoice", () => {
     await write({}, data);
     expect(await load(anchorState(), farSlot + 2)).toBeNull();
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.tooFarToRegen]);
+  });
+
+  it("keeps the last replayable snapshot when the only cached seed falls outside the replay limit", async () => {
+    const seedSlot = computeStartSlotAtEpoch(2);
+    const cache = new PersistentCheckpointStateCache(
+      {config, logger, datastore: getTestDatastore(new Map()), blockStateCache: new FIFOBlockStateCache({}, {})},
+      {}
+    );
+    cache.add({epoch: 2, root: fromHex(rootA)}, new BeaconStateView(generateCachedState({slot: seedSlot})));
+    const persister = new ForkChoicePersister({
+      store,
+      checkpointStateCache: cache,
+      genesisValidatorsRoot,
+      bufferPool: null,
+      logger,
+      metrics: null,
+    });
+    const persist = async (headSlot: number, blockRoot: string) => {
+      const data = snapshot(headSlot);
+      data.nodes[1] = {...data.nodes[1], slot: headSlot, blockRoot};
+      data.voteNextSlots.fill(headSlot);
+      hotBlocks.set(blockRoot, block(headSlot, rootA, stateRootB));
+      const fcStore = ForkChoiceStore.fromSnapshot(
+        data,
+        () => data.justified.balances,
+        () => null
+      );
+      const fc = ForkChoice.fromSnapshot(config, fcStore, data, null);
+      return persister.persist(fc, PersistForkChoiceReason.shutdown, async () => true);
+    };
+
+    const lastSlot = seedSlot + MAX_EPOCH_TO_PROCESS * SLOTS_PER_EPOCH;
+    expect(await persist(lastSlot, rootB)).toEqual(checkpointA);
+    expect(await persist(lastSlot + 1, root(0xc))).toBeNull();
+    expect((await store.readAll()).snapshots.map((s) => s.meta.createdAtSlot)).toEqual([lastSlot]);
+
+    const anchor = anchorState();
+    anchor.loadOtherState = () => state({slot: seedSlot, stateRoot: root(0xa2), epoch: 2});
+    expect((await load(anchor, lastSlot + 2))?.head.blockRoot).toBe(rootB);
   });
 
   it("replays from the seed state when the head chain goes through it at its epoch start", async () => {
