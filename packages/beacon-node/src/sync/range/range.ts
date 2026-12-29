@@ -25,6 +25,7 @@ import {
   DownloadByRangeError,
   DownloadByRangeErrorCode,
   ParentPayload,
+  ValidatedBlock,
   cacheByRangeResponses,
   downloadByRange,
 } from "../utils/downloadByRange.js";
@@ -301,6 +302,7 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
       ...requests,
     });
     const {responses, payloadEnvelopes: downloadedPayloadEnvelopes} = result;
+    await this.evictInvalidCachedBlocks(responses.validatedBlocks ?? [], batchBlocks);
     const {blocks, payloadEnvelopes, signatureMismatch} = cacheByRangeResponses({
       cache: this.chain.seenBlockInputCache,
       seenPayloadEnvelopeInputCache: this.chain.seenPayloadEnvelopeInputCache,
@@ -316,47 +318,25 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
 
     if (signatureMismatch !== null) {
       const {blockInput, columnSidecar} = signatureMismatch;
-      const block = blockInput.getBlock();
-      let isValidBlockSignature: boolean | null = true;
-      try {
-        await verifyBlockProposerSignature(this.chain, block, blockInput.blockRootHex);
-      } catch (e) {
-        isValidBlockSignature =
-          e instanceof BlockGossipError && e.type.code === BlockErrorCode.PROPOSAL_SIGNATURE_INVALID ? false : null;
-      }
-
+      const isValidBlockSignature = await this.verifyCachedBlock(blockInput);
       if (isValidBlockSignature) {
         throw new DataColumnSidecarValidationError(
           {
             code: DataColumnSidecarErrorCode.INCORRECT_BLOCK,
             slot: blockInput.slot,
             columnIndex: columnSidecar.index,
-            expected: toHex(block.signature),
+            expected: toHex(blockInput.getBlock().signature),
             actual: toHex(columnSidecar.signedBlockHeader.signature),
           },
           "DataColumnSidecar header signature doesn't match block signature"
         );
       }
 
-      // Later downloads reuse a cached block, evict it and the other unverified blocks of a peer
-      // proven to serve invalid signatures
-      const blockPeer = isValidBlockSignature === false ? blockInput.getBlockSource().peerIdStr : undefined;
-      const cache = this.chain.seenBlockInputCache;
-      for (const b of blocks) {
-        const isSuspect = b === blockInput || (blockPeer !== undefined && b.getBlockSource().peerIdStr === blockPeer);
-        if (
-          isSuspect &&
-          cache.get(b.blockRootHex) === b &&
-          !cache.isVerifiedProposerSignature(b.slot, b.blockRootHex, b.getBlock().signature)
-        ) {
-          cache.remove(b.blockRootHex);
-        }
-      }
       throw new DownloadByRangeError({
         code: DownloadByRangeErrorCode.INVALID_CACHED_BLOCK,
         slot: blockInput.slot,
         blockRoot: blockInput.blockRootHex,
-        blockPeer,
+        blockPeer: isValidBlockSignature === false ? blockInput.getBlockSource().peerIdStr : undefined,
       });
     }
 
@@ -404,6 +384,58 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
 
     return {result: {blocks, payloadEnvelopes}, warnings};
   };
+
+  /**
+   * A block of the batch or the cache is reused by its root, which does not cover the proposer signature. If the
+   * downloaded block has a different signature, evict the reused one unless it is valid so that the downloaded one is
+   * used. Throws if the batch holds it, the batch can hold more invalid blocks which would not be downloaded again.
+   */
+  private async evictInvalidCachedBlocks(
+    downloadedBlocks: ValidatedBlock[],
+    batchBlocks: IBlockInput[]
+  ): Promise<void> {
+    const reusedBlocks = downloadedBlocks.flatMap(({block, blockRoot}) => {
+      const rootHex = toRootHex(blockRoot);
+      const reused = batchBlocks.find((b) => b.blockRootHex === rootHex) ?? this.chain.seenBlockInputCache.get(rootHex);
+      return reused?.hasBlock() && !byteArrayEquals(reused.getBlock().signature, block.signature) ? [reused] : [];
+    });
+    const results = await Promise.all(
+      reusedBlocks.map(async (blockInput) => ({blockInput, isValid: await this.verifyCachedBlock(blockInput)}))
+    );
+    const evicted = results.filter(({blockInput, isValid}) => !isValid && batchBlocks.includes(blockInput));
+    if (evicted.length > 0) {
+      const {blockInput, isValid} = evicted.find((r) => r.isValid === false) ?? evicted[0];
+      throw new DownloadByRangeError({
+        code: DownloadByRangeErrorCode.INVALID_CACHED_BLOCK,
+        slot: blockInput.slot,
+        blockRoot: blockInput.blockRootHex,
+        blockPeer: isValid === false ? blockInput.getBlockSource().peerIdStr : undefined,
+      });
+    }
+  }
+
+  /**
+   * Evicts a cached block and its Fulu columns unless the proposer signature is valid. Returns null if it could not be
+   * verified, e.g. because the proposer is not known yet.
+   */
+  private async verifyCachedBlock(blockInput: IBlockInput): Promise<boolean | null> {
+    const {slot, blockRootHex} = blockInput;
+    try {
+      await verifyBlockProposerSignature(this.chain, blockInput.getBlock(), blockRootHex, {verifyOnMainThread: false});
+      return true;
+    } catch (e) {
+      const peer = blockInput.getBlockSource().peerIdStr ?? "unknown";
+      this.logger.debug(
+        "Evicting cached block without a valid signature",
+        {slot, root: blockRootHex, peer},
+        e as Error
+      );
+      if (this.chain.seenBlockInputCache.get(blockRootHex) === blockInput) {
+        this.chain.seenBlockInputCache.remove(blockRootHex);
+      }
+      return e instanceof BlockGossipError && e.type.code === BlockErrorCode.PROPOSAL_SIGNATURE_INVALID ? false : null;
+    }
+  }
 
   private pruneBlockInputs: SyncChainFns["pruneBlockInputs"] = (blocks: IBlockInput[]) => {
     for (const block of blocks) {

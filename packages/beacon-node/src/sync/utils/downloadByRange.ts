@@ -1089,7 +1089,7 @@ export enum DownloadByRangeErrorCode {
 
   /** Block segment + envelopes failed chain-segment linearity / FULL-chain checks */
   INVALID_CHAIN_SEGMENT = "DOWNLOAD_BY_RANGE_ERROR_INVALID_CHAIN_SEGMENT",
-  /** A column header signature differs from a cached block whose proposer signature is invalid or unverifiable */
+  /** The proposer signature of a cached block is invalid or unverifiable, and a downloaded block or column has another one */
   INVALID_CACHED_BLOCK = "DOWNLOAD_BY_RANGE_ERROR_INVALID_CACHED_BLOCK",
 }
 
