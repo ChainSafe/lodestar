@@ -24,8 +24,8 @@ pub const Discovery = struct {
         sequence: u64 = 1,
         bootstrap: []const d.identity.enr.Record = &.{},
     };
-    pub const Error = d.Transport.Error || std.Io.RandomSecureError || adapter.Error || std.mem.Allocator.Error || error{ Stopped, InvalidOptions, InvalidDemand, InvalidAdvertisement, InvalidBootstrap, TooManyBootstraps };
-    pub const bootstrap_max: usize = 64;
+    pub const Error = d.Transport.Error || std.Io.RandomSecureError || adapter.Error || std.mem.Allocator.Error || error{ Stopped, InvalidOptions, InvalidDemand, InvalidAdvertisement };
+    pub const bootstrap_max = d.Engine.bootnodes_max;
     pub const queries_max = 128;
     pub const candidates_per_step = d.types.findnode_result_max + 1;
     pub const Rejection = enum { missing_eth2, incompatible_fork, invalid_enr, no_quic, endpoint_family, endpoint_scope, demand, output_capacity };
@@ -71,7 +71,6 @@ pub const Discovery = struct {
 
     allocator: std.mem.Allocator,
     transport: d.Transport,
-    bootnodes: []const d.identity.enr.Record,
     endpoints: advertisement.Endpoints = .{},
     quic_ports: [2]?u16 = .{ null, null },
     quic_bound: [2]bool = .{ false, false },
@@ -105,13 +104,14 @@ pub const Discovery = struct {
         const coordinator_options: Options = .{
             .quic_mode = if (quic[0] == null) .ip6 else if (quic[1] == null) .ip4 else .dual,
         };
-        try self.initBound(allocator, io, sockets, &host.inner, &record, &local.fork, options.bootstrap, now_ms, coordinator_options, .{
+        try self.initBound(allocator, io, sockets, &host.inner, &record, &local.fork, now_ms, coordinator_options, .{
             .session_capacity = discovery_session_capacity,
             .session_idle_timeout_ms = discovery_session_idle_timeout_ms,
             .address_votes = .{
                 .{ .enabled = udp_addresses[0] != null and options.fixed.ip4 == null, .fixed_port = options.fixed.udp },
                 .{ .enabled = udp_addresses[1] != null and options.fixed.ip6 == null, .fixed_port = options.fixed.udp6 },
             },
+            .bootnodes = options.bootstrap,
         });
         self.endpoints = resolved.endpoints;
         self.quic_ports = resolved.quic_ports;
@@ -119,33 +119,16 @@ pub const Discovery = struct {
     }
 
     /// Takes ownership of bound sockets on success. Records are immutable authenticated values.
-    pub fn initBound(self: *Discovery, allocator: std.mem.Allocator, io: std.Io, sockets: SocketPair, key: *const d.identity.crypto.KeyPair, record: *const d.identity.enr.Record, context: *const types.ForkContext, bootstrap: []const d.identity.enr.Record, now_ms: u64, options: Options, engine_config: d.Engine.Config) !void {
+    pub fn initBound(self: *Discovery, allocator: std.mem.Allocator, io: std.Io, sockets: SocketPair, key: *const d.identity.crypto.KeyPair, record: *const d.identity.enr.Record, context: *const types.ForkContext, now_ms: u64, options: Options, engine_config: d.Engine.Config) !void {
         try context.validate();
         if (options.query_interval_ms == 0 or options.query_interval_ms > 86_400_000 or options.local_retry_ms == 0 or options.local_retry_ms > 86_400_000) return error.InvalidOptions;
-        if (bootstrap.len > bootstrap_max) return error.TooManyBootstraps;
-        for (bootstrap) |*seed| if (seed.endpoint() == null) return error.InvalidBootstrap;
-        const bootnodes = try allocator.dupe(d.identity.enr.Record, bootstrap);
-        errdefer allocator.free(bootnodes);
-        self.* = .{ .allocator = allocator, .transport = undefined, .bootnodes = bootnodes, .context = context.*, .options = options, .query_due_ms = now_ms };
+        self.* = .{ .allocator = allocator, .transport = undefined, .context = context.*, .options = options, .query_due_ms = now_ms };
         try self.transport.init(allocator, io, sockets, key.*, record.*, engine_config);
-        self.seedRouting();
-    }
-
-    fn seedRouting(self: *Discovery) void {
-        for (self.bootnodes) |*seed| {
-            const address = seed.endpointFor(self.transport.sockets.mode()) orelse continue;
-            const peer: d.types.Endpoint = .{ .node_id = seed.node_id, .address = address };
-            _ = self.transport.engine.routing.addKnown(&peer, seed) catch |err| switch (err) {
-                error.AddressLimit, error.SelfNode => continue,
-                else => unreachable,
-            };
-        }
     }
 
     pub fn deinit(self: *Discovery, io: std.Io) void {
         self.shutdown();
         self.transport.deinit(self.allocator, io);
-        self.allocator.free(self.bootnodes);
         self.* = undefined;
     }
 
@@ -260,8 +243,6 @@ pub const Discovery = struct {
     fn startLookup(self: *Discovery, io: std.Io, now_ms: u64) Error!void {
         var target: d.types.NodeId = undefined;
         try std.Io.randomSecure(io, &target);
-        // A missed revalidation PING can evict the last configured bootnode.
-        if (self.transport.engine.routing.count() == 0) self.seedRouting();
         const seeds = try self.transport.startLookup(target, .{ .context = &self.context, .matches = matchesNetwork }, queries_max);
         // No seeds means no walk was started and no completion will arrive.
         if (seeds == 0) return self.scheduleNext(now_ms, true);
