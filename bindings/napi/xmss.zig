@@ -1,7 +1,8 @@
 //! NAPI bindings for leanXMSS keys, signatures and their verification.
 //!
-//! Key generation, `sign` and `verifyBatch` run on the libuv pool: generating a key of `2^15`
-//! leaves takes seconds, and a signature recomputes a subtree of 1024 one-time keys.
+//! Key generation, `sign` and `verifyBatch` run on the libuv pool: generating a key hashes all of
+//! its leaves, on up to one thread per CPU, and a signature recomputes a subtree of 1024 one-time
+//! keys.
 const std = @import("std");
 const zapi = @import("zapi:zapi");
 const js = zapi.js;

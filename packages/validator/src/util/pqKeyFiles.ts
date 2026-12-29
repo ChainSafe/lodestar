@@ -4,15 +4,15 @@ import {VRF_VALUE_SIZE} from "@lodestar/native/vrf";
 import {fetch, sleep, toPrintableUrl} from "@lodestar/utils";
 import {XmssKeyRange} from "./xmss.js";
 
-/** leanVM's cache of an XMSS key or a VRF tree starts with the first and the last index of its range */
+/** eth-xmss-vrf's cache of an XMSS key or a VRF tree starts with the first and the last index of its range */
 const CACHE_HEADER_SIZE = 8;
-/** leanVM caches an XMSS key by the nodes of its tree at this height */
+/** eth-xmss-vrf caches an XMSS key by the nodes of its tree at this height */
 const XMSS_CACHE_HEIGHT = 10;
 const XMSS_CACHE_NODE_SIZE = 20;
 const FETCH_ATTEMPTS = 3;
 const FETCH_TIMEOUT_MS = 60_000;
 
-/** Bytes of a record of the XMSS key cache file of the genesis tool: leanVM's cache of a key over `leaves` */
+/** Bytes of a record of the XMSS key cache file of the genesis tool: eth-xmss-vrf's cache of a key over `leaves` */
 export function xmssCacheRecordSize({first, last}: XmssKeyRange): number {
   return CACHE_HEADER_SIZE + XMSS_CACHE_NODE_SIZE * nodesAtHeight({first, last}, XMSS_CACHE_HEIGHT);
 }

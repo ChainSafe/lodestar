@@ -10,7 +10,7 @@ export declare const VRF_INTEROP_FIRST_SLOT: number;
 export declare const VRF_INTEROP_LAST_SLOT: number;
 
 /**
- * The VRF tree of a seed pruned to the slots `firstSlot()..=lastSlot()`, as leanVRF's `VrfKey.from_seed_pruned`: the
+ * The VRF tree of a seed pruned to the slots `firstSlot()..=lastSlot()`, as leanVRF's `SecretKey::from_seed`: the
  * root depends on the range too, so every party that builds or checks a validator's root uses the same range.
  */
 export declare class VrfTree {

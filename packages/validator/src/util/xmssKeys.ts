@@ -27,7 +27,7 @@ export type XmssKeyRanges = {xmssLeaves: XmssKeyRange; vrfSlots: XmssKeyRange};
  * that claims a public key and a VRF tree of a source of an account are loaded from them, and must be in them
  */
 export type XmssKeyFiles = {
-  /** The `.xmss` file: leanVM's cache of the XMSS key of each account */
+  /** The `.xmss` file: eth-xmss-vrf's cache of the XMSS key of each account */
   xmssCache?: PqKeyFile;
   /** The `.vrf` file: the root of the VRF tree of each account, then leanVRF's cache of it */
   vrfState?: PqKeyFile;
