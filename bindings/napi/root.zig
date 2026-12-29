@@ -16,6 +16,8 @@ pub const pubkeys = @import("./pubkeys.zig");
 pub const committeePubkeys = @import("./committee_pubkeys.zig");
 pub const executionProofVerifier = @import("./execution_proof_verifier.zig");
 pub const executionBlockHash = @import("./execution_block_hash.zig");
+pub const xmss = @import("./xmss.zig");
+pub const vrf = @import("./vrf.zig");
 
 const options = @import("bls_options");
 

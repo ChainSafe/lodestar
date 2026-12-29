@@ -12,6 +12,9 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const preset = @import("preset").preset;
+const state_transition = @import("state_transition");
+const computeEpochAtSlot = state_transition.computeEpochAtSlot;
+const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
 const store_mod = @import("store.zig");
 const distinct_votes_mod = @import("distinct_votes.zig");
 const Store = store_mod.Store;
@@ -25,8 +28,6 @@ const Epoch = store_mod.Epoch;
 const ValidatorIndex = store_mod.ValidatorIndex;
 const NO_BLOCK = store_mod.NO_BLOCK;
 const NO_VOTE = distinct_votes_mod.NO_VOTE;
-const computeEpochAtSlot = store_mod.computeEpochAtSlot;
-const computeStartSlotAtEpoch = store_mod.computeStartSlotAtEpoch;
 const computeSlotsSinceEpochStart = store_mod.computeSlotsSinceEpochStart;
 
 /// Spec `FastConfirmationStore` without its `store` field.
@@ -38,8 +39,11 @@ pub const FastConfirmation = struct {
     previous_slot_head: Root,
     current_slot_head: Root,
 
-    /// Spec `get_fast_confirmation_store`.
-    pub fn init(store: *const Store) FastConfirmation {
+    /// Spec `get_fast_confirmation_store`. The rule takes the threshold as a percentage it
+    /// subtracts from 100, and a threshold of 0 would leave no margin for adversarial stake.
+    pub fn init(store: *const Store) !FastConfirmation {
+        const threshold = store.config.chain.CONFIRMATION_BYZANTINE_THRESHOLD;
+        if (threshold < 1 or threshold > 100) return error.InvalidConfirmationByzantineThreshold;
         const finalized = store.finalized_checkpoint;
         return .{
             .confirmed_root = finalized.root,
@@ -49,6 +53,13 @@ pub const FastConfirmation = struct {
             .previous_slot_head = finalized.root,
             .current_slot_head = finalized.root,
         };
+    }
+
+    /// Restarts the rule from the finalized root and keeps the observed checkpoints. For the
+    /// slots in which the caller does not run `onFastConfirmation`, such as while paused, so the
+    /// next run does not continue from a root that skipped the epoch start safety check.
+    pub fn resetConfirmedRoot(self: *FastConfirmation, store: *const Store) void {
+        self.confirmed_root = store.finalized_checkpoint.root;
     }
 
     /// Spec `on_fast_confirmation`.

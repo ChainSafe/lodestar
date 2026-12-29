@@ -42,7 +42,7 @@ describe("Builder", () => {
     const keypair = {secretKey, publicKey: secretKey.toPublicKey()};
     const builderSigner = new BuilderSigner(createBeaconConfig(config, Buffer.alloc(32)), keypair);
     const proposerPreferencesTracker = new ProposerPreferencesTracker();
-    const headTracker = new HeadTracker();
+    const headTracker = new HeadTracker(config);
     const payloadStore = new PayloadStore();
     const payloadSource = getPayloadSourceStub();
     modules = {
@@ -63,7 +63,7 @@ describe("Builder", () => {
       blockObserver: new BlockObserver(config, logger, api),
       proposerPreferencesTracker,
       headTracker,
-      proposerDutiesTracker: new ProposerDutiesTracker(api, clock, logger),
+      proposerDutiesTracker: new ProposerDutiesTracker(config, api, clock, logger),
       clock,
       index: 1,
       payloadStore,

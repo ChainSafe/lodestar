@@ -188,6 +188,30 @@ export interface TransitionOpts {
   dataAvailabilityStatus?: "Available" | "PreData" | "OutOfRange" | "NotRequired";
   /** Source of block processing for the process-block timing metric. Default: "block". */
   source?: "block" | "regen" | "get_historical_state";
+  /** Overwritten with the stats of the block's processing, also when it throws. Untouched for undecodable bytes. */
+  attestationSignatureStats?: AttestationSignatureStats;
+}
+
+/** A reading of the wall clock and of the clock of `process.hrtime.bigint()`, in nanoseconds. */
+export interface ClockPoint {
+  wallNs: bigint;
+  monotonicNs: bigint;
+}
+
+/**
+ * The XMSS verification of the signatures of an Izar block's attestations, excluding attester slashings. Left at
+ * zero and null unless the transition verifies signatures of an Izar block. The interval from `started` to `finished`
+ * also spans the processing of each attestation between their verifications.
+ */
+export interface AttestationSignatureStats {
+  /** The signatures of the block's attestations. */
+  inputSignatures: number;
+  /** The XMSS verifications begun, including one that failed. */
+  freshVerifications: number;
+  /** Before the signature work of the first attestation, if any began. */
+  started: ClockPoint | null;
+  /** After the last XMSS verification returned, if any did. */
+  finished: ClockPoint | null;
 }
 
 interface ProposerRewards {
@@ -233,6 +257,13 @@ interface Validator {
   activationEpoch: number;
   exitEpoch: number;
   withdrawableEpoch: number;
+}
+
+interface IzarValidator extends Omit<Validator, "withdrawalCredentials"> {
+  version: number;
+  vrfRoot: Uint8Array;
+  executionAddress: Uint8Array;
+  maxEffectiveBalance: number;
 }
 
 type ValidatorStatus =
@@ -322,6 +353,8 @@ export declare class BeaconStateView {
   canBuilderCoverBid(builderIndex: number, bidAmount: number): boolean;
   getBuilderBidLimit(builderIndex: number): number;
   getEpochPTCs(epoch: number): Uint32Array[];
+  /** The attesting set of an epoch from Izar: its core in rank order and its orbit sorted by index */
+  getAttestingSet(epoch: number): {core: Uint32Array; orbit: Uint32Array; orbitCandidateCount: number};
   getPayloadTimelinessCommittee(slot: number): Uint32Array;
   getIndicesInPayloadTimelinessCommittee(validatorIndex: number, slot: number): number[];
   /** Clone this view and apply serialized Gloas ExecutionRequests from the full parent. */
@@ -354,11 +387,11 @@ export declare class BeaconStateView {
   effectiveBalanceIncrements: Uint16Array;
   getEffectiveBalanceIncrementsZeroInactive(): Uint16Array;
   getBalance(index: number): number;
-  getValidator(index: number): Validator;
-  getAllValidators(): Validator[];
+  getValidator(index: number): Validator | IzarValidator;
+  getAllValidators(): (Validator | IzarValidator)[];
   getBuildersLength(): number;
   getAllBalances(): number[];
-  getValidatorsByStatus(statuses: Set<string>, currentEpoch: number): Validator[];
+  getValidatorsByStatus(statuses: Set<string>, currentEpoch: number): (Validator | IzarValidator)[];
   // TODO wrong function
   getValidatorStatus(index: number): ValidatorStatus;
   validatorCount: number;
@@ -488,6 +521,9 @@ declare const bindings: {
 };
 
 export default bindings;
+
+export * from "./vrf.js";
+export * from "./xmss.js";
 
 export interface SyncCommitteeRewardsBlock {
   slot: number;

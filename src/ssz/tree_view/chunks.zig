@@ -514,14 +514,22 @@ pub fn CompositeChunks(
 
         pub const Value = ST.Element.Type;
 
-        /// Get a child value as an SSZ value type.
-        pub fn getValue(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
+        /// Copies a fixed-size element into `out`, which owns no memory.
+        pub fn getValue(self: *Self, index: usize, out: *Value) !void {
+            if (comptime !isFixedType(ST.Element)) @compileError("variable-size element: use getValueAlloc");
+            return self.copyElementValue(undefined, index, out);
+        }
+
+        /// Caller owns `out`: initialize it with `init` before the call and deinitialize it after
+        /// success or error.
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
+            if (comptime isFixedType(ST.Element)) @compileError("fixed-size element: use getValue");
+            return self.copyElementValue(allocator, index, out);
+        }
+
+        fn copyElementValue(self: *Self, allocator: Allocator, index: usize, out: *Value) !void {
             var child_view = try self.getReadonly(index);
-            if (comptime isFixedType(ST.Element)) {
-                try child_view.toValue(undefined, out);
-            } else {
-                try child_view.toValue(allocator, out);
-            }
+            try child_view.toValue(allocator, out);
         }
 
         /// Set a child from an SSZ value type.

@@ -18,6 +18,8 @@ pub fn Transition(comptime fork: ForkSeq) type {
         pre: TestCachedBeaconState,
         post: ?*AnyBeaconState,
         blocks: []AnySignedBeaconBlock,
+        bls_setting: test_case.BlsSetting,
+        processed_blocks: usize,
 
         const Self = @This();
 
@@ -39,6 +41,8 @@ pub fn Transition(comptime fork: ForkSeq) type {
                 .pre = undefined,
                 .post = undefined,
                 .blocks = undefined,
+                .bls_setting = try test_case.loadBlsSetting(allocator, dir),
+                .processed_blocks = 0,
             };
 
             // Load meta.yaml for blocks_count
@@ -113,7 +117,10 @@ pub fn Transition(comptime fork: ForkSeq) type {
         }
 
         pub fn process(self: *Self, diag: ?*state_transition.Diagnostics) !*state_transition.CachedBeaconState {
+            // `@never_bls` vectors carry stub signatures
+            const verify = self.bls_setting != .ignored;
             var result: ?*state_transition.CachedBeaconState = null;
+            self.processed_blocks = 0;
             for (self.blocks) |beacon_block| {
                 const input_cached_state = if (result) |res| res else self.pre.cached_state;
                 // if error, clean pre_state of stateTransition() function
@@ -130,8 +137,8 @@ pub fn Transition(comptime fork: ForkSeq) type {
                     beacon_block,
                     .{
                         .verify_state_root = true,
-                        .verify_proposer = true,
-                        .verify_signatures = true,
+                        .verify_proposer = verify,
+                        .verify_signatures = verify,
                         .diagnostics = diag,
                     },
                     null,
@@ -142,6 +149,7 @@ pub fn Transition(comptime fork: ForkSeq) type {
                     self.pre.allocator.destroy(res);
                 }
                 result = new_result;
+                self.processed_blocks += 1;
             }
 
             return result orelse error.NoBlocks;
@@ -158,6 +166,11 @@ pub fn Transition(comptime fork: ForkSeq) type {
             } else {
                 var diagnostics: state_transition.Diagnostics = .{};
                 const unexpected = self.process(&diagnostics) catch |err| {
+                    // Without `post`, the last block must fail and every block before it pass
+                    if (self.processed_blocks + 1 != self.blocks.len) {
+                        std.debug.print("transition: block {d} of {d} failed, expected only the last to fail\n", .{ self.processed_blocks, self.blocks.len });
+                        return err;
+                    }
                     return test_case.expectConsensusDiagnostic(err, &diagnostics);
                 };
                 defer {

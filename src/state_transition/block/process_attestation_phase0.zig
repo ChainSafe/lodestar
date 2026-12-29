@@ -29,7 +29,6 @@ pub fn processAttestationPhase0(
         .{ attestation.data.slot, attestation.data.target.epoch },
     );
     const slot = try state.slot();
-    const validators_count = try state.validatorsCount();
 
     const data = attestation.data;
 
@@ -72,7 +71,7 @@ pub fn processAttestationPhase0(
         io,
         config,
         epoch_cache,
-        validators_count,
+        state,
         &indexed_attestation,
         verify_signature,
         error.InvalidAttestationInvalidIndexedAttestation,

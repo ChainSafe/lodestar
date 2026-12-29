@@ -91,6 +91,9 @@ pub fn processProposerLookahead(
 
     try state.setProposerLookahead(&proposer_lookahead);
 
+    // From Izar processAttestingSetUpdate computes the shuffling of the new epoch from its attesting set
+    if (comptime fork.gte(.izar)) return;
+
     // Selection needs the unshuffled active indices, not the shuffle result, so join last to let
     // them overlap.
     const next_shuffling = blk: {

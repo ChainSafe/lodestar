@@ -67,6 +67,10 @@ export enum InvalidAttestationCode {
    * The attestation votes for a full payload (index=1) but the payload status is not known.
    */
   UNKNOWN_PAYLOAD_STATUS = "UNKNOWN_PAYLOAD_STATUS",
+  /**
+   * The attestation target is before `IZAR_FORK_EPOCH` and Izar has started.
+   */
+  PRE_IZAR_TARGET_EPOCH = "PRE_IZAR_TARGET_EPOCH",
 }
 
 export type InvalidAttestation =
@@ -80,7 +84,8 @@ export type InvalidAttestation =
   | {code: InvalidAttestationCode.ATTESTS_TO_FUTURE_BLOCK; block: Slot; attestation: Slot}
   | {code: InvalidAttestationCode.FUTURE_SLOT; attestationSlot: Slot; latestPermissibleSlot: Slot}
   | {code: InvalidAttestationCode.INVALID_DATA_INDEX; index: number}
-  | {code: InvalidAttestationCode.UNKNOWN_PAYLOAD_STATUS; beaconBlockRoot: RootHex};
+  | {code: InvalidAttestationCode.UNKNOWN_PAYLOAD_STATUS; beaconBlockRoot: RootHex}
+  | {code: InvalidAttestationCode.PRE_IZAR_TARGET_EPOCH; targetEpoch: Epoch};
 
 export enum ForkChoiceErrorCode {
   INVALID_ATTESTATION = "FORKCHOICE_ERROR_INVALID_ATTESTATION",

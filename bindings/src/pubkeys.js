@@ -20,6 +20,10 @@ export const pubkeyCache = {
     return native.getPubkeyBytes(index);
   },
 
+  getXmssPubkey(index) {
+    return native.getXmssPubkey(index);
+  },
+
   getPubkeyBytesOrThrow(index) {
      const pubkey = native.getPubkeyBytes(index);
      if (pubkey === undefined) {

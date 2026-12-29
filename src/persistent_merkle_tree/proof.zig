@@ -1,4 +1,5 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const Allocator = std.mem.Allocator;
 
 const GindexUint = @import("hashing").GindexUint;
@@ -409,28 +410,23 @@ pub fn createCompactMultiProof(
         temporary_roots.deinit(allocator);
     }
 
-    var pending: [max_depth]Node.Id = undefined;
-    var pending_count: usize = 0;
+    var pending: BoundedArray(Node.Id, max_depth) = .{};
     var current = root;
     for (0..bit_length) |bit_index| {
         if (getBit(descriptor, bit_index)) {
             try leaves.append(allocator, current.getRoot(pool).*);
-            if (pending_count == 0) {
+            current = pending.pop() orelse {
                 std.debug.assert(bit_index + 1 == bit_length);
                 break;
-            }
-            pending_count -= 1;
-            current = pending[pending_count];
+            };
         } else {
             current = try materializeIfOpaque(allocator, pool, current, &temporary_roots);
-            std.debug.assert(pending_count < max_depth);
-            pending[pending_count] = try current.getRight(pool);
-            pending_count += 1;
+            pending.appendAssumeCapacity(try current.getRight(pool));
             current = try current.getLeft(pool);
         }
     }
     std.debug.assert(leaves.items.len == bit_length / 2 + 1);
-    std.debug.assert(pending_count == 0);
+    std.debug.assert(pending.empty());
     return leaves.toOwnedSlice(allocator);
 }
 

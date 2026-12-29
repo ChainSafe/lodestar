@@ -57,6 +57,6 @@ test "genesis anchor root matches the block root cached by processSlot" {
     try processSlot(std.testing.io, &state);
     var block_roots = try state.blockRoots();
     var genesis_block_root: [32]u8 = undefined;
-    try block_roots.getValue(undefined, 0, &genesis_block_root);
+    try block_roots.getValue(0, &genesis_block_root);
     try std.testing.expectEqualSlices(u8, &genesis_block_root, &anchor.checkpoint.root);
 }

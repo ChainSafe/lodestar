@@ -1,6 +1,5 @@
 const std = @import("std");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
-const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -17,10 +16,10 @@ const isActiveBuilder = gloas_utils.isActiveBuilder;
 const verify = @import("../utils/bls.zig").verify;
 const getExecutionPayloadBidSigningRoot = @import("../signature_sets/execution_payload_bid.zig").getExecutionPayloadBidSigningRoot;
 const getBlockRootAtSlot = @import("../utils/block_root.zig").getBlockRootAtSlot;
+const pq = @import("../utils/pq.zig");
 
 pub fn processExecutionPayloadBid(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
@@ -48,7 +47,9 @@ pub fn processExecutionPayloadBid(
         if (amount != 0) {
             try Diagnostics.fail(diag, error.SelfBuildNonZeroAmount, "expected=0 actual={d}", .{amount});
         }
-        if (!std.mem.eql(u8, &signed_bid.signature, &c.G2_POINT_AT_INFINITY)) {
+        // From Izar a self-build carries the empty XMSS signature
+        const empty_signature = if (comptime fork.gte(.izar)) @as([c.XMSS_SIGNATURE_SIZE]u8, @splat(0)) else c.G2_POINT_AT_INFINITY;
+        if (!std.mem.eql(u8, &signed_bid.signature, &empty_signature)) {
             try Diagnostics.fail(
                 diag,
                 error.SelfBuildNonZeroSignature,
@@ -59,7 +60,7 @@ pub fn processExecutionPayloadBid(
     } else {
         var builders = try state.inner.getReadonly("builders");
         var builder: ForkTypes(fork).Builder.Type = undefined;
-        try builders.getValue(allocator, builder_index, &builder);
+        try builders.getValue(builder_index, &builder);
 
         const finalized_epoch = try state.finalizedEpoch();
         if (!isActiveBuilder(fork, &builder, finalized_epoch)) {
@@ -89,13 +90,15 @@ pub fn processExecutionPayloadBid(
             );
         }
 
-        if (verify_signature and !(try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid))) {
-            try Diagnostics.fail(
-                diag,
-                error.InvalidBidSignature,
-                "builder_index={d} slot={d}",
-                .{ builder_index, bid.slot },
-            );
+        if (verify_signature) {
+            if (!try verifyExecutionPayloadBidSignature(fork, config, &builder.pubkey, signed_bid)) {
+                try Diagnostics.fail(
+                    diag,
+                    error.InvalidBidSignature,
+                    "builder_index={d} slot={d}",
+                    .{ builder_index, bid.slot },
+                );
+            }
         }
     }
 
@@ -166,10 +169,11 @@ pub fn processExecutionPayloadBid(
 fn verifyExecutionPayloadBidSignature(
     comptime fork: ForkSeq,
     config: *const BeaconConfig,
-    pubkey: *const [48]u8,
+    pubkey: *const @FieldType(ForkTypes(fork).Builder.Type, "pubkey"),
     signed_bid: *const ForkTypes(fork).SignedExecutionPayloadBid.Type,
 ) !bool {
     const signing_root = try getExecutionPayloadBidSigningRoot(fork, config, &signed_bid.message);
+    if (comptime fork.gte(.izar)) return pq.xmssVerify(pubkey, &signing_root, &signed_bid.signature);
 
     const public_key = bls.PublicKey.uncompress(pubkey) catch return false;
     const signature = bls.Signature.uncompress(&signed_bid.signature) catch return false;

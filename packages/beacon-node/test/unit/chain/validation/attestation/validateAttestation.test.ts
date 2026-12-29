@@ -372,7 +372,7 @@ describe("validateGossipAttestationsSameAttData electra committee index", () => 
         attestation: null,
         serializedData,
         attSlot: stateSlot,
-        attDataBase64: getAttDataFromSingleAttestationSerialized(serializedData) as string,
+        attDataBase64: getAttDataFromSingleAttestationSerialized(ForkName.electra, serializedData) as string,
         subnet,
       },
     };

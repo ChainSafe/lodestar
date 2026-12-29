@@ -2,6 +2,7 @@ import type {Message, TopicValidatorResult} from "@libp2p/gossipsub";
 import type {PeerIdStr} from "@libp2p/gossipsub/types";
 import type {Libp2p} from "libp2p";
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
+import {ForkAll} from "@lodestar/params";
 import {
   AttesterSlashing,
   DataColumnSidecar,
@@ -94,13 +95,13 @@ export type SSZTypeOfGossipTopic<T extends GossipTopic> = T extends {type: infer
   : never;
 
 export type GossipTypeMap = {
-  [GossipType.beacon_block]: SignedBeaconBlock;
+  [GossipType.beacon_block]: SignedBeaconBlock<ForkAll>;
   [GossipType.beacon_aggregate_and_proof]: SignedAggregateAndProof;
   [GossipType.beacon_attestation]: SingleAttestation;
   [GossipType.data_column_sidecar]: DataColumnSidecar;
   [GossipType.voluntary_exit]: phase0.SignedVoluntaryExit;
   [GossipType.proposer_slashing]: phase0.ProposerSlashing;
-  [GossipType.attester_slashing]: AttesterSlashing;
+  [GossipType.attester_slashing]: AttesterSlashing<ForkAll>;
   [GossipType.sync_committee_contribution_and_proof]: altair.SignedContributionAndProof;
   [GossipType.sync_committee]: altair.SyncCommitteeMessage;
   [GossipType.light_client_finality_update]: LightClientFinalityUpdate;
@@ -113,13 +114,13 @@ export type GossipTypeMap = {
 };
 
 export type GossipFnByType = {
-  [GossipType.beacon_block]: (signedBlock: SignedBeaconBlock) => Promise<void> | void;
+  [GossipType.beacon_block]: (signedBlock: SignedBeaconBlock<ForkAll>) => Promise<void> | void;
   [GossipType.beacon_aggregate_and_proof]: (aggregateAndProof: SignedAggregateAndProof) => Promise<void> | void;
   [GossipType.beacon_attestation]: (attestation: SingleAttestation) => Promise<void> | void;
   [GossipType.data_column_sidecar]: (dataColumnSidecar: DataColumnSidecar) => Promise<void> | void;
   [GossipType.voluntary_exit]: (voluntaryExit: phase0.SignedVoluntaryExit) => Promise<void> | void;
   [GossipType.proposer_slashing]: (proposerSlashing: phase0.ProposerSlashing) => Promise<void> | void;
-  [GossipType.attester_slashing]: (attesterSlashing: AttesterSlashing) => Promise<void> | void;
+  [GossipType.attester_slashing]: (attesterSlashing: AttesterSlashing<ForkAll>) => Promise<void> | void;
   [GossipType.sync_committee_contribution_and_proof]: (
     signedContributionAndProof: altair.SignedContributionAndProof
   ) => Promise<void> | void;

@@ -28,6 +28,7 @@ EIPs
 EL
 ENR
 ENRs
+ERC
 ETH
 Edgington
 Erigon
@@ -62,6 +63,7 @@ Hyperledger
 IPFS
 IPv
 Infura
+Izar
 JSON
 JSObjects
 JWT
@@ -87,6 +89,9 @@ Nim
 NodeJS
 NodeSource
 OSI
+OTLP
+OpenTelemetry
+PEM
 PR
 PRs
 Plaintext
@@ -100,6 +105,7 @@ RHEL
 RPC
 Reth
 Ryzen
+SDK
 SFTP
 SHA
 SSD
@@ -115,10 +121,14 @@ UI
 UID
 UPnP
 UTF
+UUID
 VM
+VRF
 Vitalik
 Vitest
 Wagyu
+WebSocket
+XMSS
 Zig
 addon
 addons
@@ -127,6 +137,7 @@ args
 async
 auth
 backfill
+backoff
 beaconcha
 blockRoot
 blockchain
@@ -165,6 +176,7 @@ devtools
 distutils
 dropdown
 eg
+endian
 enodes
 enum
 env
@@ -177,6 +189,7 @@ flamegraph
 flamegraphs
 floodsub
 fsSL
+gRPC
 getNetworkIdentity
 glibc
 gloas
@@ -227,6 +240,7 @@ pid
 plaintext
 plataberget
 pnpm
+pq
 pre
 premined
 produceBlockV

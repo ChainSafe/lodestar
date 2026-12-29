@@ -1,4 +1,5 @@
 import {describe, expect, it} from "vitest";
+import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
 import {ATTESTATION_SUBNET_PREFIX_BITS, NODE_ID_BITS} from "@lodestar/params";
 import {bigIntToBytes} from "@lodestar/utils";
@@ -101,6 +102,27 @@ describe("computeSubscribedSubnet", () => {
     it(`test case ${index}`, () => {
       // node is is of type uint256 = 32 bytes
       expect(computeSubscribedSubnet(config, bigIntToBytes(BigInt(nodeId), 32, "be"), epoch)).toEqual(expected);
+    });
+  }
+});
+
+describe("computeSubscribedSubnet from izar", () => {
+  const izarConfig = createChainForkConfig({
+    ...config,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: 0,
+    HEZE_FORK_EPOCH: 0,
+    IZAR_FORK_EPOCH: 0,
+  });
+
+  for (const [index, nodeId] of nodeIds.entries()) {
+    it(`test case ${index}`, () => {
+      expect(computeSubscribedSubnet(izarConfig, bigIntToBytes(BigInt(nodeId), 32, "be"), 54321)).toEqual([0]);
     });
   }
 });

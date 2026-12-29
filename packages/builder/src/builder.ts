@@ -188,8 +188,8 @@ export class Builder {
     }
     const blockObserver = new BlockObserver(config, logger, api);
     const proposerPreferencesTracker = new ProposerPreferencesTracker();
-    const headTracker = new HeadTracker();
-    const proposerDutiesTracker = new ProposerDutiesTracker(api, clock, logger);
+    const headTracker = new HeadTracker(config);
+    const proposerDutiesTracker = new ProposerDutiesTracker(config, api, clock, logger);
 
     const payloadStore = new PayloadStore();
     const ledger = new BidLedger();

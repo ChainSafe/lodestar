@@ -20,6 +20,7 @@ import {
   getGossipSSZMaxSize,
   getGossipSSZType,
   gossipTopicAllowPublishToZeroPeers,
+  gossipTopicIgnoreDuplicatePublishError,
   parseGossipTopic,
   stringifyGossipTopic,
 } from "../../../../src/network/gossip/topic.js";
@@ -30,7 +31,7 @@ import {computeMaxGloasDataColumnSidecarSize} from "../../../../src/util/sszByte
 import {getValidPeerId} from "../../../utils/peer.js";
 
 describe("network / gossip / topic", () => {
-  const config = createBeaconConfig({...chainConfig, GLOAS_FORK_EPOCH: 700000, HEZE_FORK_EPOCH: 800000}, ZERO_HASH);
+  const config = createBeaconConfig({...chainConfig, HEZE_FORK_EPOCH: 800000}, ZERO_HASH);
   const encoding = GossipEncoding.ssz_snappy;
   const maxDataColumnSidecarSize = computeMaxGloasDataColumnSidecarSize(config);
   const getMaxSize = (topic: Parameters<typeof getGossipSSZType>[0], cfg = config): number =>
@@ -340,6 +341,7 @@ describe("network / gossip / topic", () => {
       {
         ...chainConfig,
         GLOAS_FORK_EPOCH: 700000,
+        GAS_LIMIT_SCHEDULE: [],
         BLOB_SCHEDULE: [
           {EPOCH: 700001, MAX_BLOBS_PER_BLOCK: 32},
           {EPOCH: 700002, MAX_BLOBS_PER_BLOCK: 12},
@@ -490,6 +492,74 @@ describe("network / gossip / topic", () => {
     });
   });
 
+  describe("izar topics", () => {
+    const izarConfig = createBeaconConfig(
+      {
+        ...chainConfig,
+        ALTAIR_FORK_EPOCH: 1,
+        BELLATRIX_FORK_EPOCH: 2,
+        CAPELLA_FORK_EPOCH: 3,
+        DENEB_FORK_EPOCH: 4,
+        ELECTRA_FORK_EPOCH: 5,
+        FULU_FORK_EPOCH: 6,
+        GLOAS_FORK_EPOCH: 7,
+        HEZE_FORK_EPOCH: 8,
+        IZAR_FORK_EPOCH: 9,
+      },
+      ZERO_HASH
+    );
+    const nodeId = computeNodeId(getValidPeerId());
+    const networkConfig: NetworkConfig = {
+      nodeId,
+      config: izarConfig,
+      custodyConfig: new CustodyConfig({nodeId, config: izarConfig}),
+    };
+    const boundary = {fork: ForkName.izar, epoch: izarConfig.IZAR_FORK_EPOCH};
+
+    it("subscribes every node to the one attestation subnet and drops the removed topics", () => {
+      for (const subscribeAllSubnets of [false, true]) {
+        const topics = getCoreTopicsAtFork(networkConfig, ForkName.izar, {subscribeAllSubnets});
+        expect(topics.filter((topic) => topic.type === GossipType.beacon_attestation)).toEqual([
+          {type: GossipType.beacon_attestation, subnet: 0},
+        ]);
+        const types = topics.map((topic) => topic.type);
+        for (const removed of [
+          GossipType.beacon_aggregate_and_proof,
+          GossipType.voluntary_exit,
+          GossipType.bls_to_execution_change,
+          GossipType.sync_committee_contribution_and_proof,
+          GossipType.sync_committee,
+          GossipType.light_client_finality_update,
+          GossipType.light_client_optimistic_update,
+        ]) {
+          expect(types, `${removed} subscribeAllSubnets=${subscribeAllSubnets}`).not.toContain(removed);
+        }
+      }
+    });
+
+    it("allows no attestation subnet beyond the one", () => {
+      const allowedTopics = getAllowedTopics(networkConfig);
+      const topic = (subnet: number): string =>
+        stringifyGossipTopic(izarConfig, {type: GossipType.beacon_attestation, subnet, boundary});
+      expect(allowedTopics.has(topic(0))).toBe(true);
+      expect(allowedTopics.has(topic(1))).toBe(false);
+    });
+
+    it("decodes the messages signed with leanXMSS keys with the izar types", () => {
+      expect(getGossipSSZType({type: GossipType.proposer_slashing, boundary})).toBe(ssz.izar.ProposerSlashing);
+      expect(getGossipSSZType({type: GossipType.payload_attestation_message, boundary})).toBe(
+        ssz.izar.PayloadAttestationMessage
+      );
+      expect(getGossipSSZType({type: GossipType.proposer_preferences, boundary})).toBe(
+        ssz.izar.SignedProposerPreferences
+      );
+      expect(getGossipSSZType({type: GossipType.beacon_attestation, subnet: 0, boundary})).toBe(
+        ssz.izar.SingleAttestation
+      );
+      expect(getGossipSSZType({type: GossipType.attester_slashing, boundary})).toBe(ssz.izar.AttesterSlashing);
+    });
+  });
+
   describe("gossipTopicAllowPublishToZeroPeers", () => {
     it("has an entry for every gossip type", () => {
       for (const gossipType of Object.values(GossipType)) {
@@ -509,6 +579,14 @@ describe("network / gossip / topic", () => {
           GossipType.light_client_optimistic_update,
         ].sort()
       );
+    });
+  });
+
+  describe("gossipTopicIgnoreDuplicatePublishError", () => {
+    it("throws a duplicate data column publish so it is reported as already published", () => {
+      // publishDataColumnSidecar() turns the duplicate error into `alreadyPublished`. If gossipsub ignores the
+      // duplicate instead, it returns no recipients and the column is reported as a publish to 0 peers
+      expect(gossipTopicIgnoreDuplicatePublishError[GossipType.data_column_sidecar]).toBe(false);
     });
   });
 });

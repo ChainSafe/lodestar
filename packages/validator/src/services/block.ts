@@ -1,11 +1,13 @@
-import {ApiClient, routes} from "@lodestar/api";
+import {ApiClient, HttpStatusCode, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {
   BUILDER_INDEX_SELF_BUILD,
+  ForkAll,
   ForkPostGloas,
   ForkPreGloas,
   isForkPostBellatrix,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {IClock} from "@lodestar/state-transition";
 import {
@@ -23,9 +25,11 @@ import {
   bellatrix,
   gloas,
   isBlindedSignedBeaconBlock,
+  ssz,
 } from "@lodestar/types";
 import {
   LodestarError,
+  TimeoutError,
   extendError,
   prettyBytes,
   prettyGweiToEth,
@@ -39,6 +43,7 @@ import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
 import {BlockDutiesService, GENESIS_SLOT} from "./blockDuties.js";
+import {ProposalDutyObserver, ProposalObserver} from "./proposalDutyObserver.js";
 import {ValidatorStore} from "./validatorStore.js";
 
 // ADVERSARIAL (devnet test only): default fraction of peers (basis points) to seed with the builder block
@@ -69,6 +74,10 @@ type BlockProposalOpts = {
   broadcastValidation: routes.beacon.BroadcastValidation;
   blindedLocal: boolean;
   payloadLocal: boolean;
+  /** Each request goes once to the only beacon node: no fallback node or retry sends it again */
+  singleRequest?: boolean;
+  /** The timeout of a request to the beacon node, if the client sets it */
+  requestTimeoutMs?: number;
   adversarialEquivocateBlockProposal?: boolean;
   adversarialEquivocateBuilderBlockPeersBps?: number;
   adversarialEquivocateBlockCount?: number;
@@ -95,7 +104,8 @@ export class BlockProposingService {
     private readonly validatorStore: ValidatorStore,
     dutiesService: BlockDutiesService,
     private readonly metrics: Metrics | null,
-    private readonly opts: BlockProposalOpts
+    private readonly opts: BlockProposalOpts,
+    private readonly proposalObserver: ProposalDutyObserver | null = null
   ) {
     this.dutiesService = dutiesService;
     this.dutiesService.setNotifyBlockProductionFn(this.notifyBlockProductionFn);
@@ -135,7 +145,11 @@ export class BlockProposingService {
 
       // Gloas uses different block production flow
       if (isForkPostGloas(fork)) {
-        return this.createAndPublishBlockGloas(pubkey, slot);
+        const proposal = this.proposalObserver?.onProposal(slot, pubkeyHex);
+        return this.createAndPublishBlockGloas(pubkey, slot, proposal).catch((e) => {
+          proposal?.failed();
+          throw e;
+        });
       }
 
       const randaoReveal = await this.validatorStore.signRandao(pubkey, slot);
@@ -225,12 +239,16 @@ export class BlockProposingService {
    *        attaches the cached blobs and KZG proofs
    *    - Builder bid: the builder reveals the envelope, so the proposer does nothing further
    */
-  private async createAndPublishBlockGloas(pubkey: BLSPubkey, slot: Slot): Promise<void> {
+  private async createAndPublishBlockGloas(pubkey: BLSPubkey, slot: Slot, proposal?: ProposalObserver): Promise<void> {
     const pubkeyHex = toPubkeyHex(pubkey);
     const logCtx = {slot, validator: prettyBytes(pubkeyHex)};
     const debugLogCtx = {slot, validator: pubkeyHex};
 
-    const randaoReveal = await this.validatorStore.signRandao(pubkey, slot);
+    const isPostIzar = isForkPostIzar(this.config.getForkName(slot));
+    proposal?.reached("signing");
+    const randaoReveal = isPostIzar
+      ? ssz.izar.VRFProof.serialize(this.validatorStore.getVrfProof(pubkey, slot))
+      : await this.validatorStore.signRandao(pubkey, slot);
     const graffiti = this.validatorStore.getGraffiti(pubkeyHex);
     const feeRecipient = this.validatorStore.getFeeRecipient(pubkeyHex);
     const strictFeeRecipientCheck = this.validatorStore.strictFeeRecipientCheck(pubkeyHex);
@@ -241,9 +259,9 @@ export class BlockProposingService {
     // `executiononly` never uses a builder bid, neither from builder APIs nor received over p2p
     const isExecutionOnly = builderSelection === routes.validator.BuilderSelection.ExecutionOnly;
     const builderMinBid = isExecutionOnly ? EXECUTION_ONLY_MIN_BID : this.validatorStore.getBuilderMinBid(pubkeyHex);
-    const builderEntries = isExecutionOnly
-      ? []
-      : this.validatorStore.getResolvedBuilderEntries(pubkeyHex, builderBoostFactor);
+    // Builder request auths are BLS signatures, which an XMSS key can not make
+    const builderEntries =
+      isExecutionOnly || isPostIzar ? [] : this.validatorStore.getResolvedBuilderEntries(pubkeyHex, builderBoostFactor);
 
     this.logger.debug("Producing block", {
       ...debugLogCtx,
@@ -282,6 +300,8 @@ export class BlockProposingService {
     ).filter((entry) => entry !== null);
 
     // Step 1: Produce beacon block with execution payload bid
+    proposal?.reached("construction");
+    const produceStartedMs = Date.now();
     const blockRes = await this.api.validator
       .produceBlockV4({
         slot,
@@ -298,6 +318,10 @@ export class BlockProposingService {
       })
       .catch((e: Error) => {
         this.metrics?.blockProposingErrors.inc({error: "produce"});
+        const {singleRequest, requestTimeoutMs} = this.opts;
+        if (e instanceof TimeoutError && singleRequest && requestTimeoutMs !== undefined) {
+          proposal?.timedOut(produceStartedMs + requestTimeoutMs);
+        }
         throw extendError(e, "Failed to produce block");
       });
     let blockOrContents = blockRes.value();
@@ -306,6 +330,7 @@ export class BlockProposingService {
     let block = executionPayloadIncluded
       ? (blockOrContents as BlockContents<ForkPostGloas>).block
       : (blockOrContents as BeaconBlock<ForkPostGloas>);
+    proposal?.reached("selection");
     const {builderIndex} = block.body.signedExecutionPayloadBid.message;
     let isSelfBuild = builderIndex === BUILDER_INDEX_SELF_BUILD;
     if (isExecutionOnly && !isSelfBuild) {
@@ -335,10 +360,10 @@ export class BlockProposingService {
     // self-built sibling on the same parent and make it the canonical block we sign and reveal the payload for. Below,
     // the beacon node splits the network in one operation: the self-built block goes to the majority of peers and the
     // builder block to a disjoint minority, so the view splits and resolves to the self-built block.
-    let signedBuilderEquivocation: SignedBeaconBlock | null = null;
+    let signedBuilderEquivocation: SignedBeaconBlock<ForkAll> | null = null;
     let builderEquivocationBlockRootHex: string | null = null;
     const extraEquivocations: {
-      signedBlock: SignedBeaconBlock;
+      signedBlock: SignedBeaconBlock<ForkAll>;
       blockRoot: Root;
       blockRootHex: string;
       contents: BlockContents<ForkPostGloas> | null;
@@ -458,6 +483,7 @@ export class BlockProposingService {
     }
 
     // Step 2: Sign the beacon block
+    proposal?.reached("signing");
     const signedBlock = await this.validatorStore.signBlock(pubkey, block, slot, this.logger);
 
     if (signedBuilderEquivocation !== null && builderEquivocationBlockRootHex !== null) {
@@ -468,10 +494,11 @@ export class BlockProposingService {
       // minority evenly with the builder block.
       const builderPeersBps =
         this.opts.adversarialEquivocateBuilderBlockPeersBps ?? DEFAULT_EQUIVOCATION_BUILDER_BLOCK_PEERS_BPS;
+      proposal?.publishing(blockRootHex);
       (
         await this.api.lodestar
           .publishBlockEquivocation({
-            selfBuiltBlock: signedBlock as SignedBeaconBlock,
+            selfBuiltBlock: signedBlock as SignedBeaconBlock<ForkAll>,
             builderBlock: signedBuilderEquivocation,
             extraBlocks: extraEquivocations.map((extra) => extra.signedBlock),
             builderPeersBps,
@@ -482,6 +509,7 @@ export class BlockProposingService {
             throw extendError(e, `Failed to publish equivocation slot=${slot} blockRoot=${blockRootHex}`);
           })
       ).assertOk();
+      proposal?.published();
 
       this.logger.warn("ADVERSARIAL: Published proposer equivocation split", {
         ...logCtx,
@@ -495,19 +523,21 @@ export class BlockProposingService {
       // Publish the block first so it propagates as soon as possible. This reduces the chance other nodes
       // see the payload envelope before the block over gossip and have to queue it. There's also plenty of
       // time left in the slot to propagate the payload, so publishing it in parallel is unnecessary.
-      (
-        await this.api.beacon
-          .publishBlockV2({
-            signedBlockContents: {signedBlock} as SignedBlockContents<ForkPostGloas>,
-            broadcastValidation,
-            // Echo the winning builder url so any beacon node can forward the block to the builder
-            builderUrl: blockMeta.builderUrl,
-          })
-          .catch((e: Error) => {
-            this.metrics?.blockProposingErrors.inc({error: "publish"});
-            throw extendError(e, `Failed to publish block slot=${slot} blockRoot=${blockRootHex}`);
-          })
-      ).assertOk();
+      proposal?.publishing(blockRootHex);
+      const publishRes = await this.api.beacon
+        .publishBlockV2({
+          signedBlockContents: {signedBlock} as SignedBlockContents<ForkPostGloas>,
+          broadcastValidation,
+          // Echo the winning builder url so any beacon node can forward the block to the builder
+          builderUrl: blockMeta.builderUrl,
+        })
+        .catch((e: Error) => {
+          this.metrics?.blockProposingErrors.inc({error: "publish"});
+          throw extendError(e, `Failed to publish block slot=${slot} blockRoot=${blockRootHex}`);
+        });
+      if (publishRes.status === HttpStatusCode.BAD_REQUEST && this.opts.singleRequest) proposal?.refused();
+      publishRes.assertOk();
+      proposal?.published();
 
       this.logger.info("Published beacon block", {
         ...logCtx,
@@ -741,7 +771,9 @@ export class BlockProposingService {
       api: "produceBlockV3",
     };
 
-    const result = parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
+    // produceBlockV3 is only called before Gloas
+    const data = res.value() as BlockContents<ForkPreGloas> | BlindedBeaconBlock;
+    const result = parseProduceBlockResponse({data, ...meta}, debugLogCtx, builderSelection);
     if (checkFeeRecipient && feeRecipient && isForkPostBellatrix(config.getForkName(slot))) {
       if (!result.executionPayloadBlinded) {
         const block = result.blockContents.block as bellatrix.BeaconBlock;

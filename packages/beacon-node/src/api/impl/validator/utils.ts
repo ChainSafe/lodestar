@@ -8,11 +8,12 @@ import {BlockSelectionResult, BuilderBlockSelectionReason, EngineBlockSelectionR
 export function computeSubnetForCommitteesAtSlot(
   slot: Slot,
   committeesAtSlot: number,
-  committeeIndex: CommitteeIndex
+  committeeIndex: CommitteeIndex,
+  subnetCount: number = ATTESTATION_SUBNET_COUNT
 ): SubnetID {
   const slotsSinceEpochStart = computeSlotsSinceEpochStart(slot);
   const committeesSinceEpochStart = committeesAtSlot * slotsSinceEpochStart;
-  return (committeesSinceEpochStart + committeeIndex) % ATTESTATION_SUBNET_COUNT;
+  return (committeesSinceEpochStart + committeeIndex) % subnetCount;
 }
 
 /**

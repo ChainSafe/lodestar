@@ -1,3 +1,4 @@
+import {ForkAll} from "@lodestar/params";
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot, ValidatorIndex} from "@lodestar/types";
 import {LodestarError, toRootHex} from "@lodestar/utils";
@@ -55,6 +56,7 @@ export enum BlockErrorCode {
   KNOWN_BAD_BLOCK = "BLOCK_ERROR_KNOWN_BAD_BLOCK",
   /** Blacklisted blocks that should not pass processing */
   BLACKLISTED_BLOCK = "BLOCK_ERROR_BLACKLISTED_BLOCK",
+  ATTESTER_SLASHINGS_DISABLED = "BLOCK_ERROR_ATTESTER_SLASHINGS_DISABLED",
   // Merge p2p
   /** executionPayload.timestamp is not the expected value */
   INCORRECT_TIMESTAMP = "BLOCK_ERROR_INCORRECT_TIMESTAMP",
@@ -76,6 +78,10 @@ export enum BlockErrorCode {
   DATA_UNAVAILABLE = "BLOCK_ERROR_DATA_UNAVAILABLE",
   /** Block contains too many kzg commitments */
   TOO_MANY_KZG_COMMITMENTS = "BLOCK_ERROR_TOO_MANY_KZG_COMMITMENTS",
+  /** [izar] Block carries more attestation or attester slashing signatures than a block can */
+  TOO_MANY_SIGNATURES = "BLOCK_ERROR_TOO_MANY_SIGNATURES",
+  /** [izar] An attestation or attester slashing of the block does not have one signature for each attester */
+  WRONG_SIGNATURE_COUNT = "BLOCK_ERROR_WRONG_SIGNATURE_COUNT",
   /** Bid parent block root does not match block parent root */
   BID_PARENT_ROOT_MISMATCH = "BLOCK_ERROR_BID_PARENT_ROOT_MISMATCH",
   /** The parent block's execution payload has been verified as invalid */
@@ -138,6 +144,7 @@ export type BlockErrorType =
   | {code: BlockErrorCode.BEACON_CHAIN_ERROR; error: Error}
   | {code: BlockErrorCode.KNOWN_BAD_BLOCK}
   | {code: BlockErrorCode.BLACKLISTED_BLOCK}
+  | {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED}
   | {code: BlockErrorCode.INCORRECT_TIMESTAMP; slot: Slot; root: RootHex; timestamp: number; expectedTimestamp: number}
   | {code: BlockErrorCode.TOO_MUCH_GAS_USED; gasUsed: number; gasLimit: number}
   | {code: BlockErrorCode.SAME_PARENT_HASH; blockHash: RootHex}
@@ -156,6 +163,8 @@ export type BlockErrorType =
       blobKzgCommitmentsLen: number;
       commitmentLimit: number;
     }
+  | {code: BlockErrorCode.TOO_MANY_SIGNATURES; slot: Slot; root: RootHex}
+  | {code: BlockErrorCode.WRONG_SIGNATURE_COUNT; slot: Slot; root: RootHex}
   | {
       code: BlockErrorCode.BID_PARENT_ROOT_MISMATCH;
       slot: Slot;
@@ -171,7 +180,7 @@ export class BlockGossipError extends GossipActionError<BlockErrorType> {}
 
 export class BlockError extends LodestarError<BlockErrorType> {
   constructor(
-    readonly signedBlock: SignedBeaconBlock,
+    readonly signedBlock: SignedBeaconBlock<ForkAll>,
     type: BlockErrorType
   ) {
     super(type);

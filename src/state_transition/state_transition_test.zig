@@ -307,7 +307,7 @@ test "proposer rewards should report only new attestation participation and rese
     const proposer = try cached.getBeaconProposer(try state.slot(), null);
     var balances = try state.balances();
     const balance_before = try balances.get(proposer);
-    try processAttestations(.electra, allocator, std.testing.io, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, block.message.body.attestations.items, null, false, null);
+    try processAttestations(.electra, allocator, std.testing.io, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, block.message.body.attestations.items, null, false, null, null);
     const rewards = cached.getProposerRewards();
     try std.testing.expect(rewards.attestations > 0);
     try std.testing.expectEqual(rewards.attestations, try balances.get(proposer) - balance_before);
@@ -322,7 +322,7 @@ test "proposer rewards should report only new attestation participation and rese
     try std.testing.expectEqualDeep(rewards, cached.getProposerRewards());
     try std.testing.expectEqualDeep(root, (try cloned.state.hashTreeRoot()).*);
 
-    try processAttestations(.electra, allocator, std.testing.io, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, block.message.body.attestations.items, null, false, null);
+    try processAttestations(.electra, allocator, std.testing.io, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, block.message.body.attestations.items, null, false, null, null);
     try std.testing.expectEqual(@as(u64, 0), cached.getProposerRewards().attestations);
     try std.testing.expectEqual(balance_before + rewards.attestations, try balances.get(proposer));
 }
@@ -384,9 +384,9 @@ test "proposer rewards should accumulate slashing rewards with and without a whi
     const whistleblower_before = try balances.get(whistleblower);
 
     try @import("cache/slashings_cache.zig").buildFromStateIfNeeded(allocator, state, &cached.slashings_cache);
-    try slashValidator(.electra, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, &cached.pq_registration_positions, slashed, null, null);
+    try slashValidator(.electra, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, slashed, null, null);
     try std.testing.expectEqual(@as(u64, reward), cached.getProposerRewards().slashing);
-    try slashValidator(.electra, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, &cached.pq_registration_positions, second_slashed, whistleblower, null);
+    try slashValidator(.electra, cached.config, cached.epoch_cache, state, &cached.proposer_rewards, &cached.slashings_cache, second_slashed, whistleblower, null);
     try std.testing.expectEqual(@as(u64, reward + proposer_share), cached.getProposerRewards().slashing);
     try std.testing.expectEqual(@as(u64, reward + proposer_share), try balances.get(proposer) - before);
     try std.testing.expectEqual(@as(u64, reward - proposer_share), try balances.get(whistleblower) - whistleblower_before);
@@ -547,7 +547,7 @@ test "state transition should preserve withdrawal diagnostics after failure" {
     var expected: [128]u8 = undefined;
     var actual: [128]u8 = undefined;
     try testing.expectEqualStrings(
-        try std.fmt.bufPrint(&expected, "outdatedSlot state_slot={d} target_slot={d}", .{ slot, slot - 1 }),
-        try std.fmt.bufPrint(&actual, "{f}", .{&diagnostics.detail.?}),
+        try std.mem.print(&expected, "outdatedSlot state_slot={d} target_slot={d}", .{ slot, slot - 1 }),
+        try std.mem.print(&actual, "{f}", .{&diagnostics.detail.?}),
     );
 }

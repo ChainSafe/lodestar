@@ -29,6 +29,7 @@ import {ValidatorEventEmitter} from "./services/emitter.js";
 import {ExternalSignerOptions, pollExternalSignerPubkeys} from "./services/externalSignerSync.js";
 import {IndicesService} from "./services/indices.js";
 import {pollBuilderValidatorRegistration, pollPrepareBeaconProposer} from "./services/prepareBeaconProposer.js";
+import {CreateProposalDutyObserver} from "./services/proposalDutyObserver.js";
 import {ProposalPreferencesService} from "./services/proposalPreferences.js";
 import {PtcService} from "./services/ptc.js";
 import {SyncCommitteeService} from "./services/syncCommittee.js";
@@ -42,6 +43,7 @@ import {
   getDefaultBuilderSelection,
 } from "./services/validatorStore.js";
 import {ISlashingProtection, Interchange, InterchangeFormatVersion} from "./slashingProtection/index.js";
+import {XmssLeafStore} from "./slashingProtection/xmssLeaf.js";
 import {LodestarValidatorDatabaseController, ProcessShutdownCallback, PubkeyHex} from "./types.js";
 import {getLoggerVc} from "./util/index.js";
 
@@ -96,6 +98,7 @@ export type ValidatorOptions = {
   adversarialPtcAttestAtDeadline?: boolean;
   externalSigner?: ExternalSignerOptions;
   clock?: ClockOptions;
+  createProposalDutyObserver?: CreateProposalDutyObserver;
 };
 
 // TODO: Extend the timeout, and let it be customizable
@@ -207,20 +210,17 @@ export class Validator {
     const loggerVc = getLoggerVc(logger, clock);
 
     let api: ApiClient;
+    let requestTimeoutMs: number | undefined;
     const {clientOrUrls, globalInit} = opts.api;
     if (typeof clientOrUrls === "string" || Array.isArray(clientOrUrls)) {
+      // Validator would need the beacon to respond within the slot
+      // See https://github.com/ChainSafe/lodestar/issues/5315 for rationale
+      requestTimeoutMs =
+        globalInit?.timeoutMs ?? Math.min(...getSlotDurations(config).map(([, slotDurationMs]) => slotDurationMs));
       api = getClient(
         {
           urls: typeof clientOrUrls === "string" ? [clientOrUrls] : clientOrUrls,
-          // Validator would need the beacon to respond within the slot
-          // See https://github.com/ChainSafe/lodestar/issues/5315 for rationale
-          globalInit: {
-            signal: controller.signal,
-            ...globalInit,
-            timeoutMs:
-              globalInit?.timeoutMs ??
-              Math.min(...getSlotDurations(config).map(([, slotDurationMs]) => slotDurationMs)),
-          },
+          globalInit: {signal: controller.signal, ...globalInit, timeoutMs: requestTimeoutMs},
         },
         {config, logger, metrics: metrics?.restApiClient}
       );
@@ -249,6 +249,7 @@ export class Validator {
         indicesService,
         doppelgangerService,
         metrics,
+        xmssLeafStore: new XmssLeafStore(db),
       },
       signers,
       valProposerConfig
@@ -265,6 +266,7 @@ export class Validator {
     const chainHeaderTracker = new ChainHeaderTracker(config, logger, api, emitter);
     const syncingStatusTracker = new SyncingStatusTracker(logger, api, clock, metrics);
 
+    const proposalDutyObserver = opts.createProposalDutyObserver?.(config, clock) ?? null;
     const blockDutiesService = new BlockDutiesService(
       config,
       loggerVc,
@@ -272,7 +274,9 @@ export class Validator {
       clock,
       validatorStore,
       chainHeaderTracker,
-      metrics
+      syncingStatusTracker,
+      metrics,
+      proposalDutyObserver
     );
 
     const blockProposingService = new BlockProposingService(
@@ -289,6 +293,8 @@ export class Validator {
         // Default to keeping the payload local to the beacon node if only a single node is
         // configured, with multiple nodes the stateless flow allows publishing via any of them
         payloadLocal: opts.payloadLocal ?? api.httpClient.urlsInits.length <= 1,
+        singleRequest: api.httpClient.urlsInits.length === 1 && !api.httpClient.urlsInits[0].retries,
+        requestTimeoutMs,
         adversarialEquivocateBlockProposal: opts.adversarialEquivocateBlockProposal ?? false,
         adversarialEquivocateBuilderBlockPeersBps: opts.adversarialEquivocateBuilderBlockPeersBps,
         adversarialEquivocateBlockCount: opts.adversarialEquivocateBlockCount,
@@ -296,7 +302,8 @@ export class Validator {
         adversarialWithholdExecutionPayload: opts.adversarialWithholdExecutionPayload ?? false,
         adversarialDelayExecutionPayload: opts.adversarialDelayExecutionPayload ?? false,
         adversarialDelayExecutionPayloadBps: opts.adversarialDelayExecutionPayloadBps,
-      }
+      },
+      proposalDutyObserver
     );
 
     const attestationService = new AttestationService(

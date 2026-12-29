@@ -1,4 +1,6 @@
+import {isForkPostIzar} from "@lodestar/params";
 import {
+  AttestationSignatureStats,
   DataAvailabilityStatus,
   ExecutionPayloadStatus,
   IBeaconStateView,
@@ -10,6 +12,7 @@ import {nextEventLoop} from "../../util/eventLoop.js";
 import {SerializedCache} from "../../util/serializedCache.js";
 import {BlockError, BlockErrorCode} from "../errors/index.js";
 import {BlockProcessOpts} from "../options.js";
+import type {OrbitVerification} from "../pq/telemetry/index.js";
 import {ValidatorMonitor} from "../validatorMonitor.js";
 import {IBlockInput} from "./blockInput/index.js";
 import {ImportBlockOpts} from "./types.js";
@@ -21,6 +24,9 @@ import {ImportBlockOpts} from "./types.js";
  * - For each block:
  *   - STFN - per_block_processing()
  *   - Check state root matches
+ *
+ * `attestationSignatureStats` has an entry for each post state: null unless the transition verified the signatures
+ * of an Izar block.
  */
 export async function verifyBlocksStateTransitionOnly(
   preState0: IBeaconStateView,
@@ -31,8 +37,13 @@ export async function verifyBlocksStateTransitionOnly(
   metrics: Metrics | null,
   validatorMonitor: ValidatorMonitor | null,
   signal: AbortSignal,
-  opts: BlockProcessOpts & ImportBlockOpts
-): Promise<{postStates: IBeaconStateView[]; proposerBalanceDeltas: number[]; verifyStateTime: number}> {
+  opts: BlockProcessOpts & ImportBlockOpts,
+  verifications?: Map<IBlockInput, OrbitVerification>
+): Promise<{
+  postStates: IBeaconStateView[];
+  proposerBalanceDeltas: number[];
+  verifyStateTime: number;
+}> {
   const postStates: IBeaconStateView[] = [];
   const proposerBalanceDeltas: number[] = [];
   const recvToValLatency = Date.now() / 1000 - (opts.seenTimestampSec ?? Date.now() / 1000);
@@ -46,7 +57,13 @@ export async function verifyBlocksStateTransitionOnly(
 
     // STFN - per_slot_processing() + per_block_processing()
     // NOTE: `regen.getPreState()` should have dialed forward the state already caching checkpoint states
-    const useBlsBatchVerify = !opts?.disableBlsBatchVerify;
+    const useBlsBatchVerify = !opts?.disableBlsBatchVerify && !isForkPostIzar(blockInput.forkName);
+    const verifySignatures = !useBlsBatchVerify && !validSignatures;
+    const verification = verifications?.get(blockInput);
+    const signatureStats: AttestationSignatureStats | null =
+      verification !== undefined && verifySignatures && isForkPostIzar(blockInput.forkName)
+        ? {inputSignatures: 0, freshVerifications: 0, started: null, finished: null}
+        : null;
     let postState: IBeaconStateView;
     try {
       postState = preState.stateTransition(
@@ -59,19 +76,23 @@ export async function verifyBlocksStateTransitionOnly(
           // false because it's verified below with better error typing
           verifyStateRoot: false,
           // if block is trusted don't verify proposer or op signature
-          verifyProposer: !useBlsBatchVerify && !validSignatures && !validProposerSignature,
-          verifySignatures: !useBlsBatchVerify && !validSignatures,
+          verifyProposer: verifySignatures && !validProposerSignature,
+          verifySignatures,
           dontTransferCache: false,
+          attestationSignatureStats: signatureStats ?? undefined,
         },
         {metrics: metrics?.stateTransition, validatorMonitor}
       );
     } catch (e) {
+      verification?.close("error", signatureStats, e);
       throw new BlockError(block, {
         code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR,
         blockRoot: blocks[i].blockRootHex,
         error: e as Error,
       });
     }
+
+    verification?.close("valid", signatureStats);
 
     const hashTreeRootTimer = metrics?.stateHashTreeRootTime.startTimer({
       source: StateHashTreeRootSource.blockTransition,

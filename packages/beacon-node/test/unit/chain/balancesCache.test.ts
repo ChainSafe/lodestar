@@ -1,5 +1,5 @@
 import {describe, expect, it, vi} from "vitest";
-import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconStateView, IBeaconStateView} from "@lodestar/state-transition";
 import {toRootHex} from "@lodestar/utils";
 import {CheckpointBalancesCache} from "../../../src/chain/balancesCache.js";
@@ -39,7 +39,7 @@ describe("CheckpointBalancesCache", () => {
     cache.processState(toRootHex(new Uint8Array(32).fill(0xcc)), postState);
 
     expect(requested).toEqual([{epoch, rootHex: toRootHex(rootR)}]);
-    const balances = cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)});
+    const balances = cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)})?.balances;
     expect(balances).toEqual(checkpointState.getEffectiveBalanceIncrementsZeroInactive());
     expect(balances?.[slashedIndex]).toBeGreaterThan(0);
   });
@@ -63,9 +63,26 @@ describe("CheckpointBalancesCache", () => {
 
     cache.processState(toRootHex(rootB), postState);
 
-    const balances = cache.get({epoch, root: rootB, rootHex: toRootHex(rootB)});
+    const balances = cache.get({epoch, root: rootB, rootHex: toRootHex(rootB)})?.balances;
     expect(balances).toEqual(postState.getEffectiveBalanceIncrementsZeroInactive());
     expect(balances?.[slashedIndex]).toBe(0);
+  });
+
+  it("izar: caches the core of the checkpoint state with its balances", () => {
+    const checkpointState = getState(boundarySlot, true, rootR);
+    const core = Uint32Array.of(slashedIndex);
+    vi.spyOn(checkpointState, "forkName", "get").mockReturnValue(ForkName.izar);
+    const getAttestingSet = vi
+      .spyOn(checkpointState, "getAttestingSet")
+      .mockReturnValue({core, orbit: new Uint32Array()});
+    const cache = new CheckpointBalancesCache({get: () => checkpointState});
+
+    cache.processState(toRootHex(new Uint8Array(32).fill(0xcc)), getState(boundarySlot + 1, false, rootR));
+
+    const justified = cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)});
+    expect(justified?.core).toBe(core);
+    expect(justified?.balances[slashedIndex]).toBe(0);
+    expect(getAttestingSet).toHaveBeenCalledWith(epoch);
   });
 
   it("retains four canonical checkpoints and scans each only once", () => {
@@ -106,7 +123,7 @@ describe("CheckpointBalancesCache", () => {
       for (const [i, state] of order.entries()) {
         cache.processState(toRootHex(new Uint8Array(32).fill(i + 1)), state);
       }
-      return cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)});
+      return cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)})?.balances;
     });
 
     expect(results[0]).toEqual(checkpointState.getEffectiveBalanceIncrementsZeroInactive());
@@ -123,7 +140,7 @@ describe("CheckpointBalancesCache", () => {
     available = checkpointState;
     cache.processState(toRootHex(new Uint8Array(32).fill(0xdd)), postState);
 
-    expect(cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)})).toEqual(
+    expect(cache.get({epoch, root: rootR, rootHex: toRootHex(rootR)})?.balances).toEqual(
       checkpointState.getEffectiveBalanceIncrementsZeroInactive()
     );
   });

@@ -290,7 +290,8 @@ export class BeaconNode {
     // Custody raised without a recorded slot, e.g. by a version that did not persist it or by --supernode on restart,
     // or a new node id whose custody columns were never stored
     if (isCustodyIncreased || (storedCustodyUpdate !== null && !isSameNodeId)) {
-      const nextSlot = clock.currentSlot + 1;
+      // The clock slot is negative before genesis
+      const nextSlot = Math.max(clock.currentSlot + 1, 0);
       custodyUpdateSlot = isForkPostFulu(config.getForkName(nextSlot)) ? nextSlot : 0;
     }
     if (isCustodyIncreased || !isSameNodeId) {
@@ -320,12 +321,14 @@ export class BeaconNode {
         signal,
         logger: logger.child({module: LoggerModule.execution}),
       }),
+      executionEngineMode: executionEngineOpts.mode,
       executionBuilder: opts.executionBuilder.enabled
         ? initializeExecutionBuilder(opts.executionBuilder, config, metrics, logger)
         : undefined,
       builderApiClientOpts: {
         timeout: opts.executionBuilder.timeout,
         bidDeadline: opts.executionBuilder.bidDeadline,
+        bidStreaming: opts.executionBuilder.bidStreaming,
         // Sent with all builder api requests, unless the node runs in private mode
         userAgent: opts.executionBuilder.userAgent,
       },
@@ -437,7 +440,6 @@ export class BeaconNode {
       () => this.sync.close(),
       () => this.restApi?.close(),
       () => this.network.close(),
-      () => this.metricsServer?.close(),
       () => this.monitoring?.close(),
       () => this.chain.persistToDisk(),
       () => this.chain.close(),
@@ -446,6 +448,10 @@ export class BeaconNode {
       // fire and schedule a new operation after abort, leaving it stuck and delaying shutdown.
       () => this.controller?.abort(),
       () => sleep(DELAY_BEFORE_CLOSING_DB_MS),
+      // After every producer, the chain jobs the aborts end included
+      () => this.chain.telemetry?.close(),
+      // After the telemetry, for the losses its drain counts to be scraped
+      () => this.metricsServer?.close(),
       () => this.db.close(),
     ]) {
       try {

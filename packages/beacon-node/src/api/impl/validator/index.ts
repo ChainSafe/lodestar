@@ -2,6 +2,7 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {ExecutionStatus, PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {
+  ATTESTATION_SUBNET_COUNT,
   BUILDER_INDEX_SELF_BUILD,
   ForkName,
   ForkPostBellatrix,
@@ -20,6 +21,7 @@ import {
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   DataAvailabilityStatus,
@@ -30,6 +32,7 @@ import {
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getCurrentSlot,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostGloas,
   proposerShufflingDecisionRoot,
@@ -39,6 +42,7 @@ import {
   BeaconBlock,
   BlindedBeaconBlock,
   BlockContents,
+  BuilderIndex,
   Bytes32,
   CommitteeIndex,
   Epoch,
@@ -46,6 +50,7 @@ import {
   ExecutionRequests,
   ProducedBlockSource,
   Root,
+  RootHex,
   Slot,
   ValidatorIndex,
   Wei,
@@ -92,6 +97,7 @@ import {CheckpointHex} from "../../../chain/stateCache/types.js";
 import {validateApiAggregateAndProof} from "../../../chain/validation/index.js";
 import {validateGossipProposerPreferences} from "../../../chain/validation/proposerPreferences.js";
 import {validateSyncCommitteeGossipContributionAndProof} from "../../../chain/validation/syncCommitteeContributionAndProof.js";
+import {getValidatorPubkeyAtFork} from "../../../chain/xmss.js";
 import {ZERO_HASH} from "../../../constants/index.js";
 import {BuilderApiBid, decodeBuilderUrl} from "../../../execution/builder/apiClient.js";
 import {BuilderStatus, NoBidReceived} from "../../../execution/builder/http.js";
@@ -378,6 +384,32 @@ export function getValidatorApi(
    *                    |
    *              prepareNextSlot (4s before next slot)
    */
+  /**
+   * The duties of the Izar fork epoch come from the upgrade, which draws its proposers, committees and PTCs from the
+   * attesting sets and names validators by their XMSS keys. A pre-Izar state serves them only through the checkpoint
+   * state of the fork epoch, once that exists
+   */
+  function getIzarForkEpochDutiesState(state: IBeaconStateView, epoch: Epoch, headRootHex: RootHex): IBeaconStateView {
+    if (epoch !== config.IZAR_FORK_EPOCH || isForkPostIzar(state.forkName)) {
+      return state;
+    }
+    const cpState = chain.regen.getCheckpointStateSync({rootHex: headRootHex, epoch});
+    if (cpState === null) {
+      throw new ApiError(503, `Duties of the Izar fork epoch ${epoch} are served once its state exists`);
+    }
+    return cpState;
+  }
+
+  /** The head state knows the proposers of `slot` unless the Izar upgrade redraws them, then a state dialed to it */
+  async function getProposalState(parentBlock: ProtoBlock, slot: Slot): Promise<IBeaconStateView> {
+    const headState = chain.getHeadState();
+    const epoch = computeEpochAtSlot(slot);
+    if (!isIzarUpgradeEpoch(config, epoch) || headState.epoch >= epoch) {
+      return headState;
+    }
+    return chain.regen.getBlockSlotState(parentBlock, slot, {dontTransferCache: true}, RegenCaller.produceBlock);
+  }
+
   async function waitForCheckpointState(cpHex: CheckpointHex): Promise<IBeaconStateView | null> {
     const cpState = chain.regen.getCheckpointStateSync(cpHex);
     if (cpState) {
@@ -988,6 +1020,10 @@ export function getValidatorApi(
 
       const parentBlock = chain.getProposerHead(slot);
       const {blockRoot: parentBlockRootHex, slot: parentSlot} = parentBlock;
+      if (slot <= parentSlot) {
+        throw new ApiError(400, `Requested slot ${slot} must be after parent slot ${parentSlot}`);
+      }
+
       const parentBlockRoot = fromHex(parentBlockRootHex);
       // An optimistic validator MUST NOT produce a block
       if (isOptimisticBlock(parentBlock)) {
@@ -1012,24 +1048,29 @@ export function getValidatorApi(
         throw new ApiError(500, `Unknown parent block hash for proposal parent ${parentBlockRootHex}`);
       }
       const circuitBreakerActive = chain.builderCircuitBreaker.isActive(slot, parentBlock);
+      // getProposerHead recomputed the head, so the builder of the previous slot's block can be checked now
+      chain.builderCircuitBreaker.updateBans(slot);
+      const isBuilderEligible = (builderIndex: BuilderIndex): boolean =>
+        !chain.builderCircuitBreaker.isBuilderBanned(builderIndex, slot);
 
       // Fire builder API bid requests while the local payload is built, one request per entry.
       // Any entry failure yields no bid and never fails block production.
       let builderApiBidsPromise: Promise<BuilderApiBid[]> = Promise.resolve([]);
       if (builderConfig.builders.length > 0 && !circuitBreakerActive) {
-        try {
-          const proposerIndex = chain.getHeadState().getBeaconProposer(slot);
-          const proposerPubkey = chain.pubkeyCache.getOrThrow(proposerIndex).toBytes();
-          builderApiBidsPromise = chain.builderApiClient.getExecutionPayloadBids(
+        builderApiBidsPromise = (async () => {
+          const proposerIndex = (await getProposalState(parentBlock, slot)).getBeaconProposer(slot);
+          const proposerPubkey = getValidatorPubkeyAtFork(chain.pubkeyCache, fork, proposerIndex);
+          return chain.builderApiClient.getExecutionPayloadBids(
             builderConfig.builders,
             slot,
             fromHex(bidParentBlockHash),
             parentBlockRoot,
             proposerPubkey
           );
-        } catch (e) {
+        })().catch((e) => {
           logger.warn("Unable to request builder API bids", {slot}, e as Error);
-        }
+          return [];
+        });
       }
 
       // A builder bid is expected if builders are configured or a p2p bid was already received.
@@ -1037,7 +1078,8 @@ export function getValidatorApi(
       const builderBidExpected =
         builderConfig.builders.length > 0 ||
         (!circuitBreakerActive &&
-          chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex) !== null);
+          chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex, isBuilderEligible) !==
+            null);
 
       // Cutoff time into the slot, ensures a slow local payload build does not delay the proposal when a
       // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
@@ -1071,7 +1113,7 @@ export function getValidatorApi(
 
         let p2pBid: PooledExecutionPayloadBid | null = circuitBreakerActive
           ? null
-          : chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex);
+          : chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex, isBuilderEligible);
         // Discard p2p bids below the proposer's configured floor on the total payment.
         // A p2p bid's total is just its value since gossip validation enforces executionPayment=0.
         if (p2pBid !== null && BigInt(p2pBid.signedBid.message.value) < builderConfig.minBid) {
@@ -1089,6 +1131,16 @@ export function getValidatorApi(
         const candidates = (
           await Promise.all(
             builderApiBids.map(async ({url, entry, signedBid, receivedMs}): Promise<BidCandidate | null> => {
+              const {builderIndex} = signedBid.message;
+              if (!isBuilderEligible(builderIndex)) {
+                metrics?.builderCircuitBreaker.filteredBids.inc({source: "api"});
+                logger.info("Ignoring builder API bid from banned builder", {
+                  slot,
+                  builder: toPrintableUrl(url),
+                  builderIndex,
+                });
+                return null;
+              }
               try {
                 await validateBuilderApiExecutionPayloadBid(chain, signedBid, {
                   slot,
@@ -1156,6 +1208,9 @@ export function getValidatorApi(
       // downstream consumers share a single state: the un-applied `parentState` (for `computeNewStateRoot`)
       // and the applied `parentStateWithPayload` (for attestation scoring and execution-payload prep).
       // Not awaited, the race below covers it and both blocks are produced from it
+      const orbitProposal = isForkPostIzar(fork)
+        ? chain.orbitTelemetry?.proposal(slot, parentBlockRootHex, () => chain.getHeadState().getBeaconProposer(slot))
+        : undefined;
       const baseAttrsPromise = (async () => {
         const parentState = await chain.regen.getBlockSlotState(
           parentBlock,
@@ -1163,6 +1218,7 @@ export function getValidatorApi(
           {dontTransferCache: true},
           RegenCaller.produceBlock
         );
+        orbitProposal?.setProposer(parentState);
         // Fetch the parent's execution requests once here and thread them via blockAttributes: they are
         // used both to apply the parent payload below and as the block's `parentExecutionRequests` field
         // (so both are guaranteed consistent). Only needed when building on FULL; empty parent has none.
@@ -1178,6 +1234,7 @@ export function getValidatorApi(
             : parentState;
 
         const commonBlockBodyPromise = chain.produceCommonBlockBody({
+          orbitProposal,
           slot,
           parentBlock,
           randaoReveal,
@@ -1203,9 +1260,15 @@ export function getValidatorApi(
       // use abort controller to stop waiting for the bid block if the engine block will be selected
       const controller = new AbortController();
 
-      const enginePromise: ReturnType<typeof chain.produceBlock> = timed(ProducedBlockSource.engine, async () =>
-        chain.produceBlock(await baseAttrsPromise)
-      ).then((engineBlock) => {
+      const engineBuild = orbitProposal?.build();
+      const enginePromise: ReturnType<typeof chain.produceBlock> = timed(ProducedBlockSource.engine, async () => {
+        try {
+          return await chain.produceBlock({...(await baseAttrsPromise), orbitBuild: engineBuild});
+        } catch (e) {
+          engineBuild?.fail(e);
+          throw e;
+        }
+      }).then((engineBlock) => {
         // No need to wait for the bid block if the engine block will always be selected, either
         // due to suspected builder censorship, or because no builders are configured and the
         // boost factor of 0 always prefers the local block over p2p bids
@@ -1219,9 +1282,19 @@ export function getValidatorApi(
           throw new NoBidReceived();
         }
         metrics?.blockProductionRequests.inc({source: ProducedBlockSource.builder});
-        return timed(ProducedBlockSource.builder, async () =>
-          chain.produceBlock({...(await baseAttrsPromise), builderBid: candidate.signedBid})
-        );
+        const bidBuild = orbitProposal?.build();
+        return timed(ProducedBlockSource.builder, async () => {
+          try {
+            return await chain.produceBlock({
+              ...(await baseAttrsPromise),
+              builderBid: candidate.signedBid,
+              orbitBuild: bidBuild,
+            });
+          } catch (e) {
+            bidBuild?.fail(e);
+            throw e;
+          }
+        });
       });
 
       const [engineResult, bidBlockResult] = await resolveOrRacePromises([enginePromise, bidBlockPromise], {
@@ -1348,11 +1421,11 @@ export function getValidatorApi(
       if (bestResult === null || bestResult.status !== "fulfilled") {
         const engineReason = engineResult.status === "rejected" ? engineResult.reason : engineResult.status;
         const bidReason = bidBlockResult.status === "rejected" ? bidBlockResult.reason : bidBlockResult.status;
-        logger.error("Block production failed", {
-          ...logCtx,
-          engineReason: String(engineReason),
-          bidReason: String(bidReason),
-        });
+        logger.error(
+          "Block production failed",
+          {...logCtx, engineReason: String(engineReason), bidReason: String(bidReason)},
+          engineReason instanceof Error ? engineReason : undefined
+        );
         throw Error(`Block production failed: engine=${String(engineReason)} builder=${String(bidReason)}`);
       }
 
@@ -1661,6 +1734,7 @@ export function getValidatorApi(
         }
       }
 
+      state = getIzarForkEpochDutiesState(state, epoch, head.blockRoot);
       const stateEpoch = state.epoch;
       let indexes: ValidatorIndex[] = [];
 
@@ -1702,15 +1776,17 @@ export function getValidatorApi(
       const pubkeys = getPubkeysForIndices(state, indexes);
 
       const duties: routes.validator.ProposerDuty[] = [];
-      for (let i = 0; i < SLOTS_PER_EPOCH; i++) {
+      // The genesis block is not proposed. Keep the original offsets into the proposer lookahead.
+      for (let i = startSlot === GENESIS_SLOT ? 1 : 0; i < SLOTS_PER_EPOCH; i++) {
         duties.push({slot: startSlot + i, validatorIndex: indexes[i], pubkey: pubkeys[i]});
       }
 
-      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead
+      // In v2 the dependent root is different after fulu due to deterministic proposer lookahead. The Izar upgrade
+      // redraws the proposers of its epoch, which the last block before it decides, as for the epoch after it
       let dependentRoot = proposerShufflingDecisionRoot(
         opts?.v2 ? config.getForkName(startSlot) : ForkName.phase0,
         state,
-        epoch
+        opts?.v2 && isIzarUpgradeEpoch(config, epoch) ? epoch + 1 : epoch
       );
       const logCtx = {
         epoch,
@@ -1762,7 +1838,11 @@ export function getValidatorApi(
       }
 
       const head = chain.forkChoice.getHead();
-      const state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
+      const state = getIzarForkEpochDutiesState(
+        await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties),
+        epoch,
+        head.blockRoot
+      );
 
       // TODO: Determine what the current epoch would be if we fast-forward our system clock by
       // `MAXIMUM_GOSSIP_CLOCK_DISPARITY`.
@@ -1825,7 +1905,11 @@ export function getValidatorApi(
       }
 
       const head = chain.forkChoice.getHead();
-      const state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
+      const state = getIzarForkEpochDutiesState(
+        await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties),
+        epoch,
+        head.blockRoot
+      );
       if (!isStatePostGloas(state)) {
         throw new ApiError(400, `PTC duties are not available before Gloas fork=${state.forkName}`);
       }
@@ -1967,6 +2051,13 @@ export function getValidatorApi(
             );
             metrics?.opPool.aggregatedAttestationPool.apiInsertOutcome.inc({insertOutcome});
 
+            // Gossip does not deliver our own messages back to us, the votes only reach fork choice here
+            try {
+              chain.forkChoice.onAttestation(indexedAttestation, attDataRootHex);
+            } catch (e) {
+              logger.debug("Error adding api aggregate and proof to forkchoice", {slot}, e as Error);
+            }
+
             const sentPeers = await network.publishBeaconAggregateAndProof(signedAggregateAndProof);
             chain.validatorMonitor?.onPoolSubmitAggregatedAttestation(seenTimestampSec, indexedAttestation, sentPeers);
           } catch (e) {
@@ -2010,10 +2101,19 @@ export function getValidatorApi(
         contributionAndProofs.map(async (contributionAndProof, i) => {
           try {
             // TODO: Validate in batch
-            const {syncCommitteeParticipantIndices} = await validateSyncCommitteeGossipContributionAndProof(
+            const {slot, beaconBlockRoot} = contributionAndProof.message.contribution;
+            const validateFn = () =>
+              validateSyncCommitteeGossipContributionAndProof(
+                chain,
+                contributionAndProof,
+                true /* skip known participants */
+              );
+            const {syncCommitteeParticipantIndices} = await validateGossipFnRetryUnknownRoot(
+              validateFn,
+              network,
               chain,
-              contributionAndProof,
-              true // skip known participants check
+              slot,
+              beaconBlockRoot
             );
             const insertOutcome = chain.syncContributionAndProofPool.add(
               contributionAndProof.message,
@@ -2067,7 +2167,13 @@ export function getValidatorApi(
       await network.prepareBeaconCommitteeSubnets(
         subscriptions.map(({validatorIndex, slot, isAggregator, committeesAtSlot, committeeIndex}) => ({
           validatorIndex: validatorIndex,
-          subnet: computeSubnetForCommitteesAtSlot(slot, committeesAtSlot, committeeIndex),
+          // One attestation subnet from Izar
+          subnet: computeSubnetForCommitteesAtSlot(
+            slot,
+            committeesAtSlot,
+            committeeIndex,
+            isForkPostIzar(config.getForkName(slot)) ? config.ATTESTATION_SUBNET_COUNT_IZAR : ATTESTATION_SUBNET_COUNT
+          ),
           slot: slot,
           isAggregator: isAggregator,
         }))
@@ -2210,12 +2316,19 @@ export function getValidatorApi(
       const failures: FailureList = [];
       // Preferences submitted here are signed by validators using this node, gossiped ones are not
       const attachedValidatorIndices: ValidatorIndex[] = [];
+      const onAttachedValidator = ({validatorIndex, proposalSlot}: gloas.ProposerPreferences): void => {
+        attachedValidatorIndices.push(validatorIndex);
+        // From Izar a proposer without an attestation duty does not subscribe to a committee subnet
+        if (metrics) {
+          chain.validatorMonitor?.registerLocalValidator(validatorIndex, computeEpochAtSlot(proposalSlot));
+        }
+      };
 
       await Promise.all(
         signedProposerPreferences.map(async (signed, i) => {
           try {
             await validateGossipProposerPreferences(chain, signed);
-            attachedValidatorIndices.push(signed.message.validatorIndex);
+            onAttachedValidator(signed.message);
 
             chain.proposerPreferencesPool.add(signed);
             await network.publishProposerPreferences(signed);
@@ -2231,7 +2344,7 @@ export function getValidatorApi(
             };
 
             if (e instanceof ProposerPreferencesError && e.type.code === ProposerPreferencesErrorCode.ALREADY_KNOWN) {
-              attachedValidatorIndices.push(signed.message.validatorIndex);
+              onAttachedValidator(signed.message);
               logger.debug("Ignoring known signed proposer preferences", logCtx);
               return;
             }
@@ -2267,8 +2380,19 @@ export function getValidatorApi(
           try {
             const url = decodeBuilderUrl(entry.url);
             builder = toPrintableUrl(url);
-            const proposerIndex = chain.getHeadState().getBeaconProposer(entry.auth.message.slot);
-            const expectedProposerPubkey = chain.pubkeyCache.getOrThrow(proposerIndex).toBytes();
+            const preferenceSlot = entry.auth.message.slot;
+            const preferenceEpoch = computeEpochAtSlot(preferenceSlot);
+            const headState = chain.getHeadState();
+            const proposerState =
+              isIzarUpgradeEpoch(config, preferenceEpoch) && headState.epoch < preferenceEpoch
+                ? getIzarForkEpochDutiesState(headState, preferenceEpoch, chain.forkChoice.getHead().blockRoot)
+                : headState;
+            const proposerIndex = proposerState.getBeaconProposer(preferenceSlot);
+            const expectedProposerPubkey = getValidatorPubkeyAtFork(
+              chain.pubkeyCache,
+              config.getForkName(preferenceSlot),
+              proposerIndex
+            );
             if (!byteArrayEquals(entry.proposerPubkey, expectedProposerPubkey)) {
               throw new ApiError(
                 400,

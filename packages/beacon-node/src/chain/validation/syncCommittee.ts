@@ -1,5 +1,5 @@
 import {SYNC_COMMITTEE_SUBNET_COUNT, SYNC_COMMITTEE_SUBNET_SIZE} from "@lodestar/params";
-import {IBeaconStateView, isStatePostAltair} from "@lodestar/state-transition";
+import {IBeaconStateView, computeEpochAtSlot, isStatePostAltair} from "@lodestar/state-transition";
 import {RootHex, Slot, SubnetID, ValidatorIndex, altair} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {Metrics} from "../../metrics/metrics.js";
@@ -8,6 +8,19 @@ import {IBeaconChain} from "../interface.js";
 import {getSyncCommitteeSignatureSet} from "./signatureSets/index.js";
 
 type IndexInSubcommittee = number;
+
+/**
+ * The head state to check a sync committee message or contribution of `slot` against. Izar has no sync committees, so
+ * a message of an earlier slot is checked against the latest head state before Izar, also when it arrives in the first
+ * slot of Izar within the gossip clock disparity
+ */
+export function getSyncCommitteeHeadState(chain: IBeaconChain, slot: Slot): IBeaconStateView {
+  if (computeEpochAtSlot(slot) >= chain.config.IZAR_FORK_EPOCH) {
+    return chain.getHeadState();
+  }
+  const head = chain.forkChoice.getHead();
+  return chain.regen.getClosestHeadState(head, chain.config.IZAR_FORK_EPOCH - 1) ?? chain.getHeadState();
+}
 
 /**
  * Spec v1.1.0-alpha.8
@@ -20,7 +33,16 @@ export async function validateGossipSyncCommittee(
   const {slot, validatorIndex, beaconBlockRoot} = syncCommittee;
   const messageRoot = toRootHex(beaconBlockRoot);
 
-  const headState = chain.getHeadState();
+  // [IGNORE] The block being signed (sync_committee_message.beacon_block_root) has been seen
+  // (via gossip or non-gossip sources)
+  if (!chain.forkChoice.hasBlockHex(messageRoot)) {
+    throw new SyncCommitteeError(GossipAction.IGNORE, {
+      code: SyncCommitteeErrorCode.UNKNOWN_BEACON_BLOCK_ROOT,
+      beaconBlockRoot,
+    });
+  }
+
+  const headState = getSyncCommitteeHeadState(chain, slot);
   const indicesInSubcommittee = validateGossipSyncCommitteeExceptSig(chain, headState, subnet, syncCommittee);
 
   // [IGNORE] The signature's slot is for the current slot, i.e. sync_committee_signature.slot == current_slot.

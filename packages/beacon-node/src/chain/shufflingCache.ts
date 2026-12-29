@@ -1,3 +1,4 @@
+import {ChainConfig} from "@lodestar/config";
 import {computeCommitteePubkeys, releaseCommitteePubkeys} from "@lodestar/native/committee-pubkeys";
 import {ForkSeq, GENESIS_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
@@ -6,6 +7,7 @@ import {
   getAttestingIndices,
   getBeaconCommittees,
   getIndexedAttestation,
+  isIzarUpgradeEpoch,
 } from "@lodestar/state-transition";
 import {Attestation, CommitteeIndex, Epoch, IndexedAttestation, RootHex, Slot} from "@lodestar/types";
 import {LodestarError, Logger, MapDef} from "@lodestar/utils";
@@ -66,6 +68,7 @@ export class ShufflingCache {
   private readonly maxEpochs: number;
 
   constructor(
+    private readonly config: Pick<ChainConfig, "IZAR_FORK_EPOCH">,
     readonly metrics: Metrics | null = null,
     readonly logger: Logger | null = null,
     opts: ShufflingCacheOpts = {},
@@ -186,7 +189,10 @@ export class ShufflingCache {
       this.set(state.getCurrentShuffling(), state.currentDecisionRoot);
     }
 
-    if (!this.has(currentEpoch + 1, state.nextDecisionRoot)) {
+    // The next shuffling of a state before the Izar upgrade is not the one the upgrade draws, and its decision root
+    // also keys the upgraded shuffling of a head without blocks after it
+    const nextEpoch = currentEpoch + 1;
+    if (!isIzarUpgradeEpoch(this.config, nextEpoch) && !this.has(nextEpoch, state.nextDecisionRoot)) {
       this.set(state.getNextShuffling(), state.nextDecisionRoot);
     }
   }

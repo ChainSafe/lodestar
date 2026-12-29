@@ -1,4 +1,5 @@
 import {describe, expect, it} from "vitest";
+import {createChainForkConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
 import {RootHex} from "@lodestar/types";
 import {ForkChoiceError, ForkChoiceErrorCode} from "../../../src/forkChoice/errors.js";
@@ -96,6 +97,21 @@ describe("Forkchoice / isHeadWeak", () => {
       const store = makeStore({equivocatingIndices: new Set([0]), state: null});
       const {forkChoice, headRoot} = setup({isGloas: true, config: gloasConfig, headVotes: 10, store});
       expect(() => isHeadWeak(forkChoice, headRoot)).toThrow(ForkChoiceError);
+    });
+  });
+
+  describe("izar", () => {
+    const izarConfig = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0});
+
+    it.each([
+      {name: "a slashed member of the justified core", core: Uint32Array.of(0, 1), isWeak: false},
+      {name: "a validator outside the justified core", core: Uint32Array.of(1), isWeak: true},
+      {name: "a slashed validator when the justified checkpoint is from before izar", core: undefined, isWeak: true},
+    ])("weighs the head with an equivocator that is $name", ({core, isWeak}) => {
+      const store = makeStore({equivocatingIndices: new Set([0]), state: mockState(), core});
+      store.justified.balances[0] = 0;
+      const {forkChoice, headRoot} = setup({isGloas: true, config: izarConfig, headVotes: 10, store});
+      expect(isHeadWeak(forkChoice, headRoot)).toBe(isWeak);
     });
   });
 

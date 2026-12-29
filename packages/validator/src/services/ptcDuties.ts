@@ -1,7 +1,13 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
-import {IClock, computeEpochAtSlot, isStartSlotOfEpoch} from "@lodestar/state-transition";
+import {
+  IClock,
+  computeEpochAtSlot,
+  computeStartSlotAtEpoch,
+  isIzarUpgradeEpoch,
+  isStartSlotOfEpoch,
+} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -19,6 +25,9 @@ type PtcDutiesAtEpoch = {dependentRoot: RootHex; dutiesByIndex: Map<ValidatorInd
 export class PtcDutiesService {
   /** Maps a validator index to its PTC duty for each epoch. */
   private readonly dutiesByIndexByEpoch = new Map<Epoch, PtcDutiesAtEpoch>();
+  /** Latest head before the Izar upgrade, the block that decides the PTC of the upgrade epoch */
+  private preIzarUpgradeHead: RootHex | null = null;
+  private izarUpgradeEpochRefetching = false;
 
   constructor(
     private readonly config: ChainForkConfig,
@@ -112,6 +121,7 @@ export class PtcDutiesService {
           this.logger.error("Error on poll indices and PTC duties", {epoch}, e);
         }),
     ]);
+    await this.refetchIzarUpgradeEpochIfReorged(computeStartSlotAtEpoch(epoch));
 
     this.pruneOldDuties(epoch);
   };
@@ -189,14 +199,25 @@ export class PtcDutiesService {
 
   private onNewHead = async ({
     slot,
+    head,
     previousDutyDependentRoot,
     currentDutyDependentRoot,
   }: HeadEventData): Promise<void> => {
     const currentEpoch = computeEpochAtSlot(slot);
     const nextEpoch = currentEpoch + 1;
+    const izarForkEpoch = this.config.IZAR_FORK_EPOCH;
+
+    // The Izar upgrade epoch PTC depends on the last block before it, which is the head itself for a head before it
+    this.preIzarUpgradeHead =
+      isIzarUpgradeEpoch(this.config, izarForkEpoch) && currentEpoch < izarForkEpoch ? head : null;
+    await this.refetchIzarUpgradeEpochIfReorged(slot);
 
     const nextEpochDependentRoot = this.dutiesByIndexByEpoch.get(nextEpoch)?.dependentRoot;
-    if (nextEpochDependentRoot && currentDutyDependentRoot !== nextEpochDependentRoot) {
+    if (
+      nextEpochDependentRoot &&
+      !isIzarUpgradeEpoch(this.config, nextEpoch) &&
+      currentDutyDependentRoot !== nextEpochDependentRoot
+    ) {
       this.logger.warn("Potential next epoch PTC duties reorg", {
         slot,
         dutyEpoch: nextEpoch,
@@ -207,9 +228,12 @@ export class PtcDutiesService {
     }
 
     const currentEpochDependentRoot = this.dutiesByIndexByEpoch.get(currentEpoch)?.dependentRoot;
-    // The fork epoch PTC depends on the last block of the previous epoch, which is the current duty dependent root
+    // The Gloas and the Izar fork epoch PTC depend on the last block of the previous epoch, which is the current duty
+    // dependent root
     const headCurrentEpochDependentRoot =
-      currentEpoch === this.config.GLOAS_FORK_EPOCH ? currentDutyDependentRoot : previousDutyDependentRoot;
+      currentEpoch === this.config.GLOAS_FORK_EPOCH || isIzarUpgradeEpoch(this.config, currentEpoch)
+        ? currentDutyDependentRoot
+        : previousDutyDependentRoot;
     if (currentEpochDependentRoot && currentEpochDependentRoot !== headCurrentEpochDependentRoot) {
       this.logger.warn("Potential current epoch PTC duties reorg", {
         slot,
@@ -220,6 +244,34 @@ export class PtcDutiesService {
       await this.handlePtcDutiesReorg(currentEpoch, slot, currentEpochDependentRoot, headCurrentEpochDependentRoot);
     }
   };
+
+  /** At most one refetch runs at a time, a head that changes while it runs is checked once it lands */
+  private async refetchIzarUpgradeEpochIfReorged(slot: Slot): Promise<void> {
+    if (this.izarUpgradeEpochRefetching) {
+      return;
+    }
+    this.izarUpgradeEpochRefetching = true;
+    const dutyEpoch = this.config.IZAR_FORK_EPOCH;
+    try {
+      let refetchedFor: RootHex | null = null;
+      while (this.preIzarUpgradeHead !== null && this.preIzarUpgradeHead !== refetchedFor) {
+        refetchedFor = this.preIzarUpgradeHead;
+        const priorDependentRoot = this.dutiesByIndexByEpoch.get(dutyEpoch)?.dependentRoot;
+        if (priorDependentRoot === undefined || priorDependentRoot === refetchedFor) {
+          return;
+        }
+        this.logger.warn("Potential Izar upgrade epoch PTC duties reorg", {
+          slot,
+          dutyEpoch,
+          priorDependentRoot,
+          newDependentRoot: refetchedFor,
+        });
+        await this.handlePtcDutiesReorg(dutyEpoch, slot, priorDependentRoot, refetchedFor);
+      }
+    } finally {
+      this.izarUpgradeEpochRefetching = false;
+    }
+  }
 
   private async handlePtcDutiesReorg(
     dutyEpoch: Epoch,

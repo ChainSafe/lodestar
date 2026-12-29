@@ -1,6 +1,7 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ApiError} from "@lodestar/api/server";
-import {IClock, computeEpochAtSlot} from "@lodestar/state-transition";
+import {ChainForkConfig} from "@lodestar/config";
+import {IClock, computeEpochAtSlot, isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot} from "@lodestar/types";
 import {Logger} from "@lodestar/utils";
 import {HeadEvent} from "./headTracker.js";
@@ -24,6 +25,7 @@ export class ProposerDutiesTracker {
   private readonly fetchingEpochs = new Set<Epoch>();
 
   constructor(
+    private readonly config: ChainForkConfig,
     private readonly api: ApiClient,
     private readonly clock: IClock,
     private readonly logger: Logger
@@ -61,10 +63,14 @@ export class ProposerDutiesTracker {
    * Fetches the duties of an epoch again if the head reports another dependent root than the cached one,
    * e.g. after a reorg, or if they are not cached because an earlier fetch failed.
    */
-  onHead({slot, currentEpochDependentRoot, nextEpochDependentRoot}: HeadEvent["data"]): void {
+  onHead({slot, block, currentEpochDependentRoot, nextEpochDependentRoot}: HeadEvent["data"]): void {
     const epoch = computeEpochAtSlot(slot);
-    this.fetchIfChanged(epoch, currentEpochDependentRoot);
-    this.fetchIfChanged(epoch + 1, nextEpochDependentRoot);
+    // The Izar upgrade redraws the proposers of its epoch, which the last block before it decides
+    this.fetchIfChanged(
+      epoch,
+      isIzarUpgradeEpoch(this.config, epoch) ? nextEpochDependentRoot : currentEpochDependentRoot
+    );
+    this.fetchIfChanged(epoch + 1, isIzarUpgradeEpoch(this.config, epoch + 1) ? block : nextEpochDependentRoot);
   }
 
   private fetchIfChanged(epoch: Epoch, dependentRoot: RootHex): void {

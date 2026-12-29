@@ -32,7 +32,7 @@ pub fn switchToCompoundingValidator(comptime fork: ForkSeq, state: *BeaconState(
     try validator.setValue("withdrawal_credentials", &new_withdrawal_credentials);
 
     var pubkey: ct.primitive.BLSPubkey.Type = undefined;
-    try validator.getValue(undefined, "pubkey", &pubkey);
+    try validator.getValue("pubkey", &pubkey);
 
     try queueExcessActiveBalance(
         fork,

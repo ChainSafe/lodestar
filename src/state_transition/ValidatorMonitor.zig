@@ -52,6 +52,8 @@ pub fn unregisterLocalValidator(self: *ValidatorMonitor, index: ValidatorIndex) 
 /// records metrics for all monitored validators.
 ///
 /// `flags` are the packed attester flags of `EpochTransitionCache` (see `utils/attester_status.zig`).
+/// `prev_epoch_attesters` marks the previous epoch's attesting set from Izar, the only validators
+/// with an attestation duty in it; null before Izar, when every monitored validator is counted.
 /// `balances` is optional; when present the total balance of all monitored
 /// validators is reported.
 ///
@@ -64,8 +66,10 @@ pub fn registerValidatorStatuses(
     self: *ValidatorMonitor,
     current_epoch: Epoch,
     flags: []const u8,
+    prev_epoch_attesters: ?[]const bool,
     balances: ?[]const u64,
 ) void {
+    if (prev_epoch_attesters) |attesters| std.debug.assert(attesters.len == flags.len);
 
     // Prevent registering statuses for the same epoch twice.
     if (self.last_registered_status_epoch) |last_registered_status_epoch|
@@ -85,6 +89,14 @@ pub fn registerValidatorStatuses(
         // The monitored validator may not be in the state yet.
         if (index >= flags.len) continue;
 
+        if (balances) |b| {
+            if (index < b.len) total_balance += b[index];
+        }
+
+        if (prev_epoch_attesters) |attesters| {
+            if (!attesters[index]) continue;
+        }
+
         const flag = flags[index];
 
         if (hasMarkers(flag, attester_status.FLAG_PREV_SOURCE_ATTESTER)) {
@@ -101,10 +113,6 @@ pub fn registerValidatorStatuses(
             vm.prev_epoch_on_chain_target_attester_hit.incr();
         } else {
             vm.prev_epoch_on_chain_target_attester_miss.incr();
-        }
-
-        if (balances) |b| {
-            if (index < b.len) total_balance += b[index];
         }
     }
 

@@ -1,12 +1,15 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  ForkAll,
   ForkName,
   ForkPostDeneb,
   ForkPostFulu,
   ForkPostGloas,
+  ForkPostIzar,
   isForkPostDeneb,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
@@ -26,8 +29,10 @@ import {LodestarError, Logger, byteArrayEquals, fromHex, prettyPrintIndices, toR
 import {BlockInputSource, DAType, IBlockInput, isBlockInputColumns} from "../../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInput} from "../../chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/types.js";
+import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
 import {SeenBlockInput} from "../../chain/seenCache/seenGossipBlockInput.js";
 import {SeenPayloadEnvelopeInput} from "../../chain/seenCache/seenPayloadEnvelopeInput.js";
+import {hasOneSignaturePerAttester, hasValidSignatureCounts} from "../../chain/validation/block.js";
 import {
   validateFuluBlockDataColumnSidecars,
   validateGloasBlockDataColumnSidecars,
@@ -69,7 +74,7 @@ export type ParentPayload = {
 };
 
 export type DownloadByRangeResponses = {
-  blocks?: SignedBeaconBlock[];
+  blocks?: SignedBeaconBlock<ForkAll>[];
   columnSidecars?: DataColumnSidecar[];
   parentColumnSidecars?: DataColumnSidecar[];
   payloadEnvelopes?: gloas.SignedExecutionPayloadEnvelope[];
@@ -77,6 +82,7 @@ export type DownloadByRangeResponses = {
 
 export type DownloadAndCacheByRangeProps = DownloadByRangeRequests & {
   config: ChainForkConfig;
+  rejectAttesterSlashings?: boolean;
   network: INetwork;
   logger: Logger;
   peerIdStr: string;
@@ -105,7 +111,7 @@ export type CacheByRangeResponsesProps = {
 
 export type ValidatedBlock = {
   blockRoot: Uint8Array;
-  block: SignedBeaconBlock;
+  block: SignedBeaconBlock<ForkAll>;
 };
 
 export type ValidatedColumnSidecars = {
@@ -312,6 +318,7 @@ export function cacheByRangeResponses({
 
 export async function downloadByRange({
   config,
+  rejectAttesterSlashings,
   network,
   peerIdStr,
   batchBlocks,
@@ -349,6 +356,7 @@ export async function downloadByRange({
 
   return validateResponses({
     config,
+    rejectAttesterSlashings,
     batchBlocks,
     blocksRequest,
     columnsRequest,
@@ -374,7 +382,7 @@ export async function requestByRange({
   network: INetwork;
   peerIdStr: PeerIdStr;
 }): Promise<DownloadByRangeResponses> {
-  let blocks: undefined | SignedBeaconBlock[];
+  let blocks: undefined | SignedBeaconBlock<ForkAll>[];
   const columnSidecars: DataColumnSidecar[] = [];
   const parentColumnSidecars: DataColumnSidecar[] = [];
   const payloadEnvelopes: gloas.SignedExecutionPayloadEnvelope[] = [];
@@ -443,6 +451,7 @@ export async function requestByRange({
  */
 export async function validateResponses({
   config,
+  rejectAttesterSlashings,
   batchBlocks,
   blocksRequest,
   columnsRequest,
@@ -457,6 +466,7 @@ export async function validateResponses({
 }: DownloadByRangeRequests &
   DownloadByRangeResponses & {
     config: ChainForkConfig;
+    rejectAttesterSlashings?: boolean;
     batchBlocks?: IBlockInput[];
     parentPayload?: ParentPayload;
     peerDasMetrics?: BeaconMetrics["peerDas"] | null;
@@ -488,7 +498,7 @@ export async function validateResponses({
   let warnings: DownloadByRangeError[] | null = null;
 
   if (blocksRequest) {
-    const result = validateBlockByRangeResponse(config, blocksRequest, blocks ?? []);
+    const result = validateBlockByRangeResponse(config, blocksRequest, blocks ?? [], rejectAttesterSlashings);
     if (result.warnings?.length) {
       warnings = result.warnings;
     }
@@ -650,7 +660,8 @@ async function validateParentPayloadColumns(
 export function validateBlockByRangeResponse(
   config: ChainForkConfig,
   blocksRequest: phase0.BeaconBlocksByRangeRequest,
-  blocks: SignedBeaconBlock[]
+  blocks: SignedBeaconBlock<ForkAll>[],
+  rejectAttesterSlashings = true
 ): WarnResult<ValidatedBlock[], DownloadByRangeError> {
   const {startSlot, count} = blocksRequest;
 
@@ -709,12 +720,28 @@ export function validateBlockByRangeResponse(
   // assumes all blocks are from the same fork. Batch only generated epoch-wise requests starting at slot
   // 0 of the epoch
   const type = config.getForkTypes(blocks[0].message.slot).BeaconBlock;
-  const response: {block: SignedBeaconBlock; blockRoot: Uint8Array}[] = [];
+  const response: {block: SignedBeaconBlock<ForkAll>; blockRoot: Uint8Array}[] = [];
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
     const slot = block.message.slot;
     const fork = config.getForkName(slot);
+    if (
+      rejectAttesterSlashings &&
+      block.message.body.attesterSlashings.length > 0 &&
+      attesterSlashingsDisabledAtSlot(config, slot)
+    ) {
+      throw new DownloadByRangeError({code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED, slot});
+    }
+    if (isForkPostIzar(fork)) {
+      const {body} = (block as SignedBeaconBlock<ForkPostIzar>).message;
+      if (!hasValidSignatureCounts(body)) {
+        throw new DownloadByRangeError({code: DownloadByRangeErrorCode.TOO_MANY_SIGNATURES, slot});
+      }
+      if (!hasOneSignaturePerAttester(body)) {
+        throw new DownloadByRangeError({code: DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT, slot});
+      }
+    }
     if (isForkPostDeneb(fork)) {
       const count = getBlobKzgCommitments(fork, block as SignedBeaconBlock<ForkPostDeneb>).length;
       const limit = config.getMaxBlobsPerBlock(computeEpochAtSlot(slot));
@@ -1051,6 +1078,11 @@ export enum DownloadByRangeErrorCode {
   PARENT_ROOT_MISMATCH = "DOWNLOAD_BY_RANGE_ERROR_PARENT_ROOT_MISMATCH",
   EXTRA_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_EXTRA_BLOCKS",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_KZG_COMMITMENTS",
+  ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_RANGE_ERROR_ATTESTER_SLASHINGS_DISABLED",
+  /** Block carries more attestation or attester slashing signatures than an Izar block can */
+  TOO_MANY_SIGNATURES = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_SIGNATURES",
+  /** An attestation or attester slashing of an Izar block does not have one signature for each attester */
+  WRONG_SIGNATURE_COUNT = "DOWNLOAD_BY_RANGE_ERROR_WRONG_SIGNATURE_COUNT",
   OUT_OF_RANGE_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_RANGE_BLOCKS",
   OUT_OF_ORDER_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_ORDER_BLOCKS",
 
@@ -1101,6 +1133,14 @@ export type DownloadByRangeErrorType =
     }
   | {
       code: DownloadByRangeErrorCode.OUT_OF_RANGE_BLOCKS;
+      slot: number;
+    }
+  | {
+      code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED;
+      slot: number;
+    }
+  | {
+      code: DownloadByRangeErrorCode.TOO_MANY_SIGNATURES | DownloadByRangeErrorCode.WRONG_SIGNATURE_COUNT;
       slot: number;
     }
   | {
@@ -1213,7 +1253,7 @@ export function validateEnvelopesByRangeResponse(
   parentPayload?: ParentPayload
 ): Map<Slot, gloas.SignedExecutionPayloadEnvelope> {
   // Build a map of slot -> block root and bid block hash for all blocks in the batch
-  const batchBlocksBySlot = new Map<Slot, {blockRoot: Uint8Array; block: SignedBeaconBlock | null}>();
+  const batchBlocksBySlot = new Map<Slot, {blockRoot: Uint8Array; block: SignedBeaconBlock<ForkAll> | null}>();
   if (batchBlocks) {
     for (const blockInput of batchBlocks) {
       batchBlocksBySlot.set(blockInput.slot, {

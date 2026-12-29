@@ -59,6 +59,7 @@ describe("execution engine mock payload block hash", () => {
           ELECTRA_FORK_EPOCH: forkEpoch(ForkName.electra),
           FULU_FORK_EPOCH: forkEpoch(ForkName.fulu),
           GLOAS_FORK_EPOCH: forkEpoch(ForkName.gloas),
+          GAS_LIMIT_SCHEDULE: [],
         }),
       });
 

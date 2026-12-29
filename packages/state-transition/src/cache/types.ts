@@ -1,12 +1,13 @@
 import {CompositeViewDU} from "@chainsafe/ssz";
 import {
-  ForkAll,
   ForkName,
   ForkPostBellatrix,
   ForkPostElectra,
   ForkPostGloas,
+  ForkPostIzar,
   ForkPreGloas,
   ForkPreHeze,
+  ForkPreIzar,
 } from "@lodestar/params";
 import {Epoch, RootHex, SSZTypesFor} from "@lodestar/types";
 import {EpochShuffling} from "../util/epochShuffling.js";
@@ -21,10 +22,13 @@ export type BeaconStateFulu = CompositeViewDU<SSZTypesFor<ForkName.fulu, "Beacon
 export type BeaconStateGloas = CompositeViewDU<SSZTypesFor<ForkName.gloas, "BeaconState">>;
 export type BeaconStateHeze = CompositeViewDU<SSZTypesFor<ForkName.heze, "BeaconState">>;
 
-export type BeaconStateAllForks = CompositeViewDU<SSZTypesFor<ForkAll, "BeaconState">>;
+// The JS state transition does not support Izar, its states are native only
+export type BeaconStateAllForks = CompositeViewDU<SSZTypesFor<ForkPreIzar, "BeaconState">>;
 export type BeaconStateExecutions = CompositeViewDU<SSZTypesFor<ForkPostBellatrix & ForkPreGloas, "BeaconState">>;
-export type BeaconStatePostElectra = CompositeViewDU<SSZTypesFor<ForkPostElectra, "BeaconState">>;
-export type BeaconStatePostGloas = CompositeViewDU<SSZTypesFor<ForkPostGloas, "BeaconState">>;
+export type BeaconStatePostElectra = CompositeViewDU<
+  SSZTypesFor<Exclude<ForkPostElectra, ForkPostIzar>, "BeaconState">
+>;
+export type BeaconStatePostGloas = CompositeViewDU<SSZTypesFor<Exclude<ForkPostGloas, ForkPostIzar>, "BeaconState">>;
 export type BeaconStatePreHeze = CompositeViewDU<SSZTypesFor<ForkPreHeze, "BeaconState">>;
 
 export type ShufflingGetter = (shufflingEpoch: Epoch, dependentRoot: RootHex) => EpochShuffling | null;

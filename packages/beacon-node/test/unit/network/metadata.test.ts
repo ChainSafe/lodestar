@@ -66,6 +66,34 @@ describe("network / metadata", () => {
       expect(onSetValue).toHaveBeenCalledWith(ENRKey.cgc, expect.anything());
     });
 
+    it("should remove syncnets from the ENR from izar", () => {
+      const forkEpochs = {
+        ALTAIR_FORK_EPOCH: 0,
+        BELLATRIX_FORK_EPOCH: 0,
+        CAPELLA_FORK_EPOCH: 0,
+        DENEB_FORK_EPOCH: 0,
+        ELECTRA_FORK_EPOCH: 0,
+        FULU_FORK_EPOCH: 0,
+        GLOAS_FORK_EPOCH: 0,
+        HEZE_FORK_EPOCH: 0,
+      };
+      for (const [izarForkEpoch, expected] of [
+        [Infinity, expect.any(Uint8Array)],
+        [0, null],
+      ] as const) {
+        const onSetValue = vi.fn();
+        const config = createBeaconConfig(
+          createChainForkConfig({...forkEpochs, IZAR_FORK_EPOCH: izarForkEpoch}),
+          ZERO_HASH
+        );
+        const nodeId = computeNodeId(getValidPeerId());
+        const networkConfig: NetworkConfig = {nodeId, config, custodyConfig: new CustodyConfig({nodeId, config})};
+        new MetadataController({}, {onSetValue, networkConfig, logger}).upstreamValues(0);
+
+        expect(onSetValue).toHaveBeenCalledWith(ENRKey.syncnets, expected);
+      }
+    });
+
     it("should call onSetValue with the correct cgc", () => {
       const onSetValue = vi.fn();
       const nodeId = computeNodeId(getValidPeerId());

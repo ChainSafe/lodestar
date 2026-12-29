@@ -18,7 +18,11 @@ import {onDataColumnSidecarsByRange} from "../../../../src/network/reqresp/handl
 import {toSignedHeaderEnvelope} from "../../../../src/util/headerEnvelope.js";
 
 describe.each(["fulu", "gloas"] as const)("flat-file upgrade range serving (%s)", (fork) => {
-  const config = createChainForkConfig({FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: fork === "gloas" ? 0 : Infinity});
+  const config = createChainForkConfig({
+    FULU_FORK_EPOCH: 0,
+    GLOAS_FORK_EPOCH: fork === "gloas" ? 0 : Infinity,
+    GAS_LIMIT_SCHEDULE: [],
+  });
   const logger = testLogger();
   const peerId = {toString: () => "test-peer"} as PeerId;
   const headSlot = SLOTS_PER_HISTORICAL_ROOT + 100;

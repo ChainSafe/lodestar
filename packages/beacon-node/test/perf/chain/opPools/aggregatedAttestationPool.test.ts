@@ -143,7 +143,7 @@ describe.skip(`getAttestationsForBlock vc=${vc}`, () => {
           ...finalizedCheckpoint,
           rootHex: toHexString(finalizedCheckpoint.root),
         },
-        justifiedBalancesGetter: () => originalState.epochCtx.effectiveBalanceIncrements,
+        justifiedBalancesGetter: () => ({balances: originalState.epochCtx.effectiveBalanceIncrements}),
         equivocatingIndices: new Set(),
         confirmedRoot: toHexString(finalizedCheckpoint.root),
         previousEpochObservedJustifiedCheckpoint: {
@@ -214,7 +214,7 @@ describe.skip(`getAttestationsForBlock vc=${vc}`, () => {
           numMissedVotes,
           numBadVotes
         );
-        const shufflingCache = new ShufflingCache();
+        const shufflingCache = new ShufflingCache(state.cachedState.config);
         shufflingCache.processState(state);
         return {state, pool, shufflingCache};
       },

@@ -1,10 +1,9 @@
-import {EFFECTIVE_BALANCE_INCREMENT, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {EFFECTIVE_BALANCE_INCREMENT, SLOTS_PER_EPOCH, isForkPostIzar} from "@lodestar/params";
 import {
   EffectiveBalanceIncrements,
   IBeaconStateView,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
-  isActiveValidator,
   isStartSlotOfEpoch,
 } from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot} from "@lodestar/types";
@@ -315,6 +314,13 @@ export function getPreviousBalanceSource(
   return getBalanceSource(store, cache, "previous");
 }
 
+/** Spec: get_fork_choice_indices, the active validators before Izar. Slashed validators are included. */
+export function getForkChoiceIndices(state: IBeaconStateView): Uint32Array {
+  return isForkPostIzar(state.forkName)
+    ? state.getAttestingSet(state.epoch).core
+    : state.getCurrentShuffling().activeIndices;
+}
+
 /**
  * Balances with inactive and slashed validators zeroed.
  * Full-registry scans read weights from here: `state.getValidator()` materializes a validator
@@ -345,7 +351,7 @@ function getActiveBalances(balanceSource: FastConfirmationBalanceSource, cache: 
     const balances = new Uint16Array(balanceSource.state.validatorCount);
     let total = 0;
     let unslashedTotal = 0;
-    for (const i of balanceSource.state.getCurrentShuffling().activeIndices) {
+    for (const i of getForkChoiceIndices(balanceSource.state)) {
       balances[i] = effectiveBalanceIncrements[i];
       total += balances[i];
       unslashedTotal += unslashedBalances[i];
@@ -529,21 +535,14 @@ export function getEquivocationScore(
   const equivocating = ctx.getEquivocatingIndices();
   if (equivocating.size === 0) return 0;
 
-  const balances = balanceSource.balances;
-  const state = balanceSource.state;
-  const stateEpoch = state ? computeEpochAtSlot(state.slot) : null;
   const participants = getSlotRangeParticipants(ctx, store, cache, startSlot, endSlot);
   if (participants.length === 0) return 0;
 
+  // Slashed equivocators still count, so this cannot read the zero-inactive balances
+  const {balances} = getActiveBalances(balanceSource, cache);
   let score = 0;
   for (const i of participants) {
-    if (!equivocating.has(i)) continue;
-    if (i >= balances.length) continue;
-    // Slashed equivocators still count, so this cannot read the zero-inactive balances.
-    // Reads are bounded by the equivocating set.
-    const validator = state?.getValidator(i);
-    if (validator && stateEpoch !== null && !isActiveValidator(validator, stateEpoch)) continue;
-    score += balances[i] ?? 0;
+    if (equivocating.has(i)) score += balances[i] ?? 0;
   }
   return score;
 }

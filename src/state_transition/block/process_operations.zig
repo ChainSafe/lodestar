@@ -1,11 +1,12 @@
 const std = @import("std");
+const preset = @import("preset").preset;
+const getBit = @import("bit_array").getBit;
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
 const metrics = @import("../metrics.zig");
 const time = @import("time");
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const ProposerRewards = @import("../cache/state_cache.zig").ProposerRewards;
 const BeaconState = @import("fork_types").BeaconState;
 const BlockType = @import("fork_types").BlockType;
@@ -35,7 +36,6 @@ pub fn processOperations(
     state: *BeaconState(fork),
     proposer_rewards: *ProposerRewards,
     slashings_cache: *SlashingsCache,
-    pq_registration_positions: *PqRegistrationPositionsCache,
     comptime block_type: BlockType,
     body: *const BeaconBlockBody(block_type, fork),
     opts: ProcessBlockOpts,
@@ -53,11 +53,14 @@ pub fn processOperations(
 
     const current_epoch = epoch_cache.epoch;
 
+    // No SSZ type bounds the signatures of a block
+    if (comptime fork.gte(.izar)) try assertValidSignatureCounts(&body.inner, opts.diagnostics);
+
     {
         const timer = time.start(io);
         for (body.inner.proposer_slashings.items, 0..) |*proposer_slashing, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=proposer_slashings index={d}", .{i});
-            try processProposerSlashing(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, pq_registration_positions, proposer_slashing, opts.verify_signature, opts.diagnostics);
+            try processProposerSlashing(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, proposer_slashing, opts.verify_signature, opts.diagnostics);
         }
         try metrics.state_transition.process_operations_step.observe(
             .{ .step = .processProposerSlashing },
@@ -78,7 +81,6 @@ pub fn processOperations(
                 state,
                 proposer_rewards,
                 slashings_cache,
-                pq_registration_positions,
                 current_epoch,
                 attester_slashing,
                 opts.verify_signature,
@@ -93,7 +95,7 @@ pub fn processOperations(
 
     {
         const timer = time.start(io);
-        try processAttestations(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, body.inner.attestations.items, opts.parent_slot, opts.verify_signature, opts.diagnostics);
+        try processAttestations(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, body.inner.attestations.items, opts.parent_slot, opts.verify_signature, opts.attestation_signature_stats, opts.diagnostics);
         try metrics.state_transition.process_operations_step.observe(
             .{ .step = .processAttestations },
             time.durationSeconds(time.since(io, timer)),
@@ -112,11 +114,11 @@ pub fn processOperations(
         );
     }
 
-    {
+    if (comptime fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.voluntary_exits.items, 0..) |*voluntary_exit, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=voluntary_exits index={d}", .{i});
-            try processVoluntaryExit(fork, io, config, epoch_cache, state, pq_registration_positions, voluntary_exit, opts.verify_signature, opts.diagnostics);
+            try processVoluntaryExit(fork, io, config, epoch_cache, state, voluntary_exit, opts.verify_signature, opts.diagnostics);
         }
         try metrics.state_transition.process_operations_step.observe(
             .{ .step = .processVoluntaryExit },
@@ -124,7 +126,8 @@ pub fn processOperations(
         );
     }
 
-    if (comptime fork.gte(.capella)) {
+    // Izar removes BLS to execution changes
+    if (comptime fork.gte(.capella) and fork.lt(.izar)) {
         const timer = time.start(io);
         for (body.inner.bls_to_execution_changes.items, 0..) |*bls_to_execution_change, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=bls_to_execution_changes index={d}", .{i});
@@ -136,7 +139,8 @@ pub fn processOperations(
         );
     }
 
-    if (comptime fork.gte(.gloas)) {
+    // Izar blocks carry no payload attestations
+    if (comptime fork.gte(.gloas) and fork.lt(.izar)) {
         for (body.inner.payload_attestations.items, 0..) |*attestation, i| {
             errdefer Diagnostics.fallback(opts.diagnostics, "operation=payload_attestations index={d}", .{i});
             try processPayloadAttestation(fork, io, config, epoch_cache, state, attestation, opts.verify_signature, opts.diagnostics);
@@ -162,7 +166,7 @@ pub fn processOperations(
             const timer = time.start(io);
             for (execution_requests.withdrawals.items, 0..) |*withdrawal_request, i| {
                 errdefer Diagnostics.fallback(opts.diagnostics, "operation=withdrawals index={d}", .{i});
-                try processWithdrawalRequest(fork, io, config, epoch_cache, state, pq_registration_positions, withdrawal_request, opts.diagnostics);
+                try processWithdrawalRequest(fork, io, config, epoch_cache, state, withdrawal_request, opts.diagnostics);
             }
             try metrics.state_transition.process_operations_step.observe(
                 .{ .step = .processWithdrawalRequest },
@@ -174,7 +178,7 @@ pub fn processOperations(
             const timer = time.start(io);
             for (execution_requests.consolidations.items, 0..) |*consolidation_request, i| {
                 errdefer Diagnostics.fallback(opts.diagnostics, "operation=consolidations index={d}", .{i});
-                try processConsolidationRequest(fork, io, config, epoch_cache, state, pq_registration_positions, consolidation_request);
+                try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation_request);
             }
             try metrics.state_transition.process_operations_step.observe(
                 .{ .step = .processConsolidationRequest },
@@ -182,4 +186,40 @@ pub fn processOperations(
             );
         }
     }
+}
+
+/// `has_valid_signature_counts`: a block carries no more attestation signatures,
+/// counting those of its attester slashings, and no more attester slashing signatures than a
+/// block can. Block processing and the `beacon_block` gossip topic both check it.
+pub fn hasValidSignatureCounts(body: *const ForkTypes(.izar).BeaconBlockBody.Type) bool {
+    const slashing_count = attesterSlashingSignatureCount(body);
+    var attestation_count: u64 = slashing_count;
+    for (body.attestations.items) |*attestation| {
+        attestation_count += setBitCount(&attestation.aggregation_bits);
+    }
+    return attestation_count <= preset.MAX_ATTESTATION_SIGNATURES_PER_BLOCK and
+        slashing_count <= preset.MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK;
+}
+
+fn attesterSlashingSignatureCount(body: *const ForkTypes(.izar).BeaconBlockBody.Type) u64 {
+    var count: u64 = 0;
+    for (body.attester_slashings.items) |*slashing| {
+        count += slashing.attestation_1.attesting_indices.items.len + slashing.attestation_2.attesting_indices.items.len;
+    }
+    return count;
+}
+
+fn assertValidSignatureCounts(body: *const ForkTypes(.izar).BeaconBlockBody.Type, diag: ?*Diagnostics) !void {
+    if (!hasValidSignatureCounts(body)) try Diagnostics.fail(
+        diag,
+        error.InvalidSignatureCounts,
+        "attester_slashing_signatures={d} max_attestation_signatures={d} max_attester_slashing_signatures={d}",
+        .{ attesterSlashingSignatureCount(body), preset.MAX_ATTESTATION_SIGNATURES_PER_BLOCK, preset.MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK },
+    );
+}
+
+fn setBitCount(bits: anytype) u64 {
+    var count: u64 = 0;
+    for (0..bits.bit_len) |i| count += @intFromBool(getBit(bits.data.items, i));
+    return count;
 }

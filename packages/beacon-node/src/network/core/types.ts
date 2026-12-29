@@ -5,6 +5,7 @@ import {SpecJson} from "@lodestar/config";
 import {LoggerNodeOpts} from "@lodestar/logger/node";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {Slot, Status} from "@lodestar/types";
+import type {ObservedGossipPublish} from "../../chain/pq/telemetry/types.js";
 import {GoodByeReasonCode} from "../../constants/index.js";
 import {PeerIdStr} from "../../util/peerId.js";
 import {NetworkOptions} from "../options.js";
@@ -70,6 +71,8 @@ export interface INetworkCore extends INetworkCorePublic {
   sendReqRespRequest(data: OutgoingRequestArgs): AsyncIterable<ResponseIncoming>;
   /** Publish gossip message to peers */
   publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<number>;
+  /** As `publishGossip`, with what the network thread observed of the publish for the telemetry */
+  publishGossipObserved(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<ObservedGossipPublish>;
   /** ADVERSARIAL (devnet test only): split the topic's flood peers, sending majority/minority data to disjoint sets */
   publishGossipPartition(
     topic: string,
@@ -129,6 +132,7 @@ export type NetworkWorkerApi = INetworkCorePublic & {
 
   // sendReqRespRequest - implemented via events
   publishGossip(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<number>;
+  publishGossipObserved(topic: string, data: Uint8Array, opts?: PublishOpts): Promise<ObservedGossipPublish>;
   publishGossipPartition(
     topic: string,
     majorityData: Uint8Array,

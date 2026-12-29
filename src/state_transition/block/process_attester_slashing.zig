@@ -7,7 +7,6 @@ const ForkTypes = @import("fork_types").ForkTypes;
 const BeaconState = @import("fork_types").BeaconState;
 const types = @import("consensus_types");
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const ProposerRewards = @import("../cache/state_cache.zig").ProposerRewards;
 const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
 const buildSlashingsCacheIfNeeded = @import("../cache/slashings_cache.zig").buildFromStateIfNeeded;
@@ -29,7 +28,6 @@ pub fn processAttesterSlashing(
     state: *BeaconState(fork),
     proposer_rewards: *ProposerRewards,
     slashings_cache: *SlashingsCache,
-    pq_registration_positions: *PqRegistrationPositionsCache,
     current_epoch: u64,
     attester_slashing: *const ForkTypes(fork).AttesterSlashing.Type,
     verify_signature: bool,
@@ -47,7 +45,7 @@ pub fn processAttesterSlashing(
         io,
         config,
         epoch_cache,
-        try state.validatorsCount(),
+        state,
         attester_slashing,
         verify_signature,
         diag,
@@ -67,11 +65,11 @@ pub fn processAttesterSlashing(
     var validators = try state.validators();
     // Spec requires to sort indices beforehand but we validated sorted asc AttesterSlashing in the above functions
     for (intersecting_indices.items) |validator_index| {
-        var validator: types.phase0.Validator.Type = undefined;
-        try validators.getValue(undefined, validator_index, &validator);
+        var validator: ForkTypes(fork).Validator.Type = undefined;
+        try validators.getValue(validator_index, &validator);
 
         if (isSlashableValidator(&validator, current_epoch)) {
-            try slashValidator(fork, config, epoch_cache, state, proposer_rewards, slashings_cache, pq_registration_positions, validator_index, null, diag);
+            try slashValidator(fork, config, epoch_cache, state, proposer_rewards, slashings_cache, validator_index, null, diag);
             slashed_any = true;
         }
     }
@@ -95,7 +93,7 @@ pub fn assertValidAttesterSlashing(
     io: std.Io,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
-    validators_count: usize,
+    state: *BeaconState(fork),
     attester_slashing: *const ForkTypes(fork).AttesterSlashing.Type,
     verify_signatures: bool,
     diag: ?*Diagnostics,
@@ -117,7 +115,7 @@ pub fn assertValidAttesterSlashing(
             io,
             config,
             epoch_cache,
-            validators_count,
+            state,
             &attestations[i],
             verify_signatures,
             error.InvalidAttesterSlashingAttestationInvalid,
@@ -136,20 +134,20 @@ test "attester slashing identifies an invalid index in the second attestation" {
     var state = try TestCachedBeaconState.init(allocator, &pool, 16);
     defer state.deinit();
 
-    var slashing = types.phase0.AttesterSlashing.default_value;
-    defer types.phase0.AttesterSlashing.value.deinit(allocator, &slashing);
+    var slashing = types.electra.AttesterSlashing.default_value;
+    defer types.electra.AttesterSlashing.value.deinit(allocator, &slashing);
     slashing.attestation_2.data.beacon_block_root[0] = 1;
     try slashing.attestation_1.attesting_indices.append(allocator, 0);
     try slashing.attestation_2.attesting_indices.appendSlice(allocator, &.{ 1, 1 });
 
     var diag: Diagnostics = .{};
     try std.testing.expectError(error.InvalidAttesterSlashingAttestationInvalid, assertValidAttesterSlashing(
-        .phase0,
+        .electra,
         allocator,
         std.testing.io,
         state.cached_state.config,
         state.cached_state.epoch_cache,
-        16,
+        state.cached_state.state.castToFork(.electra),
         &slashing,
         false,
         &diag,
@@ -157,6 +155,6 @@ test "attester slashing identifies an invalid index in the second attestation" {
     var msg: [256]u8 = undefined;
     try std.testing.expectEqualStrings(
         "InvalidAttesterSlashingAttestationInvalid attestation_2.attesting_indices must increase position=1 previous=1 actual=1",
-        try std.fmt.bufPrint(&msg, "{f}", .{&diag.detail.?}),
+        try std.mem.print(&msg, "{f}", .{&diag.detail.?}),
     );
 }

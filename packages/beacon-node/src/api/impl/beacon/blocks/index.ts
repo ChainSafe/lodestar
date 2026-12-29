@@ -3,6 +3,7 @@ import {ApiError, ApplicationMethods} from "@lodestar/api/server";
 import {PayloadStatus} from "@lodestar/fork-choice";
 import {
   BUILDER_INDEX_SELF_BUILD,
+  ForkAll,
   ForkPostBellatrix,
   ForkPostFulu,
   ForkPostGloas,
@@ -24,6 +25,7 @@ import {
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {
+  BeaconBlockBody,
   ProducedBlockSource,
   RootHex,
   SignedBeaconBlock,
@@ -38,7 +40,7 @@ import {
   isSignedExecutionPayloadEnvelopeContents,
   sszTypesFor,
 } from "@lodestar/types";
-import {fromHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
+import {fromHex, isRootHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
 import {BlockInputSource, isBlockInputColumns} from "../../../../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInputSource} from "../../../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ImportBlockOpts} from "../../../../chain/blocks/types.js";
@@ -82,6 +84,7 @@ import {kzg} from "../../../../util/kzg.js";
 import {promiseAllMaybeAsync} from "../../../../util/promises.js";
 import {ApiOptions} from "../../../options.js";
 import {envelopeSpamTargets} from "../../adversarial.js";
+import {ValidationError} from "../../errors.js";
 import {ApiModules} from "../../types.js";
 import {assertUniqueItems} from "../../utils.js";
 import {getBlockResponse, toBeaconHeaderResponse} from "./utils.js";
@@ -112,7 +115,7 @@ export function getBeaconBlockApi(
   // ADVERSARIAL (devnet test only): block gossip held back until the block's envelope was gossiped, by block root
   const deferredBlockPublishes = new Map<RootHex, () => void>();
 
-  const deferBlockPublish = (blockRoot: RootHex, signedBlock: SignedBeaconBlock): number => {
+  const deferBlockPublish = (blockRoot: RootHex, signedBlock: SignedBeaconBlock<ForkAll>): number => {
     let published = false;
     const publish = (): void => {
       if (published) return;
@@ -268,8 +271,19 @@ export function getBeaconBlockApi(
       case routes.beacon.BroadcastValidation.consensus: {
         // check if this beacon node produced the block else run validations
         if (!blockLocallyProduced) {
+          const verifications = chain.orbitTelemetry?.verifications(
+            [blockForImport],
+            chain.clTelemetry,
+            undefined,
+            true
+          );
           const parentBlock = chain.forkChoice.getBlockDefaultStatus(signedBlock.message.parentRoot);
           if (parentBlock === null) {
+            const parentUnknown = new BlockError(signedBlock, {
+              code: BlockErrorCode.PARENT_BLOCK_UNKNOWN,
+              parentRoot: toRootHex(signedBlock.message.parentRoot),
+            });
+            verifications?.get(blockForImport)?.close("not_reached", null, parentUnknown);
             chain.emitter.emit(ChainEvent.blockUnknownParent, {
               blockInput: blockForImport,
               peer: IDENTITY_PEER_ID,
@@ -281,20 +295,25 @@ export function getBeaconBlockApi(
               "api_reject_parent_unknown",
               blockRoot
             );
-            throw new BlockError(signedBlock, {
-              code: BlockErrorCode.PARENT_BLOCK_UNKNOWN,
-              parentRoot: toRootHex(signedBlock.message.parentRoot),
-            });
+            throw parentUnknown;
           }
 
           try {
-            await verifyBlocksInEpoch.call(chain as BeaconChain, parentBlock, [blockForImport], null, {
-              ...opts,
-              verifyOnly: true,
-              skipVerifyExecutionPayload: true,
-              seenTimestampSec,
-            });
+            await verifyBlocksInEpoch.call(
+              chain as BeaconChain,
+              parentBlock,
+              [blockForImport],
+              null,
+              {
+                ...opts,
+                verifyOnly: true,
+                skipVerifyExecutionPayload: true,
+                seenTimestampSec,
+              },
+              verifications
+            );
           } catch (error) {
+            verifications?.get(blockForImport)?.close("not_reached", null, error);
             chain.logger.error("Consensus checks failed while publishing the block", valLogMeta, error as Error);
             chain.persistInvalidSszValue(
               chain.config.getForkTypes(slot).SignedBeaconBlock,
@@ -394,6 +413,7 @@ export function getBeaconBlockApi(
       }
     }
 
+    chain.clTelemetry?.noteSubmission(signedBlock, blockRoot, blockLocallyProduced);
     const publishPromises = [
       // Send the block, regardless of whether or not it is valid. The API
       // specification is very clear that this is the desired behavior.
@@ -415,7 +435,7 @@ export function getBeaconBlockApi(
       ...dataColumnSidecars.map((dataColumnSidecar) => () => network.publishDataColumnSidecar(dataColumnSidecar)),
       () =>
         // there is no rush to persist block since we published it to gossip anyway
-        chain.processBlock(blockForImport, opts).catch((e) => {
+        chain.processBlock(blockForImport, {...opts, retainsUnknownParent: true}).catch((e) => {
           if (e instanceof BlockError) {
             switch (e.type.code) {
               case BlockErrorCode.ALREADY_KNOWN:
@@ -448,12 +468,15 @@ export function getBeaconBlockApi(
       for (let i = 0; i < dataColumnSidecars.length; i++) {
         // + 1 because we publish to beacon_block first
         const {sentPeers, alreadyPublished} = sentPeersArr[i + 1] as {sentPeers: number; alreadyPublished: boolean};
-        // sent peers could be 0, data_column_sidecar opts out of the zero peers publish error, see gossipTopicAllowPublishToZeroPeers
-        metrics?.dataColumns.sentPeersPerSubnet.observe(sentPeers);
         // A duplicate publish (alreadyPublished=true) means the column is already propagating on the network —
         // expected in self-build flows where peers gossip columns back to us before we publish the envelope.
-        // Only warn when we genuinely failed to reach any peer. See https://github.com/ChainSafe/lodestar/issues/9527.
-        if (sentPeers === 0 && !alreadyPublished) {
+        // Only count and warn when we genuinely failed to reach any peer. See https://github.com/ChainSafe/lodestar/issues/9527.
+        if (alreadyPublished) {
+          continue;
+        }
+        // sent peers could be 0, data_column_sidecar opts out of the zero peers publish error, see gossipTopicAllowPublishToZeroPeers
+        metrics?.dataColumns.sentPeersPerSubnet.observe(sentPeers);
+        if (sentPeers === 0) {
           columnsPublishedWithZeroPeers++;
         }
       }
@@ -560,13 +583,19 @@ export function getBeaconBlockApi(
       let finalized = true;
 
       const result: routes.beacon.BlockHeaderResponse[] = [];
-      if (parentRoot) {
+      if (parentRoot !== undefined) {
+        if (!isRootHex(parentRoot)) {
+          throw new ValidationError(`Invalid parent root '${parentRoot}'`, "parentRoot");
+        }
+        parentRoot = parentRoot.toLowerCase();
         let finalizedRoot: RootHex | null = null;
         const finalizedBlock = await db.blockArchive.getByParentRoot(fromHex(parentRoot));
         if (finalizedBlock) {
           const header = toBeaconHeaderResponse(config, finalizedBlock, true);
           finalizedRoot = toRootHex(header.root);
-          result.push(header);
+          if (slot === undefined || finalizedBlock.message.slot === slot) {
+            result.push(header);
+          }
         }
         const nonFinalizedBlocks = chain.forkChoice.getBlockSummariesByParentRoot(parentRoot);
         await Promise.all(
@@ -576,7 +605,7 @@ export function getBeaconBlockApi(
               return;
             }
             const blockResult = await chain.getBlockByRoot(summary.blockRoot);
-            if (blockResult) {
+            if (blockResult && (slot === undefined || blockResult.block.message.slot === slot)) {
               // There is no canonical block at the slot of a child that was reorged out by a later sibling
               const canonical = chain.forkChoice.getCanonicalBlockAtSlot(blockResult.block.message.slot);
               result.push(
@@ -591,55 +620,50 @@ export function getBeaconBlockApi(
             }
           })
         );
-        return {
-          data: result.filter((item) => slot === undefined || item.header.message.slot === slot),
-          meta: {executionOptimistic, finalized},
-        };
+        return {data: result, meta: {executionOptimistic, finalized}};
       }
 
       const headSlot = chain.forkChoice.getHead().slot;
-      if (!parentRoot && slot === undefined) {
+      if (slot === undefined) {
         slot = headSlot;
       }
 
-      if (slot !== undefined) {
-        // future slot
-        if (slot > headSlot) {
-          return {data: [], meta: {executionOptimistic: false, finalized: false}};
-        }
+      // future slot
+      if (slot > headSlot) {
+        return {data: [], meta: {executionOptimistic: false, finalized: false}};
+      }
 
-        let canonicalRoot: RootHex | null = null;
-        const canonicalBlock = await chain.getCanonicalBlockAtSlot(slot);
-        if (canonicalBlock) {
-          const header = toBeaconHeaderResponse(config, canonicalBlock.block, true);
-          canonicalRoot = toRootHex(header.root);
-          result.push(header);
-          if (!canonicalBlock.finalized) {
-            finalized = false;
+      let canonicalRoot: RootHex | null = null;
+      const canonicalBlock = await chain.getCanonicalBlockAtSlot(slot);
+      if (canonicalBlock) {
+        const header = toBeaconHeaderResponse(config, canonicalBlock.block, true);
+        canonicalRoot = toRootHex(header.root);
+        result.push(header);
+        if (!canonicalBlock.finalized) {
+          finalized = false;
+        }
+      }
+
+      // Non-canonical blocks at the slot, also if the canonical chain skipped it
+      await Promise.all(
+        chain.forkChoice.getBlockSummariesAtSlot(slot).map(async (summary) => {
+          if (isOptimisticBlock(summary)) {
+            executionOptimistic = true;
           }
-        }
 
-        // Non-canonical blocks at the slot, also if the canonical chain skipped it
-        await Promise.all(
-          chain.forkChoice.getBlockSummariesAtSlot(slot).map(async (summary) => {
-            if (isOptimisticBlock(summary)) {
-              executionOptimistic = true;
+          if (summary.blockRoot !== canonicalRoot) {
+            const blockResult = await chain.getBlockByRoot(summary.blockRoot);
+            if (blockResult) {
+              result.push(toBeaconHeaderResponse(config, blockResult.block));
+              finalized = false;
             }
+          }
+        })
+      );
 
-            if (summary.blockRoot !== canonicalRoot) {
-              const blockResult = await chain.getBlockByRoot(summary.blockRoot);
-              if (blockResult) {
-                result.push(toBeaconHeaderResponse(config, blockResult.block));
-                finalized = false;
-              }
-            }
-          })
-        );
-
-        // skip slot
-        if (result.length === 0) {
-          return {data: [], meta: {executionOptimistic: false, finalized: false}};
-        }
+      // skip slot
+      if (result.length === 0) {
+        return {data: [], meta: {executionOptimistic: false, finalized: false}};
       }
 
       return {
@@ -1034,6 +1058,7 @@ export function getBeaconBlockApi(
         });
       }
 
+      chain.clTelemetry?.noteSubmission(signedExecutionPayloadEnvelope, null, cachedGloasResult !== undefined);
       const publishPromises = [
         // Gossip the signed execution payload envelope first
         async () => {
@@ -1071,10 +1096,13 @@ export function getBeaconBlockApi(
         // Skip first entry (envelope); the final entry is processExecutionPayload(), which returns void.
         for (let i = 0; i < dataColumnSidecars.length; i++) {
           const {sentPeers, alreadyPublished} = sentPeersArr[i + 1] as {sentPeers: number; alreadyPublished: boolean};
-          metrics?.dataColumns.sentPeersPerSubnet.observe(sentPeers);
           // A duplicate publish means the column is already propagating — expected in self-build flows.
-          // Only warn when we genuinely failed to reach any peer. See https://github.com/ChainSafe/lodestar/issues/9527.
-          if (sentPeers === 0 && !alreadyPublished) {
+          // Only count and warn when we genuinely failed to reach any peer. See https://github.com/ChainSafe/lodestar/issues/9527.
+          if (alreadyPublished) {
+            continue;
+          }
+          metrics?.dataColumns.sentPeersPerSubnet.observe(sentPeers);
+          if (sentPeers === 0) {
             columnsPublishedWithZeroPeers++;
           }
         }
@@ -1270,7 +1298,7 @@ export function getBeaconBlockApi(
               const kzgProof = await kzg.asyncComputeBlobKzgProof(blob, kzgCommitment);
               const kzgCommitmentInclusionProof = computePreFuluKzgCommitmentsInclusionProof(
                 fork,
-                block.message.body,
+                block.message.body as BeaconBlockBody,
                 index
               );
               compTimer?.();

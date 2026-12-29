@@ -1,5 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ProtoBlock} from "@lodestar/fork-choice";
+import {ForkAll} from "@lodestar/params";
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {BeaconBlock, Epoch, RootHex, Slot, phase0} from "@lodestar/types";
 import {CheckpointHex} from "../stateCache/types.js";
@@ -38,16 +39,18 @@ export enum RegenFnName {
 
 export type StateRegenerationOpts = {
   dontTransferCache: boolean;
+  /** Reload the state from disk if it is not in memory, only for `getBlockSlotState` and not to be used often */
+  allowDiskReload?: boolean;
 };
 
 export interface IStateRegenerator extends IStateRegeneratorInternal {
   dropCache(): Promise<void>;
   dumpCacheSummary(): routes.lodestar.StateCacheItem[];
   getStateSync(stateRoot: RootHex): IBeaconStateView | null;
-  getPreStateSync(block: BeaconBlock): IBeaconStateView | null;
+  getPreStateSync(block: BeaconBlock<ForkAll>): IBeaconStateView | null;
   getCheckpointStateOrBytes(cp: CheckpointHex): Promise<IBeaconStateView | Uint8Array | null>;
   getCheckpointStateSync(cp: CheckpointHex): IBeaconStateView | null;
-  getClosestHeadState(head: ProtoBlock): IBeaconStateView | null;
+  getClosestHeadState(head: ProtoBlock, maxEpoch?: Epoch): IBeaconStateView | null;
   onCheckpoint(finalizedEpoch: Epoch, justifiedEpoch: Epoch, headStateRoot: RootHex): void;
   processState(blockRootHex: RootHex, postState: IBeaconStateView): void;
   addCheckpointState(cp: phase0.Checkpoint, item: IBeaconStateView): void;
@@ -63,7 +66,11 @@ export interface IStateRegeneratorInternal {
    * Return a valid pre-state for a beacon block
    * This will always return a state in the latest viable epoch
    */
-  getPreState(block: BeaconBlock, opts: StateRegenerationOpts, rCaller: RegenCaller): Promise<IBeaconStateView>;
+  getPreState(
+    block: BeaconBlock<ForkAll>,
+    opts: StateRegenerationOpts,
+    rCaller: RegenCaller
+  ): Promise<IBeaconStateView>;
 
   /**
    * Return the state of `blockRoot` processed to slot `slot`

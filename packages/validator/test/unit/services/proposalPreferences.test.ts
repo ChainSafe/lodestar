@@ -245,6 +245,101 @@ describe("ProposalPreferencesService", () => {
     expect(api.validator.submitProposerPreferences).toHaveBeenCalledOnce();
   });
 
+  it("only retries the builders that rejected the preferences of a proposal", async () => {
+    const otherBuilderUrl = "https://other-builder.example.com";
+    const store = await initValidatorStore(secretKeys, api, gloasConfig, {
+      defaultConfig: {builder: {builders: [{url: builderUrl}, {url: otherBuilderUrl}]}},
+      proposerConfig: {},
+    });
+    api.validator.submitBuilderPreferences.mockResolvedValueOnce(
+      await mockApiErrorResponse(HttpStatusCode.BAD_REQUEST, {
+        code: 400,
+        message: "Error submitting builder preferences",
+        failures: [{index: 1, message: `${otherBuilderUrl}: 404 page not found`}],
+      })
+    );
+    const warnSpy = vi.spyOn(loggerVc, LogLevel.warn);
+    startService(gloasConfig, store);
+
+    await clock.tickSlotFns(proposalSlot - 3, controller.signal);
+    const submittedUrls = (call: number): string[] =>
+      api.validator.submitBuilderPreferences.mock.calls[call][0].builderPreferences.map((entry) =>
+        new TextDecoder().decode(entry.url)
+      );
+    expect(submittedUrls(0)).toEqual([builderUrl, otherBuilderUrl]);
+    expect(warnSpy).toHaveBeenCalledExactlyOnceWith("Error submitting builder preferences", {
+      slot: proposalSlot,
+      builder: otherBuilderUrl,
+      message: `${otherBuilderUrl}: 404 page not found`,
+    });
+
+    // Only the builder that rejected the preferences is retried
+    await clock.tickSlotFns(proposalSlot - 2, controller.signal);
+    expect(api.validator.submitBuilderPreferences).toHaveBeenCalledTimes(2);
+    expect(submittedUrls(1)).toEqual([otherBuilderUrl]);
+
+    // Both builders accepted, nothing left to submit
+    await clock.tickSlotFns(proposalSlot - 1, controller.signal);
+    expect(api.validator.submitBuilderPreferences).toHaveBeenCalledTimes(2);
+  });
+
+  it("tracks builder entries sharing a url separately by their auth data", async () => {
+    const store = await initValidatorStore(secretKeys, api, gloasConfig, {
+      defaultConfig: {
+        builder: {
+          builders: [
+            {url: builderUrl, authData: "0x01"},
+            {url: builderUrl, authData: "0x02"},
+          ],
+        },
+      },
+      proposerConfig: {},
+    });
+    api.validator.submitBuilderPreferences.mockResolvedValueOnce(
+      await mockApiErrorResponse(HttpStatusCode.BAD_REQUEST, {
+        code: 400,
+        message: "Error submitting builder preferences",
+        failures: [{index: 1, message: `${builderUrl}: timeout`}],
+      })
+    );
+    startService(gloasConfig, store);
+
+    await clock.tickSlotFns(proposalSlot - 3, controller.signal);
+    expect(api.validator.submitBuilderPreferences.mock.calls[0][0].builderPreferences).toHaveLength(2);
+
+    // Only the entry with the auth data that was rejected is retried
+    await clock.tickSlotFns(proposalSlot - 2, controller.signal);
+    expect(api.validator.submitBuilderPreferences).toHaveBeenCalledTimes(2);
+    const retried = api.validator.submitBuilderPreferences.mock.calls[1][0].builderPreferences;
+    expect(retried.map((entry) => entry.auth.message.data)).toEqual([fromHex("0x02")]);
+  });
+
+  it("submits the builder preferences of other proposals if a validator is no longer known", async () => {
+    const store = await initValidatorStore(secretKeys.slice(0, 1), api, gloasConfig, {
+      defaultConfig: {builder: {builders: [{url: builderUrl}]}},
+      proposerConfig: {},
+    });
+    // The duty of a validator that was removed from the store is still cached
+    const unknownPubkey = secretKeys[1].toPublicKey().toBytes();
+    mockDuties(0, dependentRoot, [
+      {slot: proposalSlot, validatorIndex: 1, pubkey: unknownPubkey},
+      {slot: proposalSlot + 1, validatorIndex: 0, pubkey: duties[0].pubkey},
+    ]);
+    const errorSpy = vi.spyOn(loggerVc, LogLevel.error);
+    startService(gloasConfig, store);
+
+    await clock.tickSlotFns(proposalSlot - 1, controller.signal);
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Error signing builder preferences",
+      {slot: proposalSlot, validatorIndex: 1},
+      expect.any(Error)
+    );
+    expect(api.validator.submitBuilderPreferences).toHaveBeenCalledOnce();
+    const [[{builderPreferences}]] = api.validator.submitBuilderPreferences.mock.calls;
+    expect(builderPreferences.map((entry) => entry.auth.message.slot)).toEqual([proposalSlot + 1]);
+  });
+
   it("resubmits the upcoming preferences after the beacon node resynced", async () => {
     startService(gloasConfig, validatorStore);
 
@@ -291,5 +386,20 @@ describe("ProposalPreferencesService", () => {
     await clock.tickSlotFns(SLOTS_PER_EPOCH / 2, controller.signal);
     expect(api.validator.submitProposerPreferences).toHaveBeenCalledOnce();
     expect(api.validator.submitBuilderPreferences).toHaveBeenCalledOnce();
+  });
+
+  it("does not submit proposer preferences for the izar upgrade epoch", async () => {
+    const config = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 1});
+    const store = await initValidatorStore(secretKeys, api, config, {defaultConfig: {}, proposerConfig: {}});
+    const signSpy = vi.spyOn(store, "signProposerPreferences");
+    const upgradeEpochSlot = SLOTS_PER_EPOCH + 2;
+    mockDuties(1, dependentRoot, [{slot: upgradeEpochSlot, validatorIndex: 0, pubkey: duties[0].pubkey}]);
+    startService(config, store);
+
+    await clock.tickSlotFns(SLOTS_PER_EPOCH, controller.signal);
+    await clock.tickSlotFns(SLOTS_PER_EPOCH + 1, controller.signal);
+
+    expect(signSpy).not.toHaveBeenCalled();
+    expect(api.validator.submitProposerPreferences).not.toHaveBeenCalled();
   });
 });

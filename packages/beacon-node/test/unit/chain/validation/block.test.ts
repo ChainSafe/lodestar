@@ -1,10 +1,11 @@
 import {Mock, Mocked, beforeEach, describe, expect, it, vi} from "vitest";
+import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName, ForkPostDeneb, ForkPreFulu, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {BeaconStateView, signedBlockToSignedHeader} from "@lodestar/state-transition";
-import {SignedBeaconBlock, ssz} from "@lodestar/types";
+import {BeaconStateView, computeEpochAtSlot, signedBlockToSignedHeader} from "@lodestar/state-transition";
+import {SignedBeaconBlock, izar, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../../../../src/chain/errors/index.js";
 import {QueuedStateRegenerator} from "../../../../src/chain/regen/index.js";
@@ -44,7 +45,12 @@ describe("gossip block validation", () => {
       ELECTRA_FORK_EPOCH: 0,
       FULU_FORK_EPOCH: 0,
       GLOAS_FORK_EPOCH: 0,
+      ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
     },
+    Buffer.alloc(32, 0xaa)
+  );
+  const izarConfig = createBeaconConfig(
+    {...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
     Buffer.alloc(32, 0xaa)
   );
 
@@ -78,6 +84,73 @@ describe("gossip block validation", () => {
 
   beforeEach(() => {
     setupChain();
+  });
+
+  it("rejects a Gloas block containing an attester slashing", async () => {
+    setupChain(gloasConfig);
+    chain.opts.rejectAttesterSlashings = true;
+    const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+    block.message.slot = clockSlot;
+    block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+
+    await expect(validateGossipBlock(gloasConfig, chain, block, ForkName.gloas)).rejects.toMatchObject({
+      action: GossipAction.REJECT,
+      type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED},
+    });
+  });
+
+  describe("signature counts of an Izar block", () => {
+    const xmssSignature = ssz.izar.XMSSSignature.defaultValue();
+
+    /** A block with an attestation of 2 attesters and an attester slashing of 1 and 3 attesters */
+    function getBlock(): izar.SignedBeaconBlock {
+      const signedBlock = ssz.izar.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = clockSlot;
+      const attestation = ssz.izar.Attestation.defaultValue();
+      attestation.aggregationBits = BitArray.fromBoolArray([true, false, true, false]);
+      attestation.signature = [xmssSignature, xmssSignature];
+      signedBlock.message.body.attestations = [attestation];
+      const slashing = ssz.izar.AttesterSlashing.defaultValue();
+      slashing.attestation1.attestingIndices = [5];
+      slashing.attestation1.signature = [xmssSignature];
+      slashing.attestation2.attestingIndices = [5, 6, 7];
+      slashing.attestation2.signature = [xmssSignature, xmssSignature, xmssSignature];
+      signedBlock.message.body.attesterSlashings = [slashing];
+      return signedBlock;
+    }
+
+    beforeEach(() => {
+      setupChain(izarConfig);
+    });
+
+    it("passes a block with one signature for each attester", async () => {
+      // Fails at the next check, the parent is unknown
+      await expectRejectedWithLodestarError(
+        validateGossipBlock(izarConfig, chain, getBlock(), ForkName.izar),
+        BlockErrorCode.PARENT_BLOCK_UNKNOWN
+      );
+    });
+
+    const signaturesOf: [string, (body: izar.BeaconBlockBody) => Uint8Array[]][] = [
+      ["an attestation", (body) => body.attestations[0].signature],
+      ["attestation1 of an attester slashing", (body) => body.attesterSlashings[0].attestation1.signature],
+      ["attestation2 of an attester slashing", (body) => body.attesterSlashings[0].attestation2.signature],
+    ];
+
+    for (const [name, getSignatures] of signaturesOf) {
+      it.each([
+        ["one signature short", (signatures: Uint8Array[]) => signatures.pop()],
+        ["one signature extra", (signatures: Uint8Array[]) => signatures.push(xmssSignature)],
+      ])(`rejects a block with ${name} that has %s`, async (_, change) => {
+        const signedBlock = getBlock();
+        change(getSignatures(signedBlock.message.body));
+
+        await expect(validateGossipBlock(izarConfig, chain, signedBlock, ForkName.izar)).rejects.toMatchObject({
+          action: GossipAction.REJECT,
+          type: {code: BlockErrorCode.WRONG_SIGNATURE_COUNT},
+        });
+      });
+    }
   });
 
   it("FUTURE_SLOT", async () => {
@@ -226,6 +299,33 @@ describe("gossip block validation", () => {
         BlockErrorCode.PROPOSAL_SIGNATURE_INVALID
       );
       expect(verifySignature).not.toHaveBeenCalled();
+    });
+
+    it("ignores an Izar block whose root is known with another signature", async () => {
+      setupChain(izarConfig);
+      const signedBlock = ssz.izar.SignedBeaconBlock.defaultValue();
+      signedBlock.message.slot = clockSlot;
+      signedBlock.message.proposerIndex = proposerIndex;
+      const blockRoot = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(signedBlock.message));
+      chain.seenBlockProposers.observeBlockRoot(
+        clockSlot,
+        proposerIndex,
+        blockRoot,
+        signedBlockToSignedHeader(izarConfig, signedBlock)
+      );
+      chain.seenBlockProposers.add(clockSlot, proposerIndex, blockRoot);
+
+      const conflictingBlock = ssz.izar.SignedBeaconBlock.clone(signedBlock);
+      conflictingBlock.message.stateRoot = Buffer.alloc(32, 1);
+      const conflictingBlockRoot = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(conflictingBlock.message));
+      const conflictingHeader = signedBlockToSignedHeader(izarConfig, conflictingBlock);
+      conflictingHeader.signature = Buffer.alloc(conflictingBlock.signature.length, 1);
+      chain.seenBlockProposers.observeBlockRoot(clockSlot, proposerIndex, conflictingBlockRoot, conflictingHeader);
+
+      await expect(validateGossipBlock(izarConfig, chain, conflictingBlock, ForkName.izar)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: BlockErrorCode.REPEAT_PROPOSAL},
+      });
     });
 
     it("skips proposer signature verification of a block whose root is known with the same signature", async () => {
@@ -432,6 +532,22 @@ describe("gossip block validation", () => {
 
     expect(regen.getState).toHaveBeenCalledOnce();
     expect(regen.getPreState).not.toHaveBeenCalled();
+  });
+
+  it("valid - dials a block of the Izar upgrade epoch past its parent from the epoch before", async () => {
+    // The upgrade epoch is the block's epoch, the parent's state still has the proposers of the epoch before it
+    const upgradeConfig = {...config, IZAR_FORK_EPOCH: computeEpochAtSlot(clockSlot)};
+    forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
+    forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce({slot: clockSlot - 1} as ProtoBlock);
+    const state = new BeaconStateView(generateCachedState());
+    regen.getPreState.mockResolvedValue(state);
+    verifySignature.mockResolvedValue(true);
+    vi.spyOn(state.cachedState.epochCtx, "getBeaconProposer").mockReturnValue(proposerIndex);
+
+    await validateGossipBlock(upgradeConfig, chain, job, ForkName.phase0);
+
+    expect(regen.getState).not.toHaveBeenCalled();
+    expect(regen.getPreState).toHaveBeenCalledOnce();
   });
 
   it("valid - falls back to getPreState when parent state not in memory", async () => {

@@ -1,10 +1,14 @@
-import {afterEach, beforeEach, describe, it, vi} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig as chainConfigDef} from "@lodestar/config/default";
-import {BeaconStateView} from "@lodestar/state-transition";
+import {BeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
+import {GossipAction} from "../../../../src/chain/errors/gossipValidation.js";
 import {ProposerSlashingErrorCode} from "../../../../src/chain/errors/proposerSlashingError.js";
-import {validateGossipProposerSlashing} from "../../../../src/chain/validation/proposerSlashing.js";
+import {
+  validateApiProposerSlashing,
+  validateGossipProposerSlashing,
+} from "../../../../src/chain/validation/proposerSlashing.js";
 import {MockedBeaconChain, getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {expectRejectedWithLodestarError} from "../../../utils/errors.js";
 import {generateCachedState} from "../../../utils/state.js";
@@ -61,5 +65,42 @@ describe("validate proposer slashing", () => {
     };
 
     await validateGossipProposerSlashing(chainStub, proposerSlashing);
+  });
+
+  it.each([
+    ["gossip", validateGossipProposerSlashing],
+    ["api", validateApiProposerSlashing],
+  ])("should ignore proposer slashing with BLS signatures from Izar on - %s", async (_, validate) => {
+    const izarForkEpoch = 1;
+    const chain = getMockedBeaconChain({
+      config: createBeaconConfig(
+        {
+          ...chainConfigDef,
+          ALTAIR_FORK_EPOCH: 0,
+          BELLATRIX_FORK_EPOCH: 0,
+          CAPELLA_FORK_EPOCH: 0,
+          DENEB_FORK_EPOCH: 0,
+          ELECTRA_FORK_EPOCH: 0,
+          FULU_FORK_EPOCH: 0,
+          GLOAS_FORK_EPOCH: 0,
+          HEZE_FORK_EPOCH: 0,
+          IZAR_FORK_EPOCH: izarForkEpoch,
+        },
+        Buffer.alloc(32, 0xaa)
+      ),
+    });
+    chain.getHeadState.mockReturnValue(chainStub.getHeadState());
+    const currentSlot = vi.spyOn(chain.clock, "currentSlot", "get");
+    const proposerSlashing = ssz.phase0.ProposerSlashing.defaultValue();
+    proposerSlashing.signedHeader2.message.stateRoot = Buffer.alloc(32, 1);
+
+    currentSlot.mockReturnValue(computeStartSlotAtEpoch(izarForkEpoch) - 1);
+    await expect(validate(chain, proposerSlashing)).resolves.toBeDefined();
+
+    currentSlot.mockReturnValue(computeStartSlotAtEpoch(izarForkEpoch));
+    await expect(validate(chain, proposerSlashing)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: ProposerSlashingErrorCode.PRE_IZAR},
+    });
   });
 });

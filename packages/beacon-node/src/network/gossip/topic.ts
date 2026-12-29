@@ -9,6 +9,7 @@ import {
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {TypeSizes} from "@lodestar/reqresp";
 import {SingleAttestation, ssz, sszTypesFor} from "@lodestar/types";
@@ -113,7 +114,7 @@ export function getGossipSSZType(topic: GossipTopic) {
     case GossipType.beacon_attestation:
       return sszTypesFor(fork).SingleAttestation;
     case GossipType.proposer_slashing:
-      return ssz.phase0.ProposerSlashing;
+      return isForkPostIzar(fork) ? ssz.izar.ProposerSlashing : ssz.phase0.ProposerSlashing;
     case GossipType.attester_slashing:
       return sszTypesFor(fork).AttesterSlashing;
     case GossipType.voluntary_exit:
@@ -137,11 +138,11 @@ export function getGossipSSZType(topic: GossipTopic) {
         ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
         : ssz.gloas.SignedExecutionPayloadEnvelope;
     case GossipType.payload_attestation_message:
-      return ssz.gloas.PayloadAttestationMessage;
+      return isForkPostIzar(fork) ? ssz.izar.PayloadAttestationMessage : ssz.gloas.PayloadAttestationMessage;
     case GossipType.execution_payload_bid:
       return isForkPostGloas(fork) ? sszTypesFor(fork).SignedExecutionPayloadBid : ssz.gloas.SignedExecutionPayloadBid;
     case GossipType.proposer_preferences:
-      return ssz.gloas.SignedProposerPreferences;
+      return isForkPostIzar(fork) ? ssz.izar.SignedProposerPreferences : ssz.gloas.SignedProposerPreferences;
   }
 }
 
@@ -255,13 +256,11 @@ export function getCoreTopicsAtFork(
   opts: {subscribeAllSubnets?: boolean; subscribeAllColumnSubnets?: boolean; disableLightClientServer?: boolean}
 ): GossipTopicTypeMap[keyof GossipTopicTypeMap][] {
   // Common topics for all forks
-  const topics: GossipTopicTypeMap[keyof GossipTopicTypeMap][] = [
-    {type: GossipType.beacon_block},
-    {type: GossipType.beacon_aggregate_and_proof},
-    {type: GossipType.voluntary_exit},
-    {type: GossipType.proposer_slashing},
-    {type: GossipType.attester_slashing},
-  ];
+  const topics: GossipTopicTypeMap[keyof GossipTopicTypeMap][] = [{type: GossipType.beacon_block}];
+  if (!isForkPostIzar(fork)) {
+    topics.push({type: GossipType.beacon_aggregate_and_proof}, {type: GossipType.voluntary_exit});
+  }
+  topics.push({type: GossipType.proposer_slashing}, {type: GossipType.attester_slashing});
 
   if (ForkSeq[fork] >= ForkSeq.gloas) {
     topics.push({type: GossipType.execution_payload});
@@ -273,6 +272,15 @@ export function getCoreTopicsAtFork(
   // After fulu also track data_column_sidecar_{index}
   if (ForkSeq[fork] >= ForkSeq.fulu) {
     topics.push(...getDataColumnSidecarTopics(networkConfig, opts.subscribeAllColumnSubnets));
+  }
+
+  // BLS changes, sync committees and the light client protocol are removed
+  if (isForkPostIzar(fork)) {
+    // every node subscribes to the attestation subnets
+    for (let subnet = 0; subnet < networkConfig.config.ATTESTATION_SUBNET_COUNT_IZAR; subnet++) {
+      topics.push({type: GossipType.beacon_attestation, subnet});
+    }
+    return topics;
   }
 
   // capella
@@ -359,7 +367,9 @@ function parseEncodingStr(encodingStr: string): GossipEncoding {
 // TODO: Review which yes, and which not
 export const gossipTopicIgnoreDuplicatePublishError: Record<GossipType, boolean> = {
   [GossipType.beacon_block]: true,
-  [GossipType.data_column_sidecar]: true,
+  // data_column_sidecar: publishDataColumnSidecar() turns the duplicate error into `alreadyPublished`, so a column
+  // that is already propagating is not reported as a publish that reached no peers
+  [GossipType.data_column_sidecar]: false,
   [GossipType.beacon_aggregate_and_proof]: true,
   [GossipType.beacon_attestation]: true,
   [GossipType.voluntary_exit]: true,

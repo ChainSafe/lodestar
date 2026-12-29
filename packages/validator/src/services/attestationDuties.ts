@@ -1,9 +1,12 @@
 import {ApiClient, routes} from "@lodestar/api";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ChainForkConfig} from "@lodestar/config";
+import {SLOTS_PER_EPOCH, isForkPostIzar} from "@lodestar/params";
 import {
   IClock,
   computeEpochAtSlot,
+  computeStartSlotAtEpoch,
   isAggregatorFromCommitteeLength,
+  isIzarUpgradeEpoch,
   isStartSlotOfEpoch,
 } from "@lodestar/state-transition";
 import {BLSSignature, Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
@@ -50,8 +53,12 @@ export class AttestationDutiesService {
    * so we have to wait for getting close to the next epoch to redownload new attesterDuties.
    */
   private readonly pendingDependentRootByEpoch = new Map<Epoch, RootHex>();
+  /** Latest head before the Izar upgrade, the block that decides the duties of the upgrade epoch */
+  private preIzarUpgradeHead: RootHex | null = null;
+  private izarUpgradeEpochRefetching = false;
 
   constructor(
+    private readonly config: ChainForkConfig,
     private readonly logger: LoggerVc,
     private readonly api: ApiClient,
     private clock: IClock,
@@ -168,6 +175,7 @@ export class AttestationDutiesService {
           this.logger.error("Error on poll indices and attesters", {epoch}, e);
         }),
     ]);
+    await this.refetchIzarUpgradeEpochIfReorged(computeStartSlotAtEpoch(epoch));
 
     // After both, prune
     this.pruneOldDuties(epoch);
@@ -329,13 +337,24 @@ export class AttestationDutiesService {
     const currentEpoch = computeEpochAtSlot(slot);
     const nextEpoch = currentEpoch + 1;
     const nextTwoEpoch = currentEpoch + 2;
+    const izarForkEpoch = this.config.IZAR_FORK_EPOCH;
+
+    // The Izar upgrade epoch depends on the last block before it, which is the head itself for a head before it
+    this.preIzarUpgradeHead =
+      isIzarUpgradeEpoch(this.config, izarForkEpoch) && currentEpoch < izarForkEpoch ? head : null;
+    await this.refetchIzarUpgradeEpochIfReorged(slot);
+
     const nextTwoEpochDependentRoot = this.dutiesByIndexByEpoch.get(currentEpoch + 2)?.dependentRoot;
 
     // this may happen ONLY when node is syncing
     // it's safe to get attester duties at epoch n + 1 thanks to nextEpochShuffling cache
     // but it's an issue to request attester duties for epoch n + 2 as dependent root keeps changing while node is syncing
     // see https://github.com/ChainSafe/lodestar/issues/3211
-    if (nextTwoEpochDependentRoot && head !== nextTwoEpochDependentRoot) {
+    if (
+      nextTwoEpochDependentRoot &&
+      !isIzarUpgradeEpoch(this.config, nextTwoEpoch) &&
+      head !== nextTwoEpochDependentRoot
+    ) {
       // last slot of epoch, we're sure it's the correct dependent root
       if ((slot + 1) % SLOTS_PER_EPOCH === 0) {
         this.logger.info("Next 2 epoch attester duties reorg", {slot, dutyEpoch: nextTwoEpoch, head});
@@ -350,7 +369,11 @@ export class AttestationDutiesService {
 
     // dependent root for next epoch changed
     const nextEpochDependentRoot = this.dutiesByIndexByEpoch.get(nextEpoch)?.dependentRoot;
-    if (nextEpochDependentRoot && currentDutyDependentRoot !== nextEpochDependentRoot) {
+    if (
+      nextEpochDependentRoot &&
+      !isIzarUpgradeEpoch(this.config, nextEpoch) &&
+      currentDutyDependentRoot !== nextEpochDependentRoot
+    ) {
       this.logger.warn("Potential next epoch attester duties reorg", {
         slot,
         dutyEpoch: nextEpoch,
@@ -360,18 +383,54 @@ export class AttestationDutiesService {
       await this.handleAttesterDutiesReorg(nextEpoch, slot, nextEpochDependentRoot, currentDutyDependentRoot);
     }
 
-    // dependent root for current epoch changed
+    // dependent root for current epoch changed. The Izar upgrade epoch depends on the last block before it
     const currentEpochDependentRoot = this.dutiesByIndexByEpoch.get(currentEpoch)?.dependentRoot;
-    if (currentEpochDependentRoot && currentEpochDependentRoot !== previousDutyDependentRoot) {
+    const headCurrentEpochDependentRoot = isIzarUpgradeEpoch(this.config, currentEpoch)
+      ? currentDutyDependentRoot
+      : previousDutyDependentRoot;
+    if (currentEpochDependentRoot && currentEpochDependentRoot !== headCurrentEpochDependentRoot) {
       this.logger.warn("Potential current epoch attester duties reorg", {
         slot,
         dutyEpoch: currentEpoch,
         priorDependentRoot: currentEpochDependentRoot,
-        newDependentRoot: previousDutyDependentRoot,
+        newDependentRoot: headCurrentEpochDependentRoot,
       });
-      await this.handleAttesterDutiesReorg(currentEpoch, slot, currentEpochDependentRoot, previousDutyDependentRoot);
+      await this.handleAttesterDutiesReorg(
+        currentEpoch,
+        slot,
+        currentEpochDependentRoot,
+        headCurrentEpochDependentRoot
+      );
     }
   };
+
+  /** At most one refetch runs at a time, a head that changes while it runs is checked once it lands */
+  private async refetchIzarUpgradeEpochIfReorged(slot: Slot): Promise<void> {
+    if (this.izarUpgradeEpochRefetching) {
+      return;
+    }
+    this.izarUpgradeEpochRefetching = true;
+    const dutyEpoch = this.config.IZAR_FORK_EPOCH;
+    try {
+      let refetchedFor: RootHex | null = null;
+      while (this.preIzarUpgradeHead !== null && this.preIzarUpgradeHead !== refetchedFor) {
+        refetchedFor = this.preIzarUpgradeHead;
+        const priorDependentRoot = this.dutiesByIndexByEpoch.get(dutyEpoch)?.dependentRoot;
+        if (priorDependentRoot === undefined || priorDependentRoot === refetchedFor) {
+          return;
+        }
+        this.logger.warn("Potential Izar upgrade epoch attester duties reorg", {
+          slot,
+          dutyEpoch,
+          priorDependentRoot,
+          newDependentRoot: refetchedFor,
+        });
+        await this.handleAttesterDutiesReorg(dutyEpoch, slot, priorDependentRoot, refetchedFor);
+      }
+    } finally {
+      this.izarUpgradeEpochRefetching = false;
+    }
+  }
 
   private async handleAttesterDutiesReorg(
     dutyEpoch: Epoch,
@@ -432,6 +491,11 @@ export class AttestationDutiesService {
   }
 
   private async getDutyAndProof(duty: routes.validator.AttesterDuty): Promise<AttDutyAndProof> {
+    // Attestations are not aggregated from Izar on
+    if (isForkPostIzar(this.config.getForkName(duty.slot))) {
+      return {duty, selectionProof: null};
+    }
+
     const selectionProof = await this.validatorStore.signAttestationSelectionProof(duty.pubkey, duty.slot);
 
     if (this.opts?.distributedAggregationSelection) {
@@ -470,7 +534,7 @@ export class AttestationDutiesService {
    * 3. Mutate duty objects to set selection proofs for aggregators
    */
   private async runDistributedAggregationSelectionTasks(duties: AttDutyAndProof[], epoch: Epoch): Promise<void> {
-    if (duties.length === 0) {
+    if (duties.length === 0 || isForkPostIzar(this.config.getForkName(computeStartSlotAtEpoch(epoch)))) {
       return;
     }
 

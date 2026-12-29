@@ -60,6 +60,7 @@ describe("attestation rewards", () => {
         DENEB_FORK_EPOCH: fork === "electra" ? 0 : Infinity,
         ELECTRA_FORK_EPOCH: fork === "electra" ? 0 : Infinity,
         FULU_FORK_EPOCH: Infinity,
+        GAS_LIMIT_SCHEDULE: [],
         GLOAS_FORK_EPOCH: Infinity,
       },
       value.genesisValidatorsRoot

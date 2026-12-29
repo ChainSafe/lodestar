@@ -88,7 +88,7 @@ export function getAttestationValidData(opts: AttestationValidDataOpts): {
     payloadStatus: 2, // PayloadStatus.FULL
   };
 
-  const shufflingCache = new ShufflingCache(null, null, {}, [
+  const shufflingCache = new ShufflingCache(state.config, null, null, {}, [
     {
       shuffling: state.epochCtx.previousShuffling,
       decisionRoot: state.epochCtx.previousDecisionRoot,

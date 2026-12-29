@@ -1,10 +1,13 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {
   EFFECTIVE_BALANCE_INCREMENT,
+  ForkAll,
   MIN_SEED_LOOKAHEAD,
+  PTC_SIZE_IZAR,
   SLOTS_PER_EPOCH,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   DataAvailabilityStatus,
@@ -72,7 +75,9 @@ import {
   CheckpointWithHex,
   FinalizedBlockDependentRoots,
   IForkChoiceStore,
+  IzarForkBalances,
   JustifiedBalances,
+  applyIzarForkBalances,
   toCheckpointWithHex,
 } from "./store.js";
 
@@ -161,7 +166,7 @@ export class ForkChoice implements IForkChoice {
   /** Cached head */
   private head: ProtoBlock;
   /** Slot of the last `updateHead()`, scores and best child links reflect votes, boost and viability at that slot */
-  private updateHeadSlot = 0;
+  private updateHeadSlot: Slot | null = null;
   /**
    * Only cache attestation data root hex if it's tree backed since it's available.
    **/
@@ -170,6 +175,8 @@ export class ForkChoice implements IForkChoice {
   private proposerBoostRoot: RootHex | null = null;
   /** Score to use in proposer boost, evaluated lazily from justified balances */
   private justifiedProposerBoostScore: bigint | null = null;
+  /** Balances of a justified block advanced to the Izar fork */
+  private izarForkBalances: IzarForkBalances | null = null;
   /** The current effective balances */
   private balances: EffectiveBalanceIncrements;
   /** Optional fast confirmation rule implementation */
@@ -750,6 +757,10 @@ export class ForkChoice implements IForkChoice {
     return this.fcStore.justified.checkpoint;
   }
 
+  getJustifiedTotalBalanceIncrements(): number {
+    return this.fcStore.justified.totalBalance;
+  }
+
   /**
    * Add `block` to the fork choice DAG.
    *
@@ -773,7 +784,7 @@ export class ForkChoice implements IForkChoice {
    * block: it has no payload of its own and inherits the status of the parent variant it builds on.
    */
   onBlock(
-    block: BeaconBlock,
+    block: BeaconBlock<ForkAll>,
     state: IBeaconStateView,
     receiveDelayMs: number,
     importDelayMs: number,
@@ -993,9 +1004,15 @@ export class ForkChoice implements IForkChoice {
 
       payloadStatus: isGloasBeaconBlock(block) ? PayloadStatus.PENDING : PayloadStatus.FULL,
       parentBlockHash: parentHashHex,
+      ...(isForkPostIzar(this.config.getForkName(slot)) ? {ptcSize: PTC_SIZE_IZAR} : {}),
+      // should_extend_payload runs in the slot after the block, so the last block before Izar needs the margin too
+      ...(isForkPostIzar(this.config.getForkName(slot + 1))
+        ? {payloadVoteMarginPercent: this.config.PROPOSER_SCORE_BOOST}
+        : {}),
     };
 
     this.protoArray.onBlock(protoBlock, currentSlot, proposerBoostRoot);
+    this.updateHeadSlot = null;
 
     if (isProposerBoostBlock) {
       this.proposerBoostRoot = blockRootHex;
@@ -1034,7 +1051,7 @@ export class ForkChoice implements IForkChoice {
    * Does not run `is_valid_indexed_attestation`. The caller must ensure all of its
    * validity requirements except index ordering: `attestingIndices` may be unsorted.
    */
-  onAttestation(attestation: IndexedAttestation, attDataRoot: string, forceImport?: boolean): void {
+  onAttestation(attestation: IndexedAttestation<ForkAll>, attDataRoot: string, forceImport?: boolean): void {
     // Ignore any attestations to the zero hash.
     //
     // This is an edge case that results from the spec aliasing the zero hash to the genesis
@@ -1127,7 +1144,7 @@ export class ForkChoice implements IForkChoice {
    * `is_valid_indexed_attestation` already run in the state transition for slashings in blocks
    * and in gossip / API validation for all others.
    */
-  onAttesterSlashing(attesterSlashing: AttesterSlashing): void {
+  onAttesterSlashing(attesterSlashing: AttesterSlashing<ForkAll>): void {
     // TODO: we already call in in state-transition, find a way not to recompute it again
     const intersectingIndices = getAttesterSlashableIndices(attesterSlashing);
     for (const validatorIndex of intersectingIndices) {
@@ -1247,6 +1264,14 @@ export class ForkChoice implements IForkChoice {
       }
 
       this.validatedAttestationDatas = new Set();
+    }
+  }
+
+  setIzarForkBalances(justifiedRoot: RootHex, forkBalances: JustifiedBalances): void {
+    this.izarForkBalances = {...forkBalances, rootHex: justifiedRoot};
+    if (applyIzarForkBalances(this.config, this.fcStore, this.izarForkBalances)) {
+      this.justifiedProposerBoostScore = null;
+      this.updateHeadSlot = null;
     }
   }
 
@@ -1730,8 +1755,6 @@ export class ForkChoice implements IForkChoice {
     throw Error(`Not found dependent root for block slot ${block.slot}, epoch difference ${epochDifference}`);
   }
 
-  // TODO: this may return incorrect root for the 1st finalized checkpoint after an unfinalized state boot, see
-  // https://github.com/ChainSafe/lodestar/issues/11110
   private computeFinalizedBlockDependentRoots(rootHex: RootHex): FinalizedBlockDependentRoots | null {
     const block = this.getBlockHexDefaultStatus(rootHex);
     if (block === null) return null;
@@ -1814,12 +1837,15 @@ export class ForkChoice implements IForkChoice {
       }
 
       const epoch = computeEpochAtSlot(node.slot);
+      const isIzar = isForkPostIzar(this.config.getForkName(this.fcStore.currentSlot));
+      const {balances, core} = this.fcStore.justified;
       for (let index = 0; index < state.getBeaconCommitteeCountPerSlot(epoch); index++) {
         for (const validatorIndex of state.getBeaconCommittee(node.slot, index)) {
           if (equivocatingIndices.has(validatorIndex)) {
             // the spec specifies to use effective_balance of the justified state
-            let balance = this.fcStore.justified.balances[validatorIndex];
+            let balance = balances[validatorIndex];
             if (!balance) {
+              if (isIzar && !core?.includes(validatorIndex)) continue;
               // 0 (zeroed by getEffectiveBalanceIncrementsZeroInactive) or undefined (validator not in
               // the justified state) - fall back to the head state's effective balance
               balance = state.effectiveBalanceIncrements[validatorIndex];
@@ -1859,7 +1885,7 @@ export class ForkChoice implements IForkChoice {
    * Return true if the block is timely for the current slot.
    * Child class can overwrite this for testing purpose.
    */
-  protected isBlockReceivedTimely(block: BeaconBlock, blockDelayMs: number): boolean {
+  protected isBlockReceivedTimely(block: BeaconBlock<ForkAll>, blockDelayMs: number): boolean {
     const fork = this.config.getForkName(block.slot);
     const isBeforeLateBlockCutoff = blockDelayMs < this.config.getAttestationDueMs(fork);
     return this.fcStore.currentSlot === block.slot && isBeforeLateBlockCutoff;
@@ -1875,7 +1901,7 @@ export class ForkChoice implements IForkChoice {
    *
    * Child class can overwrite this for testing purpose.
    */
-  protected isBlockPtcTimely(block: BeaconBlock, blockDelayMs: number): boolean {
+  protected isBlockPtcTimely(block: BeaconBlock<ForkAll>, blockDelayMs: number): boolean {
     const ptcThresholdMs = this.config.getPayloadAttestationDueMs(this.config.getForkName(block.slot));
     return this.fcStore.currentSlot === block.slot && blockDelayMs < ptcThresholdMs;
   }
@@ -1885,7 +1911,7 @@ export class ForkChoice implements IForkChoice {
    * block was imported in a timely manner for its own slot.
    * This is not part of the spec, we use this to determine late canonical blocks.
    */
-  protected isBlockImportedTimely(block: BeaconBlock, importDelayMs: number): boolean {
+  protected isBlockImportedTimely(block: BeaconBlock<ForkAll>, importDelayMs: number): boolean {
     const fork = this.config.getForkName(block.slot);
     const isBeforeLateBlockCutoff = importDelayMs < this.config.getAttestationDueMs(fork);
     return this.fcStore.currentSlot === block.slot && isBeforeLateBlockCutoff;
@@ -2033,7 +2059,7 @@ export class ForkChoice implements IForkChoice {
 
     // Update justified checkpoint.
     if (justifiedCheckpoint.epoch > this.fcStore.justified.checkpoint.epoch) {
-      this.fcStore.justified = {checkpoint: justifiedCheckpoint, balances: getJustifiedBalances()};
+      this.fcStore.justified = {...getJustifiedBalances(), checkpoint: justifiedCheckpoint};
       this.justifiedProposerBoostScore = null;
       updated = true;
     }
@@ -2044,6 +2070,15 @@ export class ForkChoice implements IForkChoice {
       this.fcStore.finalizedCheckpoint = finalizedCheckpoint;
       this.justifiedProposerBoostScore = null;
       updated = true;
+    }
+
+    if (applyIzarForkBalances(this.config, this.fcStore, this.izarForkBalances)) {
+      this.justifiedProposerBoostScore = null;
+      updated = true;
+    }
+
+    if (updated) {
+      this.updateHeadSlot = null;
     }
 
     return updated;
@@ -2058,10 +2093,7 @@ export class ForkChoice implements IForkChoice {
     getJustifiedBalances: () => JustifiedBalances
   ): void {
     if (unrealizedJustifiedCheckpoint.epoch > this.fcStore.unrealizedJustified.checkpoint.epoch) {
-      this.fcStore.unrealizedJustified = {
-        checkpoint: unrealizedJustifiedCheckpoint,
-        balances: getJustifiedBalances(),
-      };
+      this.fcStore.unrealizedJustified = {...getJustifiedBalances(), checkpoint: unrealizedJustifiedCheckpoint};
     }
     if (unrealizedFinalizedCheckpoint.epoch > this.fcStore.unrealizedFinalizedCheckpoint.epoch) {
       this.fcStore.unrealizedFinalizedCheckpoint = unrealizedFinalizedCheckpoint;
@@ -2078,7 +2110,7 @@ export class ForkChoice implements IForkChoice {
    * https://github.com/ethereum/consensus-specs/blob/v1.1.10/specs/phase0/fork-choice.md#validate_on_attestation
    */
   private validateOnAttestation(
-    indexedAttestation: IndexedAttestation,
+    indexedAttestation: IndexedAttestation<ForkAll>,
     slot: Slot,
     blockRootHex: string,
     targetEpoch: Epoch,
@@ -2151,6 +2183,13 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
+    if (this.isPreIzarVote(targetEpoch)) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {code: InvalidAttestationCode.PRE_IZAR_TARGET_EPOCH, targetEpoch},
+      });
+    }
+
     // Attestation target must be for a known block.
     //
     // We do not delay the block for later processing to reduce complexity and DoS attack
@@ -2216,18 +2255,19 @@ export class ForkChoice implements IForkChoice {
       });
     }
 
-    if (isGloasBlock(block)) {
-      // For Gloas blocks, attestation index must be 0 or 1
-      if (attestationData.index !== 0 && attestationData.index !== 1) {
-        throw new ForkChoiceError({
-          code: ForkChoiceErrorCode.INVALID_ATTESTATION,
-          err: {
-            code: InvalidAttestationCode.INVALID_DATA_INDEX,
-            index: attestationData.index,
-          },
-        });
-      }
+    // For Gloas blocks, attestation index must be 0 or 1
+    // Checked by the attestation slot, which also covers a Gloas attestation to a pre-Gloas block
+    if (isForkPostGloas(this.config.getForkName(slot)) && attestationData.index !== 0 && attestationData.index !== 1) {
+      throw new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {
+          code: InvalidAttestationCode.INVALID_DATA_INDEX,
+          index: attestationData.index,
+        },
+      });
+    }
 
+    if (isGloasBlock(block)) {
       // Same-slot attestations can only vote for the PENDING variant
       if (block.slot === slot && attestationData.index !== 0) {
         throw new ForkChoiceError({
@@ -2312,6 +2352,7 @@ export class ForkChoice implements IForkChoice {
       if (slot < currentSlot) {
         this.queuedAttestations.delete(slot);
         this.queuedValidators.delete(slot);
+        if (this.isPreIzarVote(computeEpochAtSlot(slot))) continue;
         for (const [blockRoot, validatorVotes] of byRoot.entries()) {
           const nextRoot = this.protoArray.hasBlock(blockRoot) ? blockRoot : null;
           for (const [validatorIndex, payloadStatus] of validatorVotes.entries()) {
@@ -2325,6 +2366,12 @@ export class ForkChoice implements IForkChoice {
         }
       }
     }
+  }
+
+  /** From Izar on, votes with a target before the fork are not considered */
+  private isPreIzarVote(targetEpoch: Epoch): boolean {
+    const {IZAR_FORK_EPOCH} = this.config;
+    return targetEpoch < IZAR_FORK_EPOCH && computeEpochAtSlot(this.fcStore.currentSlot) >= IZAR_FORK_EPOCH;
   }
 
   /**
@@ -2366,7 +2413,7 @@ export class ForkChoice implements IForkChoice {
     return this.updateCheckpoints(
       this.fcStore.unrealizedJustified.checkpoint,
       this.fcStore.unrealizedFinalizedCheckpoint,
-      () => this.fcStore.unrealizedJustified.balances
+      () => this.fcStore.unrealizedJustified
     );
   }
 
@@ -2489,14 +2536,14 @@ export class ForkChoice implements IForkChoice {
   }
 
   private createFastConfirmationContext(): FastConfirmationContext {
-    const confirmationByzantineThreshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
-    if (!confirmationByzantineThreshold) {
-      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be set to use fast confirmation");
+    const threshold = this.config.CONFIRMATION_BYZANTINE_THRESHOLD;
+    if (!threshold || threshold < 1 || threshold > 100) {
+      throw new Error("CONFIRMATION_BYZANTINE_THRESHOLD must be between 1 and 100 to use fast confirmation");
     }
 
     return {
       config: {
-        CONFIRMATION_BYZANTINE_THRESHOLD: confirmationByzantineThreshold,
+        CONFIRMATION_BYZANTINE_THRESHOLD: threshold,
         PROPOSER_SCORE_BOOST: this.config.PROPOSER_SCORE_BOOST,
       },
       getCurrentSlot: () => this.fcStore.currentSlot,

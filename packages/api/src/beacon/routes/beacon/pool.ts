@@ -1,6 +1,16 @@
-import {ProgressiveListCompositeType, ValueOf} from "@chainsafe/ssz";
+import {ProgressiveListCompositeType, Type, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkName, ForkPostElectra, ForkPreElectra, PTC_SIZE, isForkPostElectra} from "@lodestar/params";
+import {
+  ForkAll,
+  ForkName,
+  ForkPostElectra,
+  ForkPreElectra,
+  PTC_SIZE,
+  PTC_SIZE_IZAR,
+  XMSS_SIGNATURE_SIZE,
+  isForkPostElectra,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {
   ArrayOf,
   AttesterSlashing,
@@ -8,10 +18,11 @@ import {
   SingleAttestation,
   Slot,
   capella,
-  electra,
   phase0,
   ssz,
+  sszTypesFor,
 } from "@lodestar/types";
+import {byteArrayEquals} from "@lodestar/utils";
 import {
   EmptyArgs,
   EmptyMeta,
@@ -24,16 +35,14 @@ import {
 } from "../../../utils/codecs.js";
 import {toForkName} from "../../../utils/fork.js";
 import {fromHeaders} from "../../../utils/headers.js";
-import {Endpoint, RouteDefinitions, Schema} from "../../../utils/index.js";
+import {Endpoint, ResponseDataCodec, RouteDefinitions, Schema} from "../../../utils/index.js";
 import {MetaHeader, VersionCodec, VersionMeta} from "../../../utils/metadata.js";
 
 const SingleAttestationListTypePhase0 = ArrayOf(ssz.phase0.Attestation);
 const SingleAttestationListTypeElectra = ArrayOf(ssz.electra.SingleAttestation);
+const SingleAttestationListTypeIzar = ArrayOf(ssz.izar.SingleAttestation);
 const AttestationListTypePhase0 = ArrayOf(ssz.phase0.Attestation);
 const AttestationListTypeElectra = ArrayOf(ssz.electra.Attestation);
-const AttesterSlashingListTypePhase0 = ArrayOf(ssz.phase0.AttesterSlashing);
-const AttesterSlashingListTypeElectra = ArrayOf(ssz.electra.AttesterSlashing);
-const ProposerSlashingListType = ArrayOf(ssz.phase0.ProposerSlashing);
 const SignedVoluntaryExitListType = ArrayOf(ssz.phase0.SignedVoluntaryExit);
 const SignedBLSToExecutionChangeListType = ArrayOf(ssz.capella.SignedBLSToExecutionChange);
 const SyncCommitteeMessageListType = ArrayOf(ssz.altair.SyncCommitteeMessage);
@@ -41,21 +50,67 @@ const PayloadAttestationListType = new ProgressiveListCompositeType(ssz.gloas.Pa
   typeName: "PayloadAttestations",
 });
 const PayloadAttestationMessageListType = ArrayOf(ssz.gloas.PayloadAttestationMessage, PTC_SIZE);
+const PayloadAttestationMessageListTypeIzar = ArrayOf(ssz.izar.PayloadAttestationMessage, PTC_SIZE_IZAR);
 
 type AttestationListPhase0 = ValueOf<typeof AttestationListTypePhase0>;
 type AttestationListElectra = ValueOf<typeof AttestationListTypeElectra>;
 type AttestationList = AttestationListPhase0 | AttestationListElectra;
 
-type AttesterSlashingListPhase0 = ValueOf<typeof AttesterSlashingListTypePhase0>;
-type AttesterSlashingListElectra = ValueOf<typeof AttesterSlashingListTypeElectra>;
-type AttesterSlashingList = AttesterSlashingListPhase0 | AttesterSlashingListElectra;
-
-type ProposerSlashingList = ValueOf<typeof ProposerSlashingListType>;
 type SignedVoluntaryExitList = ValueOf<typeof SignedVoluntaryExitListType>;
 type SignedBLSToExecutionChangeList = ValueOf<typeof SignedBLSToExecutionChangeListType>;
 type SyncCommitteeMessageList = ValueOf<typeof SyncCommitteeMessageListType>;
 type PayloadAttestationList = ValueOf<typeof PayloadAttestationListType>;
 type PayloadAttestationMessageList = ValueOf<typeof PayloadAttestationMessageListType>;
+
+function getPayloadAttestationMessageListType(fork: ForkName): typeof PayloadAttestationMessageListType {
+  return isForkPostIzar(fork) ? PayloadAttestationMessageListTypeIzar : PayloadAttestationMessageListType;
+}
+
+const IZAR_PROPOSER_SLASHING_SIZE = ssz.izar.ProposerSlashing.minSize;
+
+function getProposerSlashingType(isXmssSigned: boolean): typeof ssz.phase0.ProposerSlashing {
+  return isXmssSigned ? ssz.izar.ProposerSlashing : ssz.phase0.ProposerSlashing;
+}
+
+function isXmssSigned(proposerSlashing: phase0.ProposerSlashing): boolean {
+  return proposerSlashing.signedHeader1.signature.length === XMSS_SIGNATURE_SIZE;
+}
+
+/**
+ * The headers of a proposer slashing carry XMSS signatures from Izar. Neither the endpoints nor the event have a version,
+ * so the type is picked by the signature size, as in the validation of the slashing.
+ */
+export const ProposerSlashingCodec = {
+  toJson: (data: phase0.ProposerSlashing) => getProposerSlashingType(isXmssSigned(data)).toJson(data),
+  fromJson: (data: unknown) => {
+    const signature = (data as {signed_header_1?: {signature?: string}}).signed_header_1?.signature ?? "";
+    // Two hex characters per byte
+    return getProposerSlashingType(signature.length >= 2 * XMSS_SIGNATURE_SIZE).fromJson(data);
+  },
+  serialize: (data: phase0.ProposerSlashing) => getProposerSlashingType(isXmssSigned(data)).serialize(data),
+  deserialize: (data: Uint8Array) =>
+    getProposerSlashingType(data.length === IZAR_PROPOSER_SLASHING_SIZE).deserialize(data),
+};
+
+/** The slashings of a list all have the same type */
+const ProposerSlashingListCodec: ResponseDataCodec<phase0.ProposerSlashing[], EmptyMeta> = {
+  toJson: (data) => data.map((slashing) => ProposerSlashingCodec.toJson(slashing)),
+  fromJson: (data) => (data as unknown[]).map((slashing) => ProposerSlashingCodec.fromJson(slashing)),
+  serialize: (data) => ArrayOf(getProposerSlashingType(data.some(isXmssSigned))).serialize(data),
+  deserialize: (data) => ArrayOf(getProposerSlashingType(isIzarProposerSlashingList(data))).deserialize(data),
+};
+
+/**
+ * The size alone is ambiguous, 26 Izar slashings are as long as 297 earlier ones. Both headers of a slashing start with
+ * the same slot and proposer index, which tells where the second header of the first slashing is.
+ */
+function isIzarProposerSlashingList(data: Uint8Array): boolean {
+  const header2Offset = IZAR_PROPOSER_SLASHING_SIZE / 2;
+  return (
+    data.length % IZAR_PROPOSER_SLASHING_SIZE === 0 &&
+    byteArrayEquals(data.subarray(0, 16), data.subarray(header2Offset, header2Offset + 16))
+  );
+}
 
 export type Endpoints = {
   /**
@@ -91,7 +146,7 @@ export type Endpoints = {
     "GET",
     EmptyArgs,
     EmptyRequest,
-    AttesterSlashingList,
+    AttesterSlashing<ForkAll>[],
     VersionMeta
   >;
 
@@ -104,7 +159,7 @@ export type Endpoints = {
     "GET",
     EmptyArgs,
     EmptyRequest,
-    ProposerSlashingList,
+    phase0.ProposerSlashing[],
     EmptyMeta
   >;
 
@@ -156,7 +211,7 @@ export type Endpoints = {
    */
   submitPoolAttesterSlashingsV2: Endpoint<
     "POST",
-    {attesterSlashing: AttesterSlashing},
+    {attesterSlashing: AttesterSlashing<ForkAll>},
     {body: unknown; headers: {[MetaHeader.Version]: string}},
     EmptyResponseData,
     EmptyMeta
@@ -224,6 +279,11 @@ export type Endpoints = {
 };
 
 export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoints> {
+  function getPayloadAttestationFork(messages: PayloadAttestationMessageList): ForkName {
+    const fork = config.getForkName(messages[0]?.data.slot ?? 0);
+    return isForkPostIzar(fork) ? fork : ForkName.gloas;
+  }
+
   return {
     getPoolAttestationsV2: {
       url: "/eth/v2/beacon/pool/attestations",
@@ -256,9 +316,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       method: "GET",
       req: EmptyRequestCodec,
       resp: {
-        data: WithVersion((fork) =>
-          isForkPostElectra(fork) ? AttesterSlashingListTypeElectra : AttesterSlashingListTypePhase0
-        ),
+        data: WithVersion((fork) => ArrayOf(sszTypesFor(fork).AttesterSlashing as Type<AttesterSlashing<ForkAll>>)),
         meta: VersionCodec,
       },
     },
@@ -267,7 +325,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       method: "GET",
       req: EmptyRequestCodec,
       resp: {
-        data: ProposerSlashingListType,
+        data: ProposerSlashingListCodec,
         meta: EmptyMetaCodec,
       },
     },
@@ -296,35 +354,43 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         writeReqJson: ({signedAttestations}) => {
           const fork = config.getForkName(signedAttestations[0]?.data.slot ?? 0);
           return {
-            body: isForkPostElectra(fork)
-              ? SingleAttestationListTypeElectra.toJson(signedAttestations as SingleAttestation<ForkPostElectra>[])
-              : SingleAttestationListTypePhase0.toJson(signedAttestations as SingleAttestation<ForkPreElectra>[]),
+            body: isForkPostIzar(fork)
+              ? SingleAttestationListTypeIzar.toJson(signedAttestations as SingleAttestation<ForkPostElectra>[])
+              : isForkPostElectra(fork)
+                ? SingleAttestationListTypeElectra.toJson(signedAttestations as SingleAttestation<ForkPostElectra>[])
+                : SingleAttestationListTypePhase0.toJson(signedAttestations as SingleAttestation<ForkPreElectra>[]),
             headers: {[MetaHeader.Version]: fork},
           };
         },
         parseReqJson: ({body, headers}) => {
           const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
           return {
-            signedAttestations: isForkPostElectra(fork)
-              ? SingleAttestationListTypeElectra.fromJson(body)
-              : SingleAttestationListTypePhase0.fromJson(body),
+            signedAttestations: isForkPostIzar(fork)
+              ? SingleAttestationListTypeIzar.fromJson(body)
+              : isForkPostElectra(fork)
+                ? SingleAttestationListTypeElectra.fromJson(body)
+                : SingleAttestationListTypePhase0.fromJson(body),
           };
         },
         writeReqSsz: ({signedAttestations}) => {
           const fork = config.getForkName(signedAttestations[0]?.data.slot ?? 0);
           return {
-            body: isForkPostElectra(fork)
-              ? SingleAttestationListTypeElectra.serialize(signedAttestations as SingleAttestation<ForkPostElectra>[])
-              : SingleAttestationListTypePhase0.serialize(signedAttestations as SingleAttestation<ForkPreElectra>[]),
+            body: isForkPostIzar(fork)
+              ? SingleAttestationListTypeIzar.serialize(signedAttestations as SingleAttestation<ForkPostElectra>[])
+              : isForkPostElectra(fork)
+                ? SingleAttestationListTypeElectra.serialize(signedAttestations as SingleAttestation<ForkPostElectra>[])
+                : SingleAttestationListTypePhase0.serialize(signedAttestations as SingleAttestation<ForkPreElectra>[]),
             headers: {[MetaHeader.Version]: fork},
           };
         },
         parseReqSsz: ({body, headers}) => {
           const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
           return {
-            signedAttestations: isForkPostElectra(fork)
-              ? SingleAttestationListTypeElectra.deserialize(body)
-              : SingleAttestationListTypePhase0.deserialize(body),
+            signedAttestations: isForkPostIzar(fork)
+              ? SingleAttestationListTypeIzar.deserialize(body)
+              : isForkPostElectra(fork)
+                ? SingleAttestationListTypeElectra.deserialize(body)
+                : SingleAttestationListTypePhase0.deserialize(body),
           };
         },
         schema: {
@@ -341,36 +407,24 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         writeReqJson: ({attesterSlashing}) => {
           const fork = config.getForkName(Number(attesterSlashing.attestation1.data.slot));
           return {
-            body: isForkPostElectra(fork)
-              ? ssz.electra.AttesterSlashing.toJson(attesterSlashing)
-              : ssz.phase0.AttesterSlashing.toJson(attesterSlashing),
+            body: sszTypesFor(fork).AttesterSlashing.toJson(attesterSlashing),
             headers: {[MetaHeader.Version]: fork},
           };
         },
         parseReqJson: ({body, headers}) => {
           const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
-          return {
-            attesterSlashing: isForkPostElectra(fork)
-              ? ssz.electra.AttesterSlashing.fromJson(body)
-              : ssz.phase0.AttesterSlashing.fromJson(body),
-          };
+          return {attesterSlashing: sszTypesFor(fork).AttesterSlashing.fromJson(body)};
         },
         writeReqSsz: ({attesterSlashing}) => {
           const fork = config.getForkName(Number(attesterSlashing.attestation1.data.slot));
           return {
-            body: isForkPostElectra(fork)
-              ? ssz.electra.AttesterSlashing.serialize(attesterSlashing as electra.AttesterSlashing)
-              : ssz.phase0.AttesterSlashing.serialize(attesterSlashing as phase0.AttesterSlashing),
+            body: sszTypesFor(fork).AttesterSlashing.serialize(attesterSlashing),
             headers: {[MetaHeader.Version]: fork},
           };
         },
         parseReqSsz: ({body, headers}) => {
           const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
-          return {
-            attesterSlashing: isForkPostElectra(fork)
-              ? ssz.electra.AttesterSlashing.deserialize(body)
-              : ssz.phase0.AttesterSlashing.deserialize(body),
-          };
+          return {attesterSlashing: sszTypesFor(fork).AttesterSlashing.deserialize(body)};
         },
         schema: {
           body: Schema.Object,
@@ -383,10 +437,10 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       url: "/eth/v1/beacon/pool/proposer_slashings",
       method: "POST",
       req: {
-        writeReqJson: ({proposerSlashing}) => ({body: ssz.phase0.ProposerSlashing.toJson(proposerSlashing)}),
-        parseReqJson: ({body}) => ({proposerSlashing: ssz.phase0.ProposerSlashing.fromJson(body)}),
-        writeReqSsz: ({proposerSlashing}) => ({body: ssz.phase0.ProposerSlashing.serialize(proposerSlashing)}),
-        parseReqSsz: ({body}) => ({proposerSlashing: ssz.phase0.ProposerSlashing.deserialize(body)}),
+        writeReqJson: ({proposerSlashing}) => ({body: ProposerSlashingCodec.toJson(proposerSlashing)}),
+        parseReqJson: ({body}) => ({proposerSlashing: ProposerSlashingCodec.fromJson(body)}),
+        writeReqSsz: ({proposerSlashing}) => ({body: ProposerSlashingCodec.serialize(proposerSlashing)}),
+        parseReqSsz: ({body}) => ({proposerSlashing: ProposerSlashingCodec.deserialize(body)}),
         schema: {
           body: Schema.Object,
         },
@@ -443,21 +497,27 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       url: "/eth/v1/beacon/pool/payload_attestations",
       method: "POST",
       req: {
-        writeReqJson: ({payloadAttestationMessages}) => ({
-          body: PayloadAttestationMessageListType.toJson(payloadAttestationMessages),
-          headers: {[MetaHeader.Version]: ForkName.gloas},
-        }),
-        parseReqJson: ({body, headers}) => {
-          toForkName(fromHeaders(headers, MetaHeader.Version));
-          return {payloadAttestationMessages: PayloadAttestationMessageListType.fromJson(body)};
+        writeReqJson: ({payloadAttestationMessages}) => {
+          const fork = getPayloadAttestationFork(payloadAttestationMessages);
+          return {
+            body: getPayloadAttestationMessageListType(fork).toJson(payloadAttestationMessages),
+            headers: {[MetaHeader.Version]: fork},
+          };
         },
-        writeReqSsz: ({payloadAttestationMessages}) => ({
-          body: PayloadAttestationMessageListType.serialize(payloadAttestationMessages),
-          headers: {[MetaHeader.Version]: ForkName.gloas},
-        }),
+        parseReqJson: ({body, headers}) => {
+          const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
+          return {payloadAttestationMessages: getPayloadAttestationMessageListType(fork).fromJson(body)};
+        },
+        writeReqSsz: ({payloadAttestationMessages}) => {
+          const fork = getPayloadAttestationFork(payloadAttestationMessages);
+          return {
+            body: getPayloadAttestationMessageListType(fork).serialize(payloadAttestationMessages),
+            headers: {[MetaHeader.Version]: fork},
+          };
+        },
         parseReqSsz: ({body, headers}) => {
-          toForkName(fromHeaders(headers, MetaHeader.Version));
-          return {payloadAttestationMessages: PayloadAttestationMessageListType.deserialize(body)};
+          const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
+          return {payloadAttestationMessages: getPayloadAttestationMessageListType(fork).deserialize(body)};
         },
         schema: {
           body: Schema.ObjectArray,

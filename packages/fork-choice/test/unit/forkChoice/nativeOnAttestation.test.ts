@@ -1,10 +1,19 @@
 import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
+import {createChainForkConfig} from "@lodestar/config";
 import {MAX_PENDING_DEPOSITS_PER_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {ExecutionStatus, IForkChoiceStore, NativeForkChoice, PayloadStatus} from "../../../src/index.js";
+import {
+  ExecutionStatus,
+  ForkChoiceError,
+  ForkChoiceErrorCode,
+  IForkChoiceStore,
+  InvalidAttestationCode,
+  NativeForkChoice,
+  PayloadStatus,
+} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
 import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
 
@@ -14,9 +23,9 @@ describe("NativeForkChoice attestations", () => {
   const anchorPayload = new Uint8Array(32).fill(0x22);
   const anchorParentPayload = new Uint8Array(32).fill(0x33);
 
-  function createForkChoice(store: IForkChoiceStore): NativeForkChoice {
+  function createForkChoice(store: IForkChoiceStore, config = gloasConfig): NativeForkChoice {
     return new NativeForkChoice(
-      gloasConfig,
+      config,
       store,
       {
         block: toProtoBlock(genesisSlot, toRootHex(new Uint8Array(32)), true, {
@@ -97,6 +106,29 @@ describe("NativeForkChoice attestations", () => {
     forkChoice.onAttestation(attestation(limit), "", true);
   });
 
+  it("rejects a pre-izar target once izar started", () => {
+    const izarConfig = createChainForkConfig({...gloasConfig, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 1});
+    const forkChoice = createForkChoice(makeStore(), izarConfig);
+    forkChoice.updateTime(SLOTS_PER_EPOCH);
+    const attestation = {
+      attestingIndices: [0],
+      data: {
+        slot: SLOTS_PER_EPOCH - 1,
+        index: 0,
+        beaconBlockRoot: genesisRoot,
+        source: genesisCheckpoint,
+        target: genesisCheckpoint,
+      },
+      signature: new Uint8Array(96),
+    };
+    expect(() => forkChoice.onAttestation(attestation, "", true)).toThrow(
+      new ForkChoiceError({
+        code: ForkChoiceErrorCode.INVALID_ATTESTATION,
+        err: {code: InvalidAttestationCode.PRE_IZAR_TARGET_EPOCH, targetEpoch: 0},
+      })
+    );
+  });
+
   it("allows one epoch of deposits per epoch transition since finality", () => {
     const store = makeStore();
     const forkChoice = createForkChoice(store);
@@ -115,6 +147,23 @@ describe("NativeForkChoice attestations", () => {
     forkChoice.onAttesterSlashing(slashing(limit - 1));
     expect(store.equivocatingIndices.has(limit - 1)).toBe(true);
     expect(() => forkChoice.onAttesterSlashing(slashing(limit))).toThrow("ValidatorIndexOutOfRange");
+  });
+
+  it("applies a slashing with slots and epochs above 2^53", () => {
+    const store = makeStore();
+    const forkChoice = createForkChoice(store);
+    const large = 2n ** 60n;
+    const slashing = ssz.electra.AttesterSlashing.defaultValue();
+    for (const [i, attestation] of [slashing.attestation1, slashing.attestation2].entries()) {
+      attestation.attestingIndices = [0];
+      attestation.data.slot = large;
+      attestation.data.index = large;
+      attestation.data.source.epoch = large + BigInt(i);
+      attestation.data.target.epoch = large + 3n - BigInt(i);
+    }
+
+    forkChoice.onAttesterSlashing(slashing);
+    expect(store.equivocatingIndices.has(0)).toBe(true);
   });
 
   it("moves the head to the block voted for in the previous slot when the next slot starts", () => {

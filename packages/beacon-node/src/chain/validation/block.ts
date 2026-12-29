@@ -1,20 +1,43 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {ExecutionStatus} from "@lodestar/fork-choice";
-import {ForkName, MIN_SEED_LOOKAHEAD, isForkPostBellatrix, isForkPostDeneb, isForkPostGloas} from "@lodestar/params";
+import {
+  ForkAll,
+  ForkName,
+  ForkPostIzar,
+  MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
+  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
+  MIN_SEED_LOOKAHEAD,
+  isForkPostBellatrix,
+  isForkPostDeneb,
+  isForkPostGloas,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
   getBlockProposerSignatureSet,
   isExecutionBlockBodyType,
+  isIzarUpgradeEpoch,
   isStatePostBellatrix,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
-import {RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from "@lodestar/types";
+import {
+  BeaconBlock,
+  BeaconBlockBody,
+  RootHex,
+  SignedBeaconBlock,
+  deneb,
+  gloas,
+  isGloasBeaconBlock,
+  ssz,
+} from "@lodestar/types";
 import {byteArrayEquals, sleep, toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
+import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
 import {RegenCaller} from "../regen/index.js";
+import {verifyXmssSignatureSet} from "../xmss.js";
 
 export type GossipBlockValidationResult = {
   /** Number of skipped slots between the block and its parent (blockSlot - parentSlot - 1) */
@@ -24,12 +47,21 @@ export type GossipBlockValidationResult = {
 export async function validateGossipBlock(
   config: ChainForkConfig,
   chain: IBeaconChain,
-  signedBlock: SignedBeaconBlock,
+  signedBlock: SignedBeaconBlock<ForkAll>,
   fork: ForkName
 ): Promise<GossipBlockValidationResult> {
   const block = signedBlock.message;
   const blockSlot = block.slot;
   const blockEpoch = computeEpochAtSlot(blockSlot);
+
+  // [REJECT] The block contains no attester slashings
+  if (
+    chain.opts.rejectAttesterSlashings !== false &&
+    block.body.attesterSlashings.length > 0 &&
+    attesterSlashingsDisabledAtSlot(chain.config, blockSlot)
+  ) {
+    throw new BlockGossipError(GossipAction.REJECT, {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED});
+  }
 
   // [IGNORE] The block is not from a future slot (with a MAXIMUM_GOSSIP_CLOCK_DISPARITY allowance) -- i.e.validate
   // that signed_beacon_block.message.slot <= current_slot (a client MAY queue future blocks for processing at the
@@ -78,8 +110,12 @@ export async function validateGossipBlock(
     if (chain.seenBlockProposers.isRepeatProposal(blockSlot, proposerIndex, blockRoot)) {
       if (chain.seenBlockProposers.hasBlockRoot(blockSlot, proposerIndex, blockRoot)) {
         // The root is known with a verified signature, e.g. from the header of a data column sidecar, and a valid
-        // BLS signature of the same message by the same proposer is unique
-        if (!chain.seenBlockProposers.hasBlockSignature(blockSlot, proposerIndex, blockRoot, signedBlock.signature)) {
+        // BLS signature of the same message by the same proposer is unique. An XMSS signature is not, each leaf of the
+        // key gives another one
+        if (
+          !isForkPostIzar(fork) &&
+          !chain.seenBlockProposers.hasBlockSignature(blockSlot, proposerIndex, blockRoot, signedBlock.signature)
+        ) {
           throw new BlockGossipError(GossipAction.REJECT, {
             code: BlockErrorCode.PROPOSAL_SIGNATURE_INVALID,
             slot: blockSlot,
@@ -97,6 +133,25 @@ export async function validateGossipBlock(
       });
     }
     throw new BlockGossipError(GossipAction.IGNORE, {code: BlockErrorCode.ALREADY_KNOWN, root: blockRoot});
+  }
+
+  // [REJECT] The block's signature counts are within the limits
+  if (isForkPostIzar(fork) && !hasValidSignatureCounts((block as BeaconBlock<ForkPostIzar>).body)) {
+    throw new BlockGossipError(GossipAction.REJECT, {
+      code: BlockErrorCode.TOO_MANY_SIGNATURES,
+      slot: blockSlot,
+      root: blockRoot,
+    });
+  }
+
+  // [REJECT] Each attestation has one signature for each set aggregation bit, and each attester slashing has one
+  // signature for each attesting index
+  if (isForkPostIzar(fork) && !hasOneSignaturePerAttester((block as BeaconBlock<ForkPostIzar>).body)) {
+    throw new BlockGossipError(GossipAction.REJECT, {
+      code: BlockErrorCode.WRONG_SIGNATURE_COUNT,
+      slot: blockSlot,
+      root: blockRoot,
+    });
   }
 
   // [REJECT] The current finalized_checkpoint is an ancestor of block -- i.e.
@@ -218,7 +273,11 @@ export async function validateGossipBlock(
   // this is something we should change this in the future to make the code airtight to the spec.
   // [IGNORE] The block's parent (defined by block.parent_root) has been seen (via both gossip and non-gossip sources) (a client MAY queue blocks for processing once the parent block is retrieved).
   // [REJECT] The block's parent (defined by block.parent_root) passes validation.
-  const canUseParentState = blockEpoch - computeEpochAtSlot(parentBlock.slot) <= MIN_SEED_LOOKAHEAD;
+  const parentEpoch = computeEpochAtSlot(parentBlock.slot);
+  // The Izar upgrade redraws the proposers of its epoch, only a state of that epoch knows them
+  const canUseParentState =
+    blockEpoch - parentEpoch <= MIN_SEED_LOOKAHEAD &&
+    !(isIzarUpgradeEpoch(config, blockEpoch) && parentEpoch < blockEpoch);
 
   const getValidationState = async () => {
     const getPreState = () =>
@@ -263,7 +322,7 @@ export async function validateGossipBlock(
   if (isForkPostBellatrix(fork) && !isForkPostGloas(fork)) {
     if (!isExecutionBlockBodyType(block.body)) throw Error("Not execution block body type");
     const executionPayload = block.body.executionPayload;
-    if (isStatePostBellatrix(state) && state.isExecutionStateType && state.isExecutionEnabled(block)) {
+    if (isStatePostBellatrix(state) && state.isExecutionStateType && state.isExecutionEnabled(block as BeaconBlock)) {
       const expectedTimestamp = computeTimeAtSlot(config, blockSlot, chain.genesisTime);
       if (executionPayload.timestamp !== computeTimeAtSlot(config, blockSlot, chain.genesisTime)) {
         throw new BlockGossipError(GossipAction.REJECT, {
@@ -330,9 +389,45 @@ export async function validateGossipBlock(
   return {skippedSlots};
 }
 
+/**
+ * `has_valid_signature_counts`: no SSZ type bounds the signatures of a block, so a block carries
+ * no more attestation signatures, and no more attester slashing signatures, than a block can.
+ */
+export function hasValidSignatureCounts(body: BeaconBlockBody<ForkPostIzar>): boolean {
+  let attesterSlashingSignatureCount = 0;
+  for (const {attestation1, attestation2} of body.attesterSlashings) {
+    attesterSlashingSignatureCount += attestation1.attestingIndices.length + attestation2.attestingIndices.length;
+  }
+  let attestationSignatureCount = attesterSlashingSignatureCount;
+  for (const attestation of body.attestations) {
+    attestationSignatureCount += attestation.aggregationBits.getTrueBitIndexes().length;
+  }
+  return (
+    attestationSignatureCount <= MAX_ATTESTATION_SIGNATURES_PER_BLOCK &&
+    attesterSlashingSignatureCount <= MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
+  );
+}
+
+/**
+ * `hasValidSignatureCounts` counts attesters, not signatures, so a block could still carry any
+ * number of signatures without this check.
+ */
+export function hasOneSignaturePerAttester(body: BeaconBlockBody<ForkPostIzar>): boolean {
+  return (
+    body.attestations.every(
+      ({aggregationBits, signature}) => signature.length === aggregationBits.getTrueBitIndexes().length
+    ) &&
+    body.attesterSlashings.every(
+      ({attestation1, attestation2}) =>
+        attestation1.signature.length === attestation1.attestingIndices.length &&
+        attestation2.signature.length === attestation2.attestingIndices.length
+    )
+  );
+}
+
 export async function verifyBlockProposerSignature(
   chain: IBeaconChain,
-  signedBlock: SignedBeaconBlock,
+  signedBlock: SignedBeaconBlock<ForkAll>,
   blockRoot: RootHex,
   opts: {verifyOnMainThread?: boolean} = {}
 ): Promise<void> {
@@ -342,8 +437,11 @@ export async function verifyBlockProposerSignature(
   }
 
   const signatureSet = getBlockProposerSignatureSet(chain.config, signedBlock);
-  // Don't batch so verification is not delayed
-  if (!(await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: opts.verifyOnMainThread ?? true}))) {
+  const isValid = isForkPostIzar(chain.config.getForkName(blockSlot))
+    ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
+    : // Don't batch so verification is not delayed
+      await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: opts.verifyOnMainThread ?? true});
+  if (!isValid) {
     throw new BlockGossipError(GossipAction.REJECT, {
       code: BlockErrorCode.PROPOSAL_SIGNATURE_INVALID,
       slot: blockSlot,

@@ -116,7 +116,8 @@ pub fn init(config: *const BeaconConfig, genesis_time: js.Number, anchor: js.Val
         try Store.initFromUnfinalizedSummary(allocator, beacon_config, genesis, summary, state_slot, list, state_provider)
     else
         try Store.initFromSummary(allocator, beacon_config, genesis, summary, state_slot, state_provider);
-    if (fast_confirmation) inner.fast_confirmation = .init(&inner.store);
+    errdefer inner.store.deinit();
+    if (fast_confirmation) inner.fast_confirmation = try .init(&inner.store);
     return .{ .inner = inner };
 }
 
@@ -194,7 +195,7 @@ fn providerSlotCommitteeMembers(ctx: *anyopaque, gpa: std.mem.Allocator, root: R
     for (members) |member| out.appendAssumeCapacity(member);
 }
 
-fn providerStateBalanceIncrements(ctx: *anyopaque, _: std.mem.Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) anyerror!void {
+fn providerStateBalanceIncrements(ctx: *anyopaque, _: std.mem.Allocator, root: Root, justified: Checkpoint, validators: []const ValidatorIndex, out: []u16) anyerror!void {
     const inner: *Inner = @ptrCast(@alignCast(ctx));
     const ref = inner.state_balance_increments orelse {
         @memset(out, 0);
@@ -203,7 +204,11 @@ fn providerStateBalanceIncrements(ctx: *anyopaque, _: std.mem.Allocator, root: R
     inner.in_provider = true;
     defer inner.in_provider = false;
     const env = js.env();
-    const result = try callProvider(env, ref, .{js.Uint8Array.from(&root).toValue()});
+    const result = try callProvider(env, ref, .{
+        js.Uint8Array.from(&root).toValue(),
+        try env.createDouble(@floatFromInt(justified.epoch)),
+        js.Uint8Array.from(&justified.root).toValue(),
+    });
     try js.Uint16Array.validateArg(result);
     const increments = try js_types.wrap(js.Uint16Array, result).toSlice();
     for (validators, out) |validator, *increment| {
@@ -343,13 +348,24 @@ fn anchorAncestors(array: js.Array, buffer: *[fork_choice.MAX_ANCHOR_ANCESTORS]f
     return buffer[0..len];
 }
 
-fn toAttestationData(object: napi.Value) !AttestationData {
+fn bigintToU64(value: napi.Value) !u64 {
+    return js_types.wrap(js.BigInt, value).toU64Exact();
+}
+
+fn toSlashingCheckpoint(value: napi.Value) !Checkpoint {
     return .{
-        .slot = try toU64(try object.getNamedProperty("slot")),
-        .index = try toU64(try object.getNamedProperty("index")),
+        .epoch = try bigintToU64(try value.getNamedProperty("epoch")),
+        .root = try toRoot(try value.getNamedProperty("root")),
+    };
+}
+
+fn toSlashingAttestationData(object: napi.Value) !AttestationData {
+    return .{
+        .slot = try bigintToU64(try object.getNamedProperty("slot")),
+        .index = try bigintToU64(try object.getNamedProperty("index")),
         .beacon_block_root = try toRoot(try object.getNamedProperty("beaconBlockRoot")),
-        .source = try toCheckpoint(try object.getNamedProperty("source")),
-        .target = try toCheckpoint(try object.getNamedProperty("target")),
+        .source = try toSlashingCheckpoint(try object.getNamedProperty("source")),
+        .target = try toSlashingCheckpoint(try object.getNamedProperty("target")),
     };
 }
 
@@ -410,6 +426,11 @@ pub fn onTick(self: *ForkChoice, time_ms: js.Number) !void {
     try self.inner.store.onTick(time);
 }
 
+pub fn reloadJustifiedBalances(self: *ForkChoice) !void {
+    try self.enter();
+    try self.inner.store.reloadJustifiedBalances();
+}
+
 // --- handlers ---------------------------------------------------------------------
 
 pub fn onBlock(self: *ForkChoice, block: js.Value) !js.Number {
@@ -453,8 +474,8 @@ pub fn onAttesterSlashing(
 ) !void {
     try self.enter();
     const limit = validatorLimit(self.inner);
-    const attestation_1 = try toAttestationData(data_1.toValue());
-    const attestation_2 = try toAttestationData(data_2.toValue());
+    const attestation_1 = try toSlashingAttestationData(data_1.toValue());
+    const attestation_2 = try toSlashingAttestationData(data_2.toValue());
     const wide_1 = try widenIndices(&self.inner.indices, try indices_1.toSlice(), limit);
     const wide_2 = try widenIndices(&self.inner.indices_2, try indices_2.toSlice(), limit);
     try self.inner.store.onAttesterSlashingData(&attestation_1, wide_1, &attestation_2, wide_2);
@@ -648,6 +669,11 @@ pub fn onFastConfirmation(self: *ForkChoice) !void {
     try (try self.fastConfirmation()).onFastConfirmation(&self.inner.store);
 }
 
+pub fn resetConfirmedRoot(self: *ForkChoice) !void {
+    try self.enter();
+    (try self.fastConfirmation()).resetConfirmedRoot(&self.inner.store);
+}
+
 pub fn confirmedRoot(self: *ForkChoice) !js.Uint8Array {
     try self.enter();
     return js.Uint8Array.from(&(try self.fastConfirmation()).confirmed_root);
@@ -719,7 +745,7 @@ pub fn blockTimeliness(self: *ForkChoice, block: js.Number) !js.Array {
 
 pub fn ptcVotes(self: *ForkChoice, block: js.Number) !js.Uint8Array {
     try self.enter();
-    const votes = &self.inner.store.ptc_votes.items[try self.blockArg(block)];
+    const votes = self.inner.store.blockPtcVotes(try self.blockArg(block));
     return js.Uint8Array.from(@ptrCast(votes));
 }
 

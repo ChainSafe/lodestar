@@ -8,6 +8,7 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const fork_types = @import("fork_types");
 const BeaconState = fork_types.BeaconState;
+const ForkTypes = fork_types.ForkTypes;
 const BeaconBlock = fork_types.BeaconBlock;
 const BlockType = fork_types.BlockType;
 const AnyBeaconBlock = fork_types.AnyBeaconBlock;
@@ -41,13 +42,12 @@ fn whistleblowerRewardQuotient(comptime fork: ForkSeq) u64 {
 
 fn effectiveBalance(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     state: *BeaconState(fork),
     index: ValidatorIndex,
 ) !u64 {
     var validators = try state.validators();
-    var validator: types.phase0.Validator.Type = undefined;
-    try validators.getValue(allocator, index, &validator);
+    var validator: ForkTypes(fork).Validator.Type = undefined;
+    try validators.getValue(index, &validator);
     return validator.effective_balance;
 }
 
@@ -84,7 +84,7 @@ pub fn computeBlockRewards(
     var proposer_slashings: u64 = 0;
     for (body.inner.proposer_slashings.items) |*slashing| {
         const offender = slashing.signed_header_1.message.proposer_index;
-        proposer_slashings += @divFloor(try effectiveBalance(fork, allocator, fork_state, offender), quotient);
+        proposer_slashings += @divFloor(try effectiveBalance(fork, fork_state, offender), quotient);
         try slashed_indices.put(allocator, offender, {});
     }
 
@@ -96,8 +96,8 @@ pub fn computeBlockRewards(
         defer indices.deinit(allocator);
         try findAttesterSlashableIndicesFromSlices(allocator, slashing.attestation_1.attesting_indices.items, slashing.attestation_2.attesting_indices.items, &indices);
         for (indices.items) |offender| {
-            var validator: types.phase0.Validator.Type = undefined;
-            try validators.getValue(allocator, offender, &validator);
+            var validator: ForkTypes(fork).Validator.Type = undefined;
+            try validators.getValue(offender, &validator);
             // Only validators that `process_attester_slashing` slashes earn the proposer a reward
             if (slashed_indices.contains(offender) or !isSlashableValidator(&validator, current_epoch)) continue;
             try slashed_indices.put(allocator, offender, {});
@@ -172,6 +172,7 @@ fn computeAttestationsReward(
         body.inner.attestations.items,
         null,
         false,
+        null,
         diag,
     );
 
@@ -184,7 +185,7 @@ fn computeSyncAggregateReward(
     pre_state: *CachedBeaconState,
     body: *const fork_types.BeaconBlockBody(block_type, fork),
 ) !u64 {
-    if (comptime !fork.gte(.altair)) return 0;
+    if (comptime !fork.gte(.altair) or fork.gte(.izar)) return 0;
 
     const bits = body.syncAggregate().sync_committee_bits;
     var participants: u64 = 0;

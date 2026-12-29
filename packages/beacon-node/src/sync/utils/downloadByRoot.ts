@@ -1,12 +1,15 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  ForkAll,
   ForkPostDeneb,
   ForkPostFulu,
   ForkPostGloas,
+  ForkPostIzar,
   isForkPostDeneb,
   isForkPostFulu,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {computeEpochAtSlot, getBlockProposerSignatureSet} from "@lodestar/state-transition";
 import {ColumnIndex, SignedBeaconBlock, Slot, ValidatorIndex, fulu} from "@lodestar/types";
@@ -16,7 +19,10 @@ import {BlockInputSource, IBlockInput} from "../../chain/blocks/blockInput/types
 import {PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ChainEventEmitter} from "../../chain/emitter.js";
 import {IBeaconChain} from "../../chain/interface.js";
+import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
+import {hasOneSignaturePerAttester, hasValidSignatureCounts} from "../../chain/validation/block.js";
 import {validateFuluBlockDataColumnSidecars} from "../../chain/validation/dataColumnSidecar.js";
+import {hasValidatorPubkey, isXmssPubkeyNotLoaded, verifyXmssSignatureSet} from "../../chain/xmss.js";
 import {INetwork} from "../../network/interface.js";
 import {PeerSyncMeta} from "../../network/peers/peersData.js";
 import {prettyPrintPeerIdStr} from "../../network/util.js";
@@ -54,7 +60,7 @@ export type FetchByRootAndValidateColumnsProps = FetchByRootCoreProps & {
   missing: ColumnIndex[];
 };
 export type FetchByRootResponses = {
-  block: SignedBeaconBlock;
+  block: SignedBeaconBlock<ForkAll>;
   columnSidecars?: fulu.DataColumnSidecar[];
 };
 
@@ -195,7 +201,7 @@ export async function fetchByRoot({
   blockRoot,
   cacheItem,
 }: FetchByRootProps): Promise<WarnResult<FetchByRootResponses, DownloadByRootError>> {
-  let block: SignedBeaconBlock;
+  let block: SignedBeaconBlock<ForkAll>;
   let columnSidecarResult: WarnResult<fulu.DataColumnSidecar[], DownloadByRootError> | undefined;
   const {peerId: peerIdStr} = peerMeta;
 
@@ -266,7 +272,7 @@ export async function fetchAndValidateBlock({
   network,
   peerIdStr,
   blockRoot,
-}: FetchByRootAndValidateBlockProps): Promise<SignedBeaconBlock> {
+}: FetchByRootAndValidateBlockProps): Promise<SignedBeaconBlock<ForkAll>> {
   const response = await network.sendBeaconBlocksByRoot(peerIdStr, [blockRoot]);
   const block = response.at(0);
   if (!block) {
@@ -302,7 +308,7 @@ export async function fetchAndValidateBlock({
       blockRoot: blockRootHex,
     });
   }
-  if (proposerIndex >= chain.pubkeyCache.size) {
+  if (!hasValidatorPubkey(chain.pubkeyCache, proposerIndex)) {
     throw new DownloadByRootError({
       code: DownloadByRootErrorCode.UNKNOWN_PROPOSER,
       peer: prettyPrintPeerIdStr(peerIdStr),
@@ -328,10 +334,55 @@ export async function fetchAndValidateBlock({
   }
   // Not marked as verified, the block has not passed proposer or ancestry checks yet
   if (!chain.seenBlockInputCache.isVerifiedProposerSignature(slot, blockRootHex, block.signature)) {
+    if (isXmssPubkeyNotLoaded(chain.pubkeyCache, fork, proposerIndex)) {
+      throw new DownloadByRootError({
+        code: DownloadByRootErrorCode.PROPOSER_PUBKEY_NOT_LOADED,
+        peer: prettyPrintPeerIdStr(peerIdStr),
+        slot,
+        blockRoot: blockRootHex,
+        proposerIndex,
+      });
+    }
     const signatureSet = getBlockProposerSignatureSet(chain.config, block);
-    if (!(await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: false}))) {
+    const isValid = isForkPostIzar(chain.config.getForkName(slot))
+      ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
+      : await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: false});
+    if (!isValid) {
       throw new DownloadByRootError({
         code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID,
+        peer: prettyPrintPeerIdStr(peerIdStr),
+        slot,
+        blockRoot: blockRootHex,
+      });
+    }
+  }
+  // After the signature check, so a made-up root is not banned
+  if (
+    chain.opts.rejectAttesterSlashings !== false &&
+    block.message.body.attesterSlashings.length > 0 &&
+    attesterSlashingsDisabledAtSlot(config, slot)
+  ) {
+    throw new DownloadByRootError({
+      code: DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED,
+      peer: prettyPrintPeerIdStr(peerIdStr),
+      slot,
+      blockRoot: blockRootHex,
+    });
+  }
+  // After the signature check for the same reason
+  if (isForkPostIzar(fork)) {
+    const {body} = (block as SignedBeaconBlock<ForkPostIzar>).message;
+    if (!hasValidSignatureCounts(body)) {
+      throw new DownloadByRootError({
+        code: DownloadByRootErrorCode.TOO_MANY_SIGNATURES,
+        peer: prettyPrintPeerIdStr(peerIdStr),
+        slot,
+        blockRoot: blockRootHex,
+      });
+    }
+    if (!hasOneSignaturePerAttester(body)) {
+      throw new DownloadByRootError({
+        code: DownloadByRootErrorCode.WRONG_SIGNATURE_COUNT,
         peer: prettyPrintPeerIdStr(peerIdStr),
         slot,
         blockRoot: blockRootHex,
@@ -445,7 +496,14 @@ export enum DownloadByRootErrorCode {
   MISSING_BLOCK_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_BLOCK_RESPONSE",
   MISSING_COLUMN_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_COLUMN_RESPONSE",
   BELOW_FINALIZED_SLOT = "DOWNLOAD_BY_ROOT_ERROR_BELOW_FINALIZED_SLOT",
+  ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_ROOT_ERROR_ATTESTER_SLASHINGS_DISABLED",
+  /** Block carries more attestation or attester slashing signatures than an Izar block can */
+  TOO_MANY_SIGNATURES = "DOWNLOAD_BY_ROOT_ERROR_TOO_MANY_SIGNATURES",
+  /** An attestation or attester slashing of an Izar block does not have one signature for each attester */
+  WRONG_SIGNATURE_COUNT = "DOWNLOAD_BY_ROOT_ERROR_WRONG_SIGNATURE_COUNT",
   UNKNOWN_PROPOSER = "DOWNLOAD_BY_ROOT_ERROR_UNKNOWN_PROPOSER",
+  /** The node has not run the Izar upgrade yet, so it can not check the signature of an Izar block */
+  PROPOSER_PUBKEY_NOT_LOADED = "DOWNLOAD_BY_ROOT_ERROR_PROPOSER_PUBKEY_NOT_LOADED",
   PROPOSAL_SIGNATURE_INVALID = "DOWNLOAD_BY_ROOT_ERROR_PROPOSAL_SIGNATURE_INVALID",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_ROOT_ERROR_TOO_MANY_KZG_COMMITMENTS",
   Z = "DOWNLOAD_BY_ROOT_ERROR_Z",
@@ -506,7 +564,7 @@ export type DownloadByRootErrorType =
       blockRoot: string;
     }
   | {
-      code: DownloadByRootErrorCode.UNKNOWN_PROPOSER;
+      code: DownloadByRootErrorCode.UNKNOWN_PROPOSER | DownloadByRootErrorCode.PROPOSER_PUBKEY_NOT_LOADED;
       peer: string;
       slot: Slot;
       blockRoot: string;
@@ -514,6 +572,18 @@ export type DownloadByRootErrorType =
     }
   | {
       code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID;
+      peer: string;
+      slot: Slot;
+      blockRoot: string;
+    }
+  | {
+      code: DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED;
+      peer: string;
+      slot: Slot;
+      blockRoot: string;
+    }
+  | {
+      code: DownloadByRootErrorCode.TOO_MANY_SIGNATURES | DownloadByRootErrorCode.WRONG_SIGNATURE_COUNT;
       peer: string;
       slot: Slot;
       blockRoot: string;

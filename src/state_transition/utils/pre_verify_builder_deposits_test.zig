@@ -187,7 +187,7 @@ test "deposit preverify resumes bounded work and warms validator prefixes across
     var builders = try upgraded.inner.get("builders");
     try std.testing.expectEqual(@as(usize, 1), try builders.length());
     var builder_value: ct.gloas.Builder.Type = undefined;
-    try builders.getValue(undefined, 0, &builder_value);
+    try builders.getValue(0, &builder_value);
     try std.testing.expectEqual(builder.amount, builder_value.balance);
     var output: std.Io.Writer.Allocating = .init(allocator);
     defer output.deinit();
@@ -251,7 +251,7 @@ test "deposit preverify bounds scans even when no deposit needs verification" {
     var known = ct.electra.PendingDeposit.default_value;
     var validators = try state.state.validators();
     var validator: ct.phase0.Validator.Type = undefined;
-    try validators.getValue(undefined, 0, &validator);
+    try validators.getValue(0, &validator);
     known.pubkey = validator.pubkey;
     for (0..100) |_| try pending.pushValue(&known);
     try state.state.commit();
@@ -333,7 +333,7 @@ test "deposit preverify caches builder deposits that reuse a known validator pub
     const state = fixture.cached_state;
     var validators = try state.state.validators();
     var known: ct.phase0.Validator.Type = undefined;
-    try validators.getValue(undefined, 0, &known);
+    try validators.getValue(0, &known);
 
     // Well-formed signatures from another key: each deposit fails proof of possession for the
     // validator's pubkey, so none registers a builder and every one is checked at the fork.
@@ -401,7 +401,7 @@ test "deposit preverify caches a builder deposit queued after a valid same-pubke
     var builders = try upgraded.inner.get("builders");
     try std.testing.expectEqual(@as(usize, 1), try builders.length());
     var builder_value: ct.gloas.Builder.Type = undefined;
-    try builders.getValue(undefined, 0, &builder_value);
+    try builders.getValue(0, &builder_value);
     try std.testing.expectEqual(builder.amount, builder_value.balance);
     var remaining = try state.state.castToFork(.gloas).pendingDeposits();
     try std.testing.expectEqual(@as(usize, 1), try remaining.length());

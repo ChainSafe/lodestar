@@ -1,5 +1,5 @@
 import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
-import {ForkName, ForkSeq, isForkPostFulu} from "@lodestar/params";
+import {ForkAll, ForkName, ForkSeq, isForkPostFulu} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   EpochShuffling,
@@ -13,7 +13,9 @@ import {getBlobKzgCommitments} from "../../util/dataColumns.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
 import type {BeaconChain} from "../chain.js";
 import {BlockError, BlockErrorCode} from "../errors/index.js";
+import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
 import {BlockProcessOpts} from "../options.js";
+import type {OrbitVerification} from "../pq/telemetry/index.js";
 import {RegenCaller} from "../regen/index.js";
 import {DAType, IBlockInput} from "./blockInput/index.js";
 import {PayloadEnvelopeInput} from "./payloadEnvelopeInput/payloadEnvelopeInput.js";
@@ -45,14 +47,15 @@ export async function verifyBlocksInEpoch(
   parentBlock: ProtoBlock,
   blockInputs: IBlockInput[],
   payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null,
-  opts: BlockProcessOpts & ImportBlockOpts
+  opts: BlockProcessOpts & ImportBlockOpts,
+  verifications?: Map<IBlockInput, OrbitVerification>
 ): Promise<{
   postStates: IBeaconStateView[];
   proposerBalanceDeltas: number[];
   segmentExecStatus: SegmentExecStatus;
   blockDAStatuses: DataAvailabilityStatus[];
   payloadDAStatuses: Map<Slot, DataAvailabilityStatus>;
-  indexedAttestationsByBlock: IndexedAttestation[][];
+  indexedAttestationsByBlock: IndexedAttestation<ForkAll>[][];
 }> {
   const blocks = blockInputs.map((blockInput) => blockInput.getBlock());
   const lastBlock = blocks.at(-1);
@@ -62,6 +65,17 @@ export async function verifyBlocksInEpoch(
 
   const block0 = blocks[0];
   const block0Epoch = computeEpochAtSlot(block0.message.slot);
+
+  if (this.opts.rejectAttesterSlashings !== false) {
+    for (const block of blocks) {
+      if (
+        block.message.body.attesterSlashings.length > 0 &&
+        attesterSlashingsDisabledAtSlot(this.config, block.message.slot)
+      ) {
+        throw new BlockError(block, {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED});
+      }
+    }
+  }
 
   // Ensure all blocks are in the same epoch
   for (let i = 1; i < blocks.length; i++) {
@@ -111,10 +125,13 @@ export async function verifyBlocksInEpoch(
           } as SegmentExecStatus);
 
     // Store indexed attestations for each block to avoid recomputing them during import
-    const indexedAttestationsByBlock: IndexedAttestation[][] = [];
+    const indexedAttestationsByBlock: IndexedAttestation<ForkAll>[][] = [];
     const attestationShufflingsByBlock: EpochShuffling[][] = [];
     for (const [i, block] of blocks.entries()) {
+      const verification = verifications?.get(blockInputs[i]);
+      let inputSignatures = 0;
       attestationShufflingsByBlock[i] = block.message.body.attestations.map((attestation) => {
+        if (verification) inputSignatures += attestation.signature.length;
         const attEpoch = computeEpochAtSlot(attestation.data.slot);
         // calling getShufflingAtEpoch may take some time for NativeBeaconStateView
         // we should have the shuffling inside ShufflingCache most of the time
@@ -123,13 +140,17 @@ export async function verifyBlocksInEpoch(
           preState0.getShufflingAtEpoch(attEpoch)
         );
       });
+      if (verification) verification.inputSignatures = inputSignatures;
       // Unlike getIndexedAttestation, keep attestingIndices in committee order: sorting them dominates building
       // these on mainnet blocks. See FullyVerifiedBlock.indexedAttestations.
-      indexedAttestationsByBlock[i] = block.message.body.attestations.map((attestation, j) => ({
-        attestingIndices: getAttestingIndices(attestationShufflingsByBlock[i][j], fork, attestation),
-        data: attestation.data,
-        signature: attestation.signature,
-      }));
+      indexedAttestationsByBlock[i] = block.message.body.attestations.map(
+        (attestation, j) =>
+          ({
+            attestingIndices: getAttestingIndices(attestationShufflingsByBlock[i][j], fork, attestation),
+            data: attestation.data,
+            signature: attestation.signature,
+          }) as IndexedAttestation<ForkAll>
+      );
     }
 
     // Pick the data-availability source by fork:
@@ -154,7 +175,8 @@ export async function verifyBlocksInEpoch(
             const {dataAvailabilityStatuses, availableTimeMs} = await verifyPayloadsDataAvailability(
               this.config,
               payloadInputsForDa,
-              abortController.signal
+              abortController.signal,
+              this.clTelemetry
             );
 
             const payloadDAStatuses = new Map<Slot, DataAvailabilityStatus>();
@@ -218,7 +240,8 @@ export async function verifyBlocksInEpoch(
         this.metrics,
         this.validatorMonitor,
         abortController.signal,
-        opts
+        opts,
+        verifications
       ),
 
       // TODO GLOAS: can verify payload signatures in batch too

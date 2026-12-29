@@ -5,6 +5,7 @@ pub const stateTransition = @import("state_transition.zig").stateTransition;
 pub const processSlots = @import("state_transition.zig").processSlots;
 pub const Diagnostics = @import("diagnostics.zig").Diagnostics;
 pub const TransitionOpts = @import("state_transition.zig").TransitionOpts;
+pub const AttestationSignatureStats = @import("block/process_attestation_altair.zig").AttestationSignatureStats;
 
 pub const metrics = @import("metrics.zig");
 pub const ValidatorMonitor = @import("ValidatorMonitor.zig");
@@ -93,6 +94,7 @@ pub const getVoluntaryExitValidity = @import("./block/process_voluntary_exit.zig
 pub const VoluntaryExitValidity = @import("./block/process_voluntary_exit.zig").VoluntaryExitValidity;
 pub const processBlsToExecutionChange = @import("./block/process_bls_to_execution_change.zig").processBlsToExecutionChange;
 pub const processDepositRequest = @import("./block/process_deposit_request.zig").processDepositRequest;
+pub const processDepositRequestIzar = @import("./block/process_deposit_request.zig").processDepositRequestIzar;
 pub const processWithdrawalRequest = @import("./block/process_withdrawal_request.zig").processWithdrawalRequest;
 pub const processConsolidationRequest = @import("./block/process_consolidation_request.zig").processConsolidationRequest;
 
@@ -101,7 +103,6 @@ pub const validator_status = @import("./utils/validator_status.zig");
 pub const ValidatorStatus = validator_status.ValidatorStatus;
 pub const getValidatorStatus = validator_status.getValidatorStatus;
 pub const getBlockRootAtSlot = @import("./utils/block_root.zig").getBlockRootAtSlot;
-pub const computeSlotsSinceEpochStart = @import("./utils/epoch.zig").computeSlotsSinceEpochStart;
 pub const computeStartSlotAtEpoch = @import("./utils/epoch.zig").computeStartSlotAtEpoch;
 pub const AnchorCheckpoint = @import("./AnchorCheckpoint.zig");
 pub const deinitReusedEpochTransitionCache = @import("./state_transition.zig").deinitReusedEpochTransitionCache;
@@ -116,6 +117,8 @@ pub const STATE_SLOTS_PREFIX_LEN = @import("ssz_bytes.zig").STATE_SLOTS_PREFIX_L
 pub const WithdrawalsResult = @import("./block/process_withdrawals.zig").WithdrawalsResult;
 
 pub const test_utils = @import("test_utils/root.zig");
+pub const attesting_set = @import("./utils/attesting_set.zig");
+pub const pq = @import("./utils/pq.zig");
 
 pub const bls = @import("utils/bls.zig");
 const seed = @import("./utils/seed.zig");
@@ -162,6 +165,7 @@ pub const IndexedBuilderState = @import("block/indexed_builder_state.zig").Index
 pub const processPayloadAttestation = @import("block/process_payload_attestation.zig").processPayloadAttestation;
 pub const processBuilderPendingPayments = @import("epoch/process_builder_pending_payments.zig").processBuilderPendingPayments;
 pub const processPtcWindow = @import("epoch/process_ptc_window.zig").processPtcWindow;
+pub const processAttestingSetUpdate = @import("epoch/process_attesting_set_update.zig").processAttestingSetUpdate;
 pub const canBuilderCoverBid = @import("utils/gloas.zig").canBuilderCoverBid;
 pub const getBuilderBidLimit = @import("utils/gloas.zig").getBuilderBidLimit;
 pub const getPayloadTimelinessCommittee = @import("utils/gloas.zig").getPayloadTimelinessCommittee;
@@ -169,3 +173,4 @@ pub const getPayloadTimelinessCommittee = @import("utils/gloas.zig").getPayloadT
 pub const upgradeStateToGloas = @import("slot/upgrade_state_to_gloas.zig").upgradeStateToGloas;
 pub const upgradeStateToHeze = @import("slot/upgrade_state_to_heze.zig").upgradeStateToHeze;
 pub const upgradeStateToIzar = @import("slot/upgrade_state_to_izar.zig").upgradeStateToIzar;
+pub const findValidatorIndex = @import("utils/izar.zig").findValidatorIndex;

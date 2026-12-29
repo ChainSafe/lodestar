@@ -1,21 +1,38 @@
 import {Mock, describe, expect, it, vi} from "vitest";
-import {toHexString} from "@chainsafe/ssz";
-import {ExecutionStatus} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {BeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
+import {fromHexString, toHexString} from "@chainsafe/ssz";
+import {ExecutionStatus, IForkChoice} from "@lodestar/fork-choice";
+import {type PubkeyCache} from "@lodestar/native/pubkeys";
+import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, XMSS_PUBKEY_SIZE} from "@lodestar/params";
+import {BeaconStateView, IBeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {
   getBuilderIndexByPubkey,
   getStateBuilderIndex,
   getStateResponseWithRegen,
   getStateValidatorIndex,
+  resolveStateId,
 } from "../../../../../../src/api/impl/beacon/state/utils.js";
-import {NodeIsSyncing} from "../../../../../../src/api/impl/errors.js";
+import {NodeIsSyncing, ValidationError} from "../../../../../../src/api/impl/errors.js";
 import {IBeaconChain} from "../../../../../../src/chain/index.js";
 import {IBeaconSync, SyncState} from "../../../../../../src/sync/index.js";
 import {generateCachedAltairState} from "../../../../../utils/state.js";
 
 describe("beacon state api utils", () => {
+  describe("resolveStateId", () => {
+    const forkChoice = {} as IForkChoice;
+
+    it("should lowercase a state root", () => {
+      expect(resolveStateId(forkChoice, `0x${"aB".repeat(32)}`)).toBe(`0x${"ab".repeat(32)}`);
+    });
+
+    it.each(["0x", "0x12", `0x${"zz".repeat(32)}`, `0x${"ab".repeat(33)}`, "foo"])(
+      "should reject the invalid state id %s",
+      (stateId) => {
+        expect(() => resolveStateId(forkChoice, stateId)).toThrow(ValidationError);
+      }
+    );
+  });
+
   describe("getStateValidatorIndex", () => {
     const state = new BeaconStateView(generateCachedAltairState());
     const pubkeyCache = state.cachedState.epochCtx.pubkeyCache;
@@ -70,6 +87,33 @@ describe("beacon state api utils", () => {
       } else {
         expect.fail("validator index should be found - Uint8Array input");
       }
+    });
+
+    it("should find an XMSS pubkey of the state with and without the deposit prefix", () => {
+      const toDepositForm = (byte: string): string =>
+        `0x${"00".repeat(48 - XMSS_PUBKEY_SIZE)}${byte.repeat(XMSS_PUBKEY_SIZE)}`;
+      const blsPubkey = `0x${"99".repeat(48)}`;
+      // Validator 1 has key 0x42.. in this state, its BLS key and its key on another branch are in the shared cache
+      const cached = [toDepositForm("42"), toDepositForm("77"), blsPubkey];
+      const cache = {
+        getIndex: (pubkey: Uint8Array) => (cached.includes(toHexString(pubkey)) ? 1 : null),
+      } as unknown as PubkeyCache;
+      const izarState = {
+        validatorCount: 2,
+        getValidator: () => ({pubkey: fromHexString(toDepositForm("42"))}),
+      } as unknown as IBeaconStateView;
+
+      const found = {valid: true, validatorIndex: 1};
+      expect(getStateValidatorIndex(`0x${"42".repeat(XMSS_PUBKEY_SIZE)}`, izarState, cache)).toEqual(found);
+      expect(getStateValidatorIndex(toDepositForm("42"), izarState, cache)).toEqual(found);
+
+      for (const id of [`0x${"77".repeat(XMSS_PUBKEY_SIZE)}`, toDepositForm("77"), blsPubkey]) {
+        expect(getStateValidatorIndex(id, izarState, cache), id).toMatchObject({valid: false, code: 404});
+      }
+    });
+
+    it("should reject pubkeys of a wrong length", () => {
+      expect(getStateValidatorIndex("0x1234", state, pubkeyCache)).toMatchObject({valid: false, code: 400});
     });
   });
 
@@ -138,6 +182,26 @@ describe("beacon state api utils", () => {
     it("throws NodeIsSyncing for a regen-triggering slot while the node is behind and syncing", async () => {
       // notWhileSyncing runs before any regen, so a minimal clock/forkChoice/sync mock is enough
       await expect(getStateResponseWithRegen(syncingChain, sync, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(NodeIsSyncing);
+    });
+
+    it("throws NodeIsSyncing for a regen-triggering slot while the node is waiting for peers", async () => {
+      const waitingForPeers = {state: SyncState.WaitingForPeers} as unknown as IBeaconSync;
+      await expect(getStateResponseWithRegen(syncingChain, waitingForPeers, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(
+        NodeIsSyncing
+      );
+    });
+
+    it("serves a regen-triggering slot while stalled within the block-root window only", async () => {
+      const stalled = {state: SyncState.Stalled} as unknown as IBeaconSync;
+      await expect(getStateResponseWithRegen(syncingChain, stalled, 5 * SLOTS_PER_EPOCH)).resolves.toBe(servedResponse);
+
+      const pastWindowChain = {
+        ...syncingChain,
+        clock: {currentSlot: SLOTS_PER_HISTORICAL_ROOT - SLOTS_PER_EPOCH},
+      } as IBeaconChain;
+      await expect(getStateResponseWithRegen(pastWindowChain, stalled, 5 * SLOTS_PER_EPOCH)).rejects.toThrow(
+        NodeIsSyncing
+      );
     });
 
     it("serves head/finalized/justified/genesis while syncing (no regen wedge risk)", async () => {

@@ -14,6 +14,7 @@ import {DataAvailabilityStatus, isStatePostGloas} from "@lodestar/state-transiti
 import {isErrorAborted, toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
+import {BuilderBanReason} from "../builderCircuitBreaker.js";
 import {BeaconChain} from "../chain.js";
 import {ExecutionInvalidSource} from "../forkChoice/index.js";
 import {RegenCaller} from "../regen/interface.js";
@@ -198,15 +199,16 @@ export async function importExecutionPayload(
   const logCtx = {slot, root: blockRootHex, executionBlock: envelope.payload.blockNumber};
   this.logger.debug("Call engine api newPayload", logCtx);
   const verifyStartSec = Date.now() / 1000;
+  const newPayload = this.executionEngine.notifyNewPayload(
+    fork,
+    envelope.payload,
+    payloadInput.getVersionedHashes(),
+    envelope.parentBeaconBlockRoot,
+    envelope.executionRequests
+  );
+  this.clTelemetry?.envelopeExecution(signedEnvelope, newPayload);
   const [execResult, signatureValid] = await Promise.all([
-    this.executionEngine.notifyNewPayload(
-      fork,
-      envelope.payload,
-      payloadInput.getVersionedHashes(),
-      envelope.parentBeaconBlockRoot,
-      envelope.executionRequests
-    ),
-
+    newPayload,
     opts.validSignature === true
       ? Promise.resolve(true)
       : verifyExecutionPayloadEnvelopeSignature(
@@ -214,7 +216,8 @@ export async function importExecutionPayload(
           blockState,
           signedEnvelope,
           payloadInput.proposerIndex,
-          this.bls
+          this.bls,
+          this.pubkeyCache
         ),
   ]);
   this.logger.debug("Receive engine api newPayload result", {...logCtx, status: execResult.status});
@@ -234,6 +237,19 @@ export async function importExecutionPayload(
       // An LVH above the parent means the payload chain this block builds on is invalid too. The rejected payload
       // itself never enters fork choice, so an LVH equal to the parent hash changes nothing
       const parentHashHex = toRootHex(envelope.payload.parentHash);
+      // The signed payload itself is invalid while its parent is valid, the builder is at fault. A payload that is
+      // malformed or does not match its blob commitments is rejected without a latest valid hash
+      if (
+        execResult.latestValidHash === parentHashHex ||
+        (execResult.latestValidHash === null && protoBlock.executionStatus === ExecutionStatus.Valid)
+      ) {
+        this.builderCircuitBreaker.banBuilder(
+          payloadInput.getBuilderIndex(),
+          slot,
+          blockRootHex,
+          BuilderBanReason.invalidPayload
+        );
+      }
       if (execResult.latestValidHash !== null && execResult.latestValidHash !== parentHashHex) {
         this.executionEngine.invalidateExecutionPayloads(
           {
@@ -301,6 +317,7 @@ export async function importExecutionPayload(
       execStatus,
       dataAvailabilityStatus
     );
+    this.clTelemetry?.envelopeImported(signedEnvelope);
   } catch (e) {
     // The payload chain can be invalidated by a forkchoiceUpdated verdict while the engine was awaited, and the
     // payload itself may already be invalidated through another block delivering it

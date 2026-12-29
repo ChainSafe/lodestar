@@ -1,8 +1,16 @@
 import {ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
+import {isForkPostIzar} from "@lodestar/params";
 import {ArrayOf, Root, Slot, phase0, ssz} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
-import {EmptyArgs, EmptyMeta, EmptyMetaCodec, EmptyRequest, EmptyRequestCodec} from "../../../utils/codecs.js";
+import {
+  EmptyArgs,
+  EmptyMeta,
+  EmptyMetaCodec,
+  EmptyRequest,
+  EmptyRequestCodec,
+  WithVersion,
+} from "../../../utils/codecs.js";
 import {VersionCodec, VersionMeta} from "../../../utils/metadata.js";
 import {Schema} from "../../../utils/schema.js";
 import {Endpoint, RouteDefinitions} from "../../../utils/types.js";
@@ -34,6 +42,7 @@ export type {
 export {block, pool, rewards, state};
 
 const SignedProposerPreferencesListType = ArrayOf(ssz.gloas.SignedProposerPreferences);
+const SignedProposerPreferencesListTypeIzar = ArrayOf(ssz.izar.SignedProposerPreferences);
 
 type SignedProposerPreferencesList = ValueOf<typeof SignedProposerPreferencesListType>;
 
@@ -88,7 +97,9 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         schema: {query: {slot: Schema.Uint, dependent_root: Schema.String}},
       },
       resp: {
-        data: SignedProposerPreferencesListType,
+        data: WithVersion((fork) =>
+          isForkPostIzar(fork) ? SignedProposerPreferencesListTypeIzar : SignedProposerPreferencesListType
+        ),
         meta: VersionCodec,
       },
     },

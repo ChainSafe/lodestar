@@ -17,7 +17,7 @@ participants:
     vc_type: <same-as-cl_type> # defaults to cl_type
     vc_image: <docker-image> # custom VC image (if different from CL)
     vc_extra_params: [] # extra CLI flags for VC
-    supernode: false # combine beacon+vc in single process
+    supernode: false # when enabled, subscribe to all PeerDAS data column subnets and store and serve all data columns
     count: 1 # number of instances with this config
     validator_count: 64 # validators assigned to this participant
 ```

@@ -40,6 +40,7 @@
 //!   fail.
 
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const Allocator = std.mem.Allocator;
 const ct = @import("consensus_types");
 const BeaconConfig = @import("config").BeaconConfig;
@@ -49,6 +50,8 @@ const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const constants = @import("constants");
 const state_transition = @import("state_transition");
 const CachedBeaconState = state_transition.CachedBeaconState;
+const computeEpochAtSlot = state_transition.computeEpochAtSlot;
+const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
 const fork_types = @import("fork_types");
 const clock = @import("clock");
 const ClockConfig = clock.ClockConfig;
@@ -81,8 +84,6 @@ pub const NO_PAYLOAD: PayloadIndex = std.math.maxInt(PayloadIndex);
 pub const PRE_MERGE_PAYLOAD: PayloadIndex = NO_PAYLOAD - 1;
 pub const PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR: u64 = 2;
 pub const DATA_AVAILABILITY_THRESHOLD_DENOMINATOR: u64 = 2;
-pub const PAYLOAD_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR;
-pub const DATA_AVAILABILITY_TIMELY_THRESHOLD: u64 = preset.PTC_SIZE / DATA_AVAILABILITY_THRESHOLD_DENOMINATOR;
 pub const ATTESTATION_TIMELINESS_INDEX = 0;
 pub const PTC_TIMELINESS_INDEX = 1;
 
@@ -101,6 +102,7 @@ pub const Error = error{
     NotFinalizedDescendant,
     AttestationTargetEpochNotCurrentOrPrevious,
     AttestationTargetEpochSlotMismatch,
+    AttestationTargetBeforeIzar,
     UnknownAttestationTarget,
     UnknownAttestationBlock,
     AttestationForFutureBlock,
@@ -233,14 +235,7 @@ const PtcMessage = struct {
     blob_data_available: bool,
 };
 
-const PtcMessages = struct {
-    items: [preset.MAX_PAYLOAD_ATTESTATIONS]PtcMessage = undefined,
-    len: usize = 0,
-
-    fn slice(self: *const PtcMessages) []const PtcMessage {
-        return self.items[0..self.len];
-    }
-};
+const PtcMessages = BoundedArray(PtcMessage, preset.MAX_PAYLOAD_ATTESTATIONS);
 
 pub const Block = struct {
     root: Root,
@@ -350,15 +345,18 @@ pub const AnchorAncestor = struct {
     slot: Slot,
 };
 
-/// The finalized block, the justified block and the anchor's parent, plus the checkpoint
-/// block and the block before it for the anchor's epoch and the previous epoch.
-pub const MAX_ANCHOR_ANCESTORS = 7;
+/// The finalized block, the justified block and every block from the previous dependent root of
+/// the earliest checkpoint the chain can finalize next, at most 3 epochs before the anchor state's
+/// epoch, to the anchor's parent: at most 6 epochs of blocks.
+pub const MAX_ANCHOR_ANCESTORS = 6 * preset.SLOTS_PER_EPOCH + 2;
 
 /// Balances of the justified checkpoint state (spec `store.checkpoint_states[store.justified_checkpoint]`).
 /// Owned by the store once returned from `StateProvider`.
 pub const JustifiedBalances = struct {
+    /// From Izar, zero outside the spec `get_fork_choice_indices`.
     effective_balance_increments: []u16,
-    /// Validators active in the state's current epoch and not slashed.
+    /// The unslashed spec `get_fork_choice_indices`: validators active in the state's current
+    /// epoch, from Izar its core.
     active_unslashed: std.bit_set.Dynamic,
 
     pub const empty: JustifiedBalances = .{ .effective_balance_increments = &.{}, .active_unslashed = .{} };
@@ -405,7 +403,8 @@ const CheckpointUpdate = struct {
 /// What the fast confirmation rule reads from one beacon state (spec `balance_source`).
 pub const BalanceSource = struct {
     effective_balance_increments: []u16,
-    /// Validators active in the state's current epoch.
+    /// Spec `get_fork_choice_indices`: the validators active in the state's current epoch, from
+    /// Izar its core.
     active: std.bit_set.Dynamic,
     slashed: std.bit_set.Dynamic,
 
@@ -433,7 +432,8 @@ pub const StateProvider = struct {
         /// Effective balance increments of `validators` in the state of block `root`, written to
         /// `out`. `is_head_weak` calls it for equivocators whose justified balance is zero, so it
         /// is only needed when the justified balances zero out slashed and inactive validators.
-        stateBalanceIncrements: ?*const fn (ctx: *anyopaque, allocator: Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) anyerror!void = null,
+        /// From Izar, zero for validators outside the core of the `justified` checkpoint.
+        stateBalanceIncrements: ?*const fn (ctx: *anyopaque, allocator: Allocator, root: Root, justified: Checkpoint, validators: []const ValidatorIndex, out: []u16) anyerror!void = null,
         /// Fast confirmation only: the state at `checkpoint` (spec `store.checkpoint_states`).
         checkpointBalanceSource: ?*const fn (ctx: *anyopaque, allocator: Allocator, checkpoint: Checkpoint) anyerror!BalanceSource = null,
         /// Fast confirmation only: the state of block `root`, advanced to the start of `epoch`
@@ -450,9 +450,9 @@ pub const StateProvider = struct {
     }
 
     /// False when the provider has no `stateBalanceIncrements`.
-    pub fn stateBalanceIncrements(self: StateProvider, allocator: Allocator, root: Root, validators: []const ValidatorIndex, out: []u16) !bool {
+    pub fn stateBalanceIncrements(self: StateProvider, allocator: Allocator, root: Root, justified: Checkpoint, validators: []const ValidatorIndex, out: []u16) !bool {
         const get = self.vtable.stateBalanceIncrements orelse return false;
-        try get(self.ctx, allocator, root, validators, out);
+        try get(self.ctx, allocator, root, justified, validators, out);
         return true;
     }
 
@@ -522,10 +522,11 @@ pub const Store = struct {
     unrealized_justified_balances: ?LoadedBalances,
     provider: StateProvider,
     head_cache: head_mod.Cache,
-    /// Execution status of the parent node the root block extends. A post-merge Gloas anchor
-    /// builds on its bid's parent payload, `.syncing` until the engine gives a verdict; for any
-    /// other anchor the ancestors count as validated. `prune` saves the dropped ancestors' status
-    /// here.
+    /// Status of the base payload: the parent payload of the anchor block, or of the new root
+    /// after a prune drops the anchor. `payloads` has no entry for it.
+    /// - Gloas anchor the engine has not validated: `.syncing` until the engine gives a verdict.
+    /// - Any other anchor: its ancestors count as validated.
+    /// - `prune` saves the status of the dropped blocks here.
     root_base_status: ExecutionStatus,
     /// The first blocks of the table are this many `AnchorAncestor`s.
     anchor_ancestor_count: BlockIndex,
@@ -726,7 +727,7 @@ pub const Store = struct {
             const block = self.getCheckpointBlock(anchor_index, checkpoint.epoch) orelse return error.AnchorCheckpointNotAncestor;
             if (!std.mem.eql(u8, &self.blockRoot(block), &checkpoint.root)) return error.AnchorCheckpointNotAncestor;
         }
-        self.installJustifiedBalances(try self.loadJustifiedBalances(self.justified_checkpoint));
+        try self.reloadJustifiedBalances();
         return self;
     }
 
@@ -996,6 +997,12 @@ pub const Store = struct {
         }
     }
 
+    /// Asks the provider for the balances of the justified checkpoint again, for a caller that
+    /// replaced them.
+    pub fn reloadJustifiedBalances(self: *Store) !void {
+        self.installJustifiedBalances(try self.loadJustifiedBalances(self.justified_checkpoint));
+    }
+
     fn loadJustifiedBalances(self: *const Store, checkpoint: Checkpoint) !LoadedBalances {
         var balances = try self.provider.justifiedBalances(self.allocator, checkpoint);
         errdefer balances.deinit(self.allocator);
@@ -1120,7 +1127,7 @@ pub const Store = struct {
         const summary = try BlockSummary.fromBlock(self.allocator, io, block, block_root, post_state, execution_status);
         var ptc_messages: PtcMessages = .{};
         if (block.forkSeq().gte(.gloas)) try self.indexPtcMessages(block, post_state, &ptc_messages);
-        try self.importBlock(&summary, ptc_messages.slice());
+        try self.importBlock(&summary, ptc_messages.constSlice());
     }
 
     /// Spec `on_block` from a `BlockSummary`. The block's payload attestations are not applied;
@@ -1228,12 +1235,12 @@ pub const Store = struct {
         const epoch = self.currentEpoch();
         const head_dependent_root = self.getShufflingDependentRoot(head, epoch);
         const block_dependent_root = self.getShufflingDependentRoot(index, epoch);
-        // Both are null when the dependent slot is older than the store's first block,
-        // and then both chains share the dependent block.
+        // A root is null when the dependent slot is older than the store's first block. The boost
+        // is withheld then, as we can't confirm the proposer is from the canonical chain.
         const is_same_dependent_root = if (head_dependent_root) |head_root|
             if (block_dependent_root) |block_root| std.mem.eql(u8, &head_root, &block_root) else false
         else
-            block_dependent_root == null;
+            false;
         if (is_timely and is_first_block and is_same_dependent_root) {
             self.proposer_boost_root = self.blockRoot(index);
             self.head_cache.dirty = true;
@@ -1244,12 +1251,14 @@ pub const Store = struct {
     fn indexPtcMessages(self: *const Store, block: AnyBeaconBlock, post_state: *CachedBeaconState, out: *PtcMessages) !void {
         if (try post_state.state.slot() == 0) return;
         switch (block.forkSeq()) {
-            inline .gloas, .heze, .izar => |fork| {
+            // Izar blocks carry no payload attestations
+            .izar => return,
+            inline .gloas, .heze => |fork| {
                 const typed = block.castToFork(.full, fork);
                 const state = post_state.state.castToFork(fork);
                 const payload_attestations = typed.body().inner.payload_attestations.items;
-                std.debug.assert(out.len == 0);
-                std.debug.assert(payload_attestations.len <= out.items.len);
+                std.debug.assert(out.empty());
+                std.debug.assert(payload_attestations.len <= PtcMessages.capacity);
                 for (payload_attestations) |*payload_attestation| {
                     const data = &payload_attestation.data;
                     var ptc: ForkTypes(fork).PayloadTimelinessCommittee.Type = undefined;
@@ -1270,8 +1279,7 @@ pub const Store = struct {
                     }
                     if (message.positions.count() == 0) continue;
                     message.block = self.blockIndex(data.beacon_block_root).?;
-                    out.items[out.len] = message;
-                    out.len += 1;
+                    out.appendAssumeCapacity(message);
                 }
             },
             else => unreachable,
@@ -1291,6 +1299,9 @@ pub const Store = struct {
             }
         }
         if (target.epoch != computeEpochAtSlot(data.slot)) return error.AttestationTargetEpochSlotMismatch;
+        // Votes with a target before the upgrade are not considered
+        const izar_epoch = self.config.chain.IZAR_FORK_EPOCH;
+        if (target.epoch < izar_epoch and self.currentEpoch() >= izar_epoch) return error.AttestationTargetBeforeIzar;
         if (!self.hasBlock(target.root)) return error.UnknownAttestationTarget;
         const block = self.blockIndex(data.beacon_block_root) orelse return error.UnknownAttestationBlock;
         const block_slot = self.blockSlot(block);
@@ -1381,6 +1392,8 @@ pub const Store = struct {
     fn drainQueuedMessages(self: *Store, current_slot: Slot) void {
         const queued = self.queued_votes.items;
         std.debug.assert(queued.len <= self.latest_votes.items.len);
+        // Votes with a target before the upgrade are not considered
+        const first_slot = if (self.config.forkSeq(current_slot).gte(.izar)) computeStartSlotAtEpoch(self.config.chain.IZAR_FORK_EPOCH) else 0;
         var validators = self.queued_validators.iterator(.{});
         // Stops at the last queued validator instead of scanning the empty words after it.
         for (0..self.queued_count) |_| {
@@ -1389,7 +1402,7 @@ pub const Store = struct {
             std.debug.assert(id.* != NO_VOTE);
             const message = self.distinct_votes.messages.items[id.*];
             if (message.slot >= current_slot) continue;
-            self.applyVote(index, id.*, message);
+            if (message.slot >= first_slot) self.applyVote(index, id.*, message);
             id.* = NO_VOTE;
             self.queued_validators.unset(index);
             self.queued_count -= 1;
@@ -1506,8 +1519,9 @@ pub const Store = struct {
     ) Error!void {
         const block = self.blockIndex(beacon_block_root) orelse return error.UnknownBlock;
         if (slot != self.blockSlot(block)) return;
+        const ptc_size = self.blockPtcVotes(block).len;
         for (positions) |position| {
-            if (position >= preset.PTC_SIZE) return error.InvalidPtcPosition;
+            if (position >= ptc_size) return error.InvalidPtcPosition;
         }
         self.setPtcVotes(block, positions, payload_present, blob_data_available);
     }
@@ -1633,10 +1647,9 @@ pub const Store = struct {
         return .applied;
     }
 
-    /// A `VALID` verdict on the payload a Gloas root builds on, which has no row of its own.
+    /// A `VALID` verdict for the base payload (see `root_base_status`), which `onPayloadValid` cannot find by hash.
     fn onRootBaseValid(self: *Store, block_hash: *const Root) VerdictResult {
-        const root_parent_hash = &self.blocks.items(.bid_parent_block_hash)[0];
-        if (std.mem.eql(u8, block_hash, &constants.ZERO_HASH) or !std.mem.eql(u8, block_hash, root_parent_hash)) return .unknown_lvh;
+        if (!self.isRootBaseHash(block_hash)) return .unknown_lvh;
         switch (self.root_base_status) {
             .invalid => return .contradiction,
             .syncing => {},
@@ -1645,6 +1658,12 @@ pub const Store = struct {
         self.root_base_status = .valid;
         self.head_cache.dirty = true;
         return .applied;
+    }
+
+    /// Whether `hash` is the hash of the base payload (see `root_base_status`).
+    fn isRootBaseHash(self: *const Store, hash: *const Root) bool {
+        const base = &self.blocks.items(.bid_parent_block_hash)[self.anchor_ancestor_count];
+        return !std.mem.eql(u8, hash, &constants.ZERO_HASH) and std.mem.eql(u8, hash, base);
     }
 
     const ValidWalk = struct { count: usize, validates_root_base: bool };
@@ -1685,8 +1704,8 @@ pub const Store = struct {
     /// - The walk starts at the node of `from_root` whose payload chain starts at
     ///   `from_block_hash`, or fails with `error.UnknownBlock`, for example for a Gloas `.full`
     ///   node whose payload has not arrived.
-    /// - It marks payloads invalid from there down to `latest_valid_hash`, exclusive. A zero hash
-    ///   reaches down through the merge block.
+    /// - It marks payloads invalid from there down to `latest_valid_hash`, exclusive, which may be
+    ///   the payload a Gloas root builds on. A zero hash reaches down through the merge block.
     /// - With a null or unknown `latest_valid_hash`, `.from_block` invalidates only the start
     ///   node's own payload and `.child_payload` changes nothing.
     pub fn onPayloadInvalid(self: *Store, from_root: Root, from_block_hash: Root, latest_valid_hash: ?Root, judged: InvalidJudged) Error!VerdictResult {
@@ -1704,7 +1723,7 @@ pub const Store = struct {
         const lvh_found = if (latest_valid_hash) |lvh| while (chain.next()) |block| {
             if (std.mem.eql(u8, &self.payloadHash(own_payloads[block]), &lvh)) break true;
             count += 1;
-        } else false else false;
+        } else self.isRootBaseHash(&lvh) else false;
         if (!lvh_found) {
             if (judged == .child_payload) return .unusable_lvh;
             count = 1;
@@ -1799,24 +1818,44 @@ pub const Store = struct {
         return self.blocks.items(.fork)[block].gte(.gloas) and self.blocks.items(.own_payload)[block] != NO_PAYLOAD;
     }
 
+    /// The block's spec `payload_timeliness_vote[root]` and `payload_data_availability_vote[root]`:
+    /// an Izar block has `PTC_SIZE_IZAR` of them.
+    pub fn blockPtcVotes(self: *const Store, block: BlockIndex) []const PtcVote {
+        const size: usize = if (self.blocks.items(.fork)[block].gte(.izar)) preset.PTC_SIZE_IZAR else preset.PTC_SIZE;
+        return self.ptc_votes.items[block][0..size];
+    }
+
     /// Spec `payload_timeliness`.
     pub fn payloadTimeliness(self: *const Store, block: BlockIndex, timely: bool) bool {
         if (!self.isPayloadVerified(block)) return !timely;
+        const votes = self.blockPtcVotes(block);
         var matching: u64 = 0;
-        for (self.ptc_votes.items[block]) |vote| {
+        for (votes) |vote| {
             if (vote.voted and vote.payload_present == timely) matching += 1;
         }
-        return matching > PAYLOAD_TIMELY_THRESHOLD;
+        return matching > votes.len / PAYLOAD_TIMELY_THRESHOLD_DENOMINATOR;
     }
 
     /// Spec `payload_data_availability`.
     pub fn payloadDataAvailability(self: *const Store, block: BlockIndex, available: bool) bool {
         if (!self.isPayloadVerified(block)) return !available;
+        const votes = self.blockPtcVotes(block);
         var matching: u64 = 0;
-        for (self.ptc_votes.items[block]) |vote| {
+        for (votes) |vote| {
             if (vote.voted and vote.blob_data_available == available) matching += 1;
         }
-        return matching > DATA_AVAILABILITY_TIMELY_THRESHOLD;
+        return matching > votes.len / DATA_AVAILABILITY_THRESHOLD_DENOMINATOR;
+    }
+
+    /// Spec `has_payload_vote_margin` for the block's timeliness or data availability votes.
+    fn hasPayloadVoteMargin(self: *const Store, block: BlockIndex, comptime field: enum { payload_present, blob_data_available }) bool {
+        const votes = self.blockPtcVotes(block);
+        var score: i64 = 0;
+        for (votes) |vote| {
+            if (!vote.voted) continue;
+            score += if (@field(vote, @tagName(field))) 1 else -1;
+        }
+        return score > @as(i64, @intCast(@as(u64, votes.len) * self.config.chain.PROPOSER_SCORE_BOOST / 100));
     }
 
     /// Spec `is_previous_slot_payload_decision`.
@@ -1829,8 +1868,13 @@ pub const Store = struct {
     pub fn shouldExtendPayload(self: *const Store, block: BlockIndex) Error!bool {
         if (self.blockSlot(block) + 1 != self.currentSlot()) return error.PayloadNotFromPreviousSlot;
         if (!self.isPayloadVerified(block)) return false;
-        const payload_is_timely = self.payloadTimeliness(block, true);
-        const payload_data_is_available = self.payloadDataAvailability(block, true);
+        // Blocks no longer carry PTC votes, so the PTC overrules the proposer only by a
+        // margin. This holds from the first Izar slot, also for the last block before the upgrade.
+        const needs_margin = self.config.forkSeq(self.currentSlot()).gte(.izar);
+        const payload_is_timely = self.payloadTimeliness(block, true) and
+            (!needs_margin or self.hasPayloadVoteMargin(block, .payload_present));
+        const payload_data_is_available = self.payloadDataAvailability(block, true) and
+            (!needs_margin or self.hasPayloadVoteMargin(block, .blob_data_available));
         if (payload_is_timely and payload_data_is_available) return true;
         const proposer_block = self.blockIndex(self.proposer_boost_root) orelse return true;
         if (self.blocks.items(.parent)[proposer_block] != block) return true;
@@ -1954,16 +1998,9 @@ pub fn secondsToMilliseconds(seconds: u64) u64 {
     return seconds * 1000;
 }
 
-pub fn computeEpochAtSlot(slot: Slot) Epoch {
-    return slot / preset.SLOTS_PER_EPOCH;
-}
-
-pub fn computeStartSlotAtEpoch(epoch: Epoch) Slot {
-    return epoch * preset.SLOTS_PER_EPOCH;
-}
-
+/// Spec `compute_slots_since_epoch_start`.
 pub fn computeSlotsSinceEpochStart(slot: Slot) Slot {
-    return slot - computeStartSlotAtEpoch(computeEpochAtSlot(slot));
+    return slot % preset.SLOTS_PER_EPOCH;
 }
 
 /// Spec `compute_shuffling_dependent_slot`.

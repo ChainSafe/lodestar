@@ -139,6 +139,13 @@ export type BlockExtraMeta =
  */
 
 export type ProtoBlock = BlockExtraMeta & {
+  /** Members of the block's payload timeliness committee, `PTC_SIZE` when not set */
+  ptcSize?: number;
+  /**
+   * Percent of the PTC by which its votes must lean to overrule the proposer in
+   * `should_extend_payload`, `PROPOSER_SCORE_BOOST` from the last block before Izar and not set before
+   */
+  payloadVoteMarginPercent?: number;
   /**
    * The slot is not necessary for ProtoArray,
    * it just exists so external components can easily query the block slot.

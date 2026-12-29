@@ -1,5 +1,5 @@
 import {ForkChoice} from "@lodestar/fork-choice";
-import {BeaconBlock, Slot} from "@lodestar/types";
+import {BeaconBlock, IndexedAttestation, Slot} from "@lodestar/types";
 
 /**
  * A specific forkchoice implementation to mark some blocks as timely or not.
@@ -20,5 +20,17 @@ export class TimelinessForkChoice extends ForkChoice {
     }
 
     return super.isBlockReceivedTimely(block, receiveDelayMs);
+  }
+
+  /**
+   * Drop the votes of the `lateSlot`. A block received late misses the attestation deadline of its slot, so its
+   * attesters do not vote for it.
+   */
+  onAttestation(attestation: IndexedAttestation, attDataRoot: string, forceImport?: boolean): void {
+    if (attestation.data.slot === this.lateSlot) {
+      return;
+    }
+
+    super.onAttestation(attestation, attDataRoot, forceImport);
   }
 }

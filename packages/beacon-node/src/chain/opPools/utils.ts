@@ -1,10 +1,22 @@
-import {BeaconConfig} from "@lodestar/config";
-import {DbBatch, Id, Repository} from "@lodestar/db";
+import {BeaconConfig, ChainForkConfig} from "@lodestar/config";
+import {DbBatch, Id, KeyValue, Repository} from "@lodestar/db";
 import {Signature} from "@lodestar/native/blst";
-import {BLS_WITHDRAWAL_PREFIX, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER} from "@lodestar/params";
-import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {
+  BLS_WITHDRAWAL_PREFIX,
+  DOMAIN_BEACON_ATTESTER,
+  DOMAIN_BEACON_PROPOSER,
+  ForkAll,
+  ForkSeq,
+} from "@lodestar/params";
+import {IBeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
+import {Logger, toHex} from "@lodestar/utils";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
+
+/** From https://eips.ethereum.org/EIPS/eip-8560#activation-and-end */
+export function attesterSlashingsDisabledAtSlot(config: ChainForkConfig, slot: Slot): boolean {
+  return computeEpochAtSlot(slot) >= config.ATTESTER_SLASHINGS_DISABLED_EPOCH && config.getForkSeq(slot) < ForkSeq.izar;
+}
 
 export function getProposerSlashingSignatureDomain(
   config: BeaconConfig,
@@ -17,7 +29,7 @@ export function getProposerSlashingSignatureDomain(
 export function getAttesterSlashingSignatureDomains(
   config: BeaconConfig,
   stateSlot: Slot,
-  slashing: AttesterSlashing
+  slashing: AttesterSlashing<ForkAll>
 ): [Domain, Domain] {
   return [
     config.getDomain(
@@ -94,15 +106,34 @@ export function isElectraAggregate(aggregate: AggregateFast): aggregate is Aggre
 }
 
 /**
+ * Load all entries of `dbRepo` except those that cannot be decoded, one bad entry must not lose the others.
+ */
+export async function loadEntries<K extends Id, V>(
+  dbRepo: Repository<K, V>,
+  logger: Logger
+): Promise<KeyValue<K, V>[]> {
+  const entries: KeyValue<K, V>[] = [];
+  for await (const {key, value} of dbRepo.binaryEntriesStream()) {
+    try {
+      entries.push({key: dbRepo.decodeKey(key), value: dbRepo.decodeValue(value)});
+    } catch (e) {
+      logger.debug("Dropped persisted entry that cannot be decoded", {key: toHex(key)}, e as Error);
+    }
+  }
+  return entries;
+}
+
+/**
  * Persist target items `items` in `dbRepo` doing minimum put and delete writes.
  * Reads all keys in repository to compute the diff between current persisted data and target data.
  */
 export async function persistDiff<K extends Id, V>(
   dbRepo: Repository<K, V>,
   items: {key: K; value: V}[],
-  serializeKey: (key: K) => number | string,
   opts: {updateExisting?: boolean} = {}
 ): Promise<void> {
+  // Compare encoded keys, `keys()` returns bytes for a numeric id if the repository does not override `decodeKey`
+  const serializeKey = (key: K): string => toHex(dbRepo.encodeKey(key));
   const persistedKeys = await dbRepo.keys();
   const batch: DbBatch<K, V> = [];
 

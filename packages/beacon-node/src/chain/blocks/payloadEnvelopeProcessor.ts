@@ -58,16 +58,27 @@ export class PayloadEnvelopeProcessor {
   }
 
   private async waitForDataAndImport(payloadInput: PayloadEnvelopeInput, opts: ImportPayloadOpts): Promise<void> {
+    const cl = this.chain.clTelemetry;
     const {dataAvailabilityStatuses} = await verifyPayloadsDataAvailability(
       this.chain.config,
       [payloadInput],
-      this.signal
+      this.signal,
+      cl
     );
 
-    while (this.jobQueue.jobLen >= QUEUE_MAX_LENGTH) {
-      await this.jobQueue.waitForSpace();
-    }
+    try {
+      while (this.jobQueue.jobLen >= QUEUE_MAX_LENGTH) {
+        await this.jobQueue.waitForSpace();
+      }
 
-    return this.jobQueue.push(payloadInput, dataAvailabilityStatuses[0], opts);
+      return await this.jobQueue.push(payloadInput, dataAvailabilityStatuses[0], opts);
+    } catch (e) {
+      if (cl && payloadInput.hasPayloadEnvelope()) {
+        cl.envelopeNotImported(payloadInput.getPayloadEnvelope(), e, (root) =>
+          this.chain.forkChoice.hasPayloadHexUnsafe(root)
+        );
+      }
+      throw e;
+    }
   }
 }

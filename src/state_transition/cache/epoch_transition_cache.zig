@@ -32,9 +32,9 @@ const c = @import("constants");
 const FAR_FUTURE_EPOCH = c.FAR_FUTURE_EPOCH;
 const MIN_ACTIVATION_BALANCE = preset.MIN_ACTIVATION_BALANCE;
 
-const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
 const computeBaseRewardPerIncrement = @import("../utils/sync_committee.zig").computeBaseRewardPerIncrement;
 const processPendingAttestations = @import("../epoch/process_pending_attestations.zig").processPendingAttestations;
+const hasTargetUnslashedBalances = @import("../utils/target_unslashed_balance.zig").hasTargetUnslashedBalances;
 const Node = @import("persistent_merkle_tree").Node;
 const vfc = @import("./validator_flat_cache.zig");
 const validator_chunks = @import("../utils/validator_chunks.zig");
@@ -45,36 +45,40 @@ const EpochShuffling = @import("../utils/epoch_shuffling.zig").EpochShuffling;
 const BoolArray = std.ArrayList(bool);
 const UsizeArray = std.ArrayList(usize);
 const U8Array = std.ArrayList(u8);
+const U16Array = std.ArrayList(u16);
 const U64Array = std.ArrayList(u64);
+
+const max_effective_balance_electra_increments: u16 = preset.MAX_EFFECTIVE_BALANCE_ELECTRA / preset.EFFECTIVE_BALANCE_INCREMENT;
+const min_activation_balance_increments: u16 = preset.MIN_ACTIVATION_BALANCE / preset.EFFECTIVE_BALANCE_INCREMENT;
 
 /// A tail buffer data structure which provides a view on a borrowed base slice
 /// and a fixed growable tail for validators added during epoch processing.
 ///
-/// Provides validator-indexed compounding flags.
+/// Provides validator-indexed effective balance limits, in EFFECTIVE_BALANCE_INCREMENT units.
 ///
 /// NOTE: This data structure is useful for views on large arrays with a small,
 /// upper-limit on array growth. The tail avoids reallocating the process-global
 /// reused cache.
-const CompoundingValidatorFlags = struct {
+const EffectiveBalanceLimits = struct {
     /// An immutable view on the base array.
-    base: []const bool,
+    base: []const u16,
     /// Growth is bounded by `preset.MAX_PENDING_DEPOSITS_PER_EPOCH` = 16.
-    tail: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]bool = undefined,
+    tail: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]u16 = undefined,
     tail_len: usize = 0,
 
-    /// Appends the flag for a validator added during epoch processing.
+    /// Appends the limit for a validator added during epoch processing.
     ///
     /// Asserts that the fixed tail has remaining capacity.
-    fn append(self: *CompoundingValidatorFlags, value: bool) void {
+    fn append(self: *EffectiveBalanceLimits, value: u16) void {
         std.debug.assert(self.tail_len < self.tail.len);
         self.tail[self.tail_len] = value;
         self.tail_len += 1;
     }
 
-    /// Returns a validator's flag from the borrowed base or fixed tail.
+    /// Returns a validator's limit from the borrowed base or fixed tail.
     ///
     /// The index must be within the combined logical length.
-    fn get(self: *const CompoundingValidatorFlags, validator_index: usize) bool {
+    fn get(self: *const EffectiveBalanceLimits, validator_index: usize) u16 {
         if (validator_index < self.base.len) return self.base[validator_index];
 
         const tail_index = validator_index - self.base.len;
@@ -82,6 +86,8 @@ const CompoundingValidatorFlags = struct {
         return self.tail[tail_index];
     }
 };
+
+const IzarEpochData = @import("izar_epoch_data.zig").IzarEpochData;
 
 const ValidatorActivation = struct {
     validator_index: ValidatorIndex,
@@ -133,7 +139,8 @@ const ValidatorScan = struct {
     is_active_curr: []bool,
     is_active_next: []bool,
     /// Empty before electra.
-    is_compounding: []bool,
+    effective_balance_limits: []u16,
+    is_post_izar: bool,
     flags: []u8,
     /// A chunk writes its active indices for `current_epoch + 2` from its own start onward.
     next_active: []u32,
@@ -241,7 +248,14 @@ fn scanValidatorChunk(scan_ptr: *const ValidatorScan, chunk: validator_chunks.Ch
         scan.is_active_prev[i] = is_active_prev;
         scan.is_active_curr[i] = is_active_curr;
         scan.is_active_next[i] = is_active_next;
-        if (scan.is_compounding.len > 0) scan.is_compounding[i] = validator.bits.compounding;
+        if (scan.effective_balance_limits.len > 0) {
+            scan.effective_balance_limits[i] = if (scan.is_post_izar)
+                validator.max_effective_balance_increments
+            else if (validator.bits.compounding)
+                max_effective_balance_electra_increments
+            else
+                min_activation_balance_increments;
+        }
 
         if (is_active_curr) {
             total_active_stake_by_increment += scan.effective_balance_increments[i];
@@ -326,7 +340,7 @@ const ReusedEpochTransitionCache = struct {
     /// index_scratch.
     chunk_counts: UsizeArray,
 
-    is_compounding_validator_arr: BoolArray,
+    effective_balance_limit_arr: U16Array,
 
     previous_epoch_participation: U8Array,
     current_epoch_participation: U8Array,
@@ -364,7 +378,7 @@ const ReusedEpochTransitionCache = struct {
             validator_chunks.count(validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH),
         );
         errdefer self.chunk_counts.deinit(allocator);
-        self.is_compounding_validator_arr = .empty;
+        self.effective_balance_limit_arr = .empty;
         self.previous_epoch_participation = .empty;
         self.current_epoch_participation = .empty;
         self.validator_scratch = try U64Array.initCapacity(allocator, validator_count);
@@ -411,7 +425,7 @@ const ReusedEpochTransitionCache = struct {
         self.next_epoch_shuffling_active_validator_indices.deinit(self.allocator);
         self.index_scratch.deinit(self.allocator);
         self.chunk_counts.deinit(self.allocator);
-        self.is_compounding_validator_arr.deinit(self.allocator);
+        self.effective_balance_limit_arr.deinit(self.allocator);
         self.previous_epoch_participation.deinit(self.allocator);
         self.current_epoch_participation.deinit(self.allocator);
         self.validator_scratch.deinit(self.allocator);
@@ -454,6 +468,12 @@ pub fn deinitReusedEpochTransitionCache() void {
     }
 }
 
+/// Drops this thread's reference to the validators tree of the last epoch transition. A fork upgrade that rewrites
+/// every validator record would otherwise keep the whole old tree alive until the next epoch transition.
+pub fn releaseReusedValidatorTree() void {
+    if (_reused_cache) |cache| cache.validator_flat_cache.invalidate();
+}
+
 /// Borrows thread-local buffers. Callers must serialize cache lifetimes within each thread from
 /// `init` through `deinit` and exclude `deinitReusedEpochTransitionCache` throughout.
 pub const EpochTransitionCache = struct {
@@ -477,7 +497,7 @@ pub const EpochTransitionCache = struct {
     inclusion_delays: []const usize,
     // this is borrowed from ReusedEpochTransitionCache
     flags: []const u8,
-    compounding_validator_flags: CompoundingValidatorFlags,
+    effective_balance_limits: EffectiveBalanceLimits,
     /// Shared by processInactivityUpdates() and getRewardsAndPenalties(). Holds the previous step's
     /// values, so each step overwrites it before reading.
     validator_scratch: []u64,
@@ -500,13 +520,18 @@ pub const EpochTransitionCache = struct {
     is_active_prev_epoch: []const bool,
     is_active_curr_epoch: []const bool,
     is_active_next_epoch: []const bool,
+    /// The attesting sets from Izar, which take the place of the active validators
+    izar: ?IzarEpochData,
+    /// From Izar: the total active stake of the next epoch, all active validators, which the base
+    /// reward follows. Updated in processEffectiveBalanceUpdates.
+    next_epoch_total_active_stake_by_increment: u64,
 
-    pub fn appendCompoundingValidatorFlag(self: *EpochTransitionCache, value: bool) void {
-        self.compounding_validator_flags.append(value);
+    pub fn appendEffectiveBalanceLimit(self: *EpochTransitionCache, limit: u64) void {
+        self.effective_balance_limits.append(@intCast(limit / preset.EFFECTIVE_BALANCE_INCREMENT));
     }
 
-    pub fn isCompoundingValidator(self: *const EpochTransitionCache, validator_index: usize) bool {
-        return self.compounding_validator_flags.get(validator_index);
+    pub fn getEffectiveBalanceLimit(self: *const EpochTransitionCache, validator_index: usize) u64 {
+        return @as(u64, self.effective_balance_limits.get(validator_index)) * preset.EFFECTIVE_BALANCE_INCREMENT;
     }
 
     // this is the same to beforeProcessEpoch in typesript version
@@ -582,7 +607,7 @@ pub const EpochTransitionCache = struct {
         const effective_balances_by_increments = epoch_cache.getEffectiveBalanceIncrements().items;
 
         if (fork_seq.gte(.electra)) {
-            try reused_cache.is_compounding_validator_arr.resize(reused_cache.allocator, validator_count);
+            try reused_cache.effective_balance_limit_arr.resize(reused_cache.allocator, validator_count);
         }
         if (fork_seq.gte(.altair)) {
             try reused_cache.previous_epoch_participation.resize(reused_cache.allocator, validator_count);
@@ -610,7 +635,8 @@ pub const EpochTransitionCache = struct {
             .is_active_prev = reused_cache.is_active_prev_epoch.items[0..validator_count],
             .is_active_curr = reused_cache.is_active_current_epoch.items[0..validator_count],
             .is_active_next = reused_cache.is_active_next_epoch.items[0..validator_count],
-            .is_compounding = if (fork_seq.gte(.electra)) reused_cache.is_compounding_validator_arr.items[0..validator_count] else &.{},
+            .effective_balance_limits = if (fork_seq.gte(.electra)) reused_cache.effective_balance_limit_arr.items[0..validator_count] else &.{},
+            .is_post_izar = fork_seq.gte(.izar),
             .flags = reused_cache.flags.items[0..validator_count],
             .next_active = reused_cache.next_epoch_shuffling_active_validator_indices.items[0..validator_count],
             .registry_candidates = reused_cache.index_scratch.items[0..validator_count],
@@ -646,6 +672,28 @@ pub const EpochTransitionCache = struct {
                     }),
                     .eject => try indices_to_eject.append(allocator, index),
                 }
+            }
+        }
+
+        var izar: ?IzarEpochData = null;
+        errdefer if (izar) |*data| data.deinit(allocator);
+        if (fork_seq == .izar) {
+            izar = try IzarEpochData.init(
+                allocator,
+                try state.tryCastToFork(.izar),
+                cached_fields,
+                effective_balances_by_increments[0..validator_count],
+                scan.previous_epoch_participation.?,
+                scan.current_epoch_participation.?,
+                prev_epoch,
+                current_epoch,
+                scan.flags,
+                scan.is_active_prev,
+                scan.is_active_curr,
+            );
+            scan_unslashed_stakes = .{};
+            for (scan.flags, effective_balances_by_increments[0..validator_count]) |flag, increment| {
+                scan_unslashed_stakes.add(flag, increment);
             }
         }
 
@@ -741,7 +789,7 @@ pub const EpochTransitionCache = struct {
             unslashed_stakes = scan_unslashed_stakes;
         }
 
-        if (fork_seq.gte(.altair)) {
+        if (hasTargetUnslashedBalances(fork_seq)) {
             if (epoch_cache.current_target_unslashed_balance_increments != unslashed_stakes.curr_target) {
                 try metrics.state_transition.progressive_balances_mismatches.incr(.{ .target = .current });
                 epoch_cache.current_target_unslashed_balance_increments = unslashed_stakes.curr_target;
@@ -795,7 +843,7 @@ pub const EpochTransitionCache = struct {
             .proposer_indices = reused_cache.proposer_indices.items,
             .inclusion_delays = reused_cache.inclusion_delays.items,
             .flags = reused_cache.flags.items,
-            .compounding_validator_flags = .{ .base = reused_cache.is_compounding_validator_arr.items },
+            .effective_balance_limits = .{ .base = reused_cache.effective_balance_limit_arr.items },
             .validator_scratch = reused_cache.validator_scratch.items,
             .index_scratch = reused_cache.index_scratch.items,
             .chunk_counts = reused_cache.chunk_counts.items,
@@ -804,6 +852,8 @@ pub const EpochTransitionCache = struct {
             .balances_buffer = reused_cache.balances_buffer.items,
             // Will be assigned in processRewardsAndPenalties()
             .balances = null,
+            .izar = izar,
+            .next_epoch_total_active_stake_by_increment = 0,
         };
     }
 
@@ -826,6 +876,7 @@ pub const EpochTransitionCache = struct {
     }
 
     pub fn deinit(self: *EpochTransitionCache) void {
+        if (self.izar) |*data| data.deinit(self.allocator);
         if (self.next_shuffling) |next_shuffling| next_shuffling.unref();
         if (self.shuffling_job) |*job| job.cancel();
         // no need to deinit proposer_indices and inclusion_delays as they are from reused_cache

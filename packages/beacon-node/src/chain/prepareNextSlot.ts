@@ -24,6 +24,7 @@ import {
   StateHashTreeRootSource,
   computeEpochAtSlot,
   computeTimeAtSlot,
+  isIzarUpgradeEpoch,
   isStatePostBellatrix,
   isStatePostFulu,
   isStatePostGloas,
@@ -45,6 +46,7 @@ import {
   prepareExecutionPayload,
 } from "./produceBlock/produceBlockBody.js";
 import {RegenCaller} from "./regen/index.js";
+import {getValidatorPubkeyAtFork} from "./xmss.js";
 
 /**
  * With 12s slot times, this scheduler will run 4s before the start of each slot (`12 - 0.6667 * 12 = 4`).
@@ -159,6 +161,10 @@ export class PrepareNextSlotScheduler {
 
       // calling updateHead() here before we produce a block to reduce reorg possibility
       const headBlock = this.chain.recomputeForkChoiceHead(ForkchoiceCaller.prepareNextSlot);
+      if (isForkPostGloas(currentFork)) {
+        // Checks the block of the previous slot, the votes for the block of the current slot are not applied yet
+        this.chain.builderCircuitBreaker.updateBans(clockSlot);
+      }
       const {slot: headSlot, blockRoot: headRoot} = headBlock;
       // may be updated below if we predict a proposer-boost-reorg
       let updatedHead = headBlock;
@@ -192,8 +198,12 @@ export class PrepareNextSlotScheduler {
       if (isForkPostBellatrix(fork)) {
         let preparedState: IBeaconStateView | undefined;
 
+        // The Izar upgrade redraws the proposers of its epoch, a head state from before it does not know them
+        const headKnowsProposer = !(
+          isIzarUpgradeEpoch(this.config, prepareEpoch) && computeEpochAtSlot(headSlot) < prepareEpoch
+        );
         const getProposerIndex = async (): Promise<ValidatorIndex> => {
-          if (isForkPostFulu(fork)) {
+          if (isForkPostFulu(fork) && headKnowsProposer) {
             // getBeaconProposer covers the current + next epoch; should not throw
             // PROPOSER_EPOCH_MISMATCH here due to the PREPARE_EPOCH_LIMIT check above.
             return this.chain.getHeadState().getBeaconProposer(prepareSlot);
@@ -292,6 +302,9 @@ export class PrepareNextSlotScheduler {
         );
         this.computeStateHashTreeRoot(preparedState, isEpochTransition);
       }
+
+      // Last, it can run epoch transitions of its own
+      void this.chain.prepareIzarForkBalances();
 
       // assuming there is no reorg, it caches the checkpoint state & helps avoid doing a full state transition in the next slot
       //  + when gossip block comes, we need to validate and run state transition
@@ -449,6 +462,16 @@ export class PrepareNextSlotScheduler {
       this.metrics?.blockPayload.payloadReprepare.inc({reason, result: "dropped"});
       this.logger.debug("Proposal slot started, not re-preparing", {prepareSlot, reason, headRoot: head.blockRoot});
       return;
+    }
+
+    // Block production ignores builder bids while the circuit breaker is active
+    if (feeRecipient !== undefined && isForkPostGloas(fork) && !this.chain.builderCircuitBreaker.isCurrentlyActive()) {
+      this.chain.builderApiClient.openBidStreams({
+        slot: prepareSlot,
+        parentHash: parentBlockHash,
+        parentRoot: fromHex(head.blockRoot),
+        proposerPubkey: getValidatorPubkeyAtFork(this.chain.pubkeyCache, fork, proposerIndex),
+      });
     }
 
     // The payload_attributes event must carry the same hashes we send to the EL

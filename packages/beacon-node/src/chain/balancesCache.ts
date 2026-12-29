@@ -1,5 +1,5 @@
-import {CheckpointWithHex} from "@lodestar/fork-choice";
-import {EffectiveBalanceIncrements, IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {CheckpointWithHex, JustifiedBalances, getJustifiedBalances} from "@lodestar/fork-choice";
+import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {CheckpointStateCache} from "./stateCache/types.js";
@@ -10,7 +10,7 @@ const MAX_BALANCE_CACHE_SIZE = 4;
 type BalancesCacheItem = {
   rootHex: RootHex;
   epoch: Epoch;
-  balances: EffectiveBalanceIncrements;
+  balances: JustifiedBalances;
 };
 
 /**
@@ -53,11 +53,11 @@ export class CheckpointBalancesCache {
     this.items.push({
       epoch,
       rootHex: epochBoundaryRoot,
-      balances: checkpointState.getEffectiveBalanceIncrementsZeroInactive(),
+      balances: getJustifiedBalances(checkpointState),
     });
   }
 
-  get(checkpoint: CheckpointWithHex): EffectiveBalanceIncrements | undefined {
+  get(checkpoint: CheckpointWithHex): JustifiedBalances | undefined {
     const {rootHex, epoch} = checkpoint;
     return this.items.find((item) => item.epoch === epoch && item.rootHex === rootHex)?.balances;
   }

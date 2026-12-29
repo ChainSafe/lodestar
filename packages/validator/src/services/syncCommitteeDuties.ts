@@ -1,9 +1,10 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {EPOCHS_PER_SYNC_COMMITTEE_PERIOD, SYNC_COMMITTEE_SUBNET_SIZE} from "@lodestar/params";
+import {EPOCHS_PER_SYNC_COMMITTEE_PERIOD, SYNC_COMMITTEE_SUBNET_SIZE, isForkPostIzar} from "@lodestar/params";
 import {
   IClock,
   computeEpochAtSlot,
+  computeStartSlotAtEpoch,
   computeSyncPeriodAtEpoch,
   computeSyncPeriodAtSlot,
   isStartSlotOfEpoch,
@@ -267,6 +268,11 @@ export class SyncCommitteeDutiesService {
   private async pollSyncCommitteesForEpoch(epoch: Epoch, indexArr: ValidatorIndex[]): Promise<void> {
     // Don't fetch duties for periods before genesis. However, should fetch period 0 duties at period -1
     if (epoch < 0) {
+      return;
+    }
+
+    // There are no sync committees from Izar on
+    if (isForkPostIzar(this.config.getForkName(computeStartSlotAtEpoch(epoch)))) {
       return;
     }
 

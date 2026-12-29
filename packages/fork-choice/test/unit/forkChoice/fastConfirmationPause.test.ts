@@ -63,7 +63,7 @@ describe("fast confirmation pause/resume", () => {
       finalizedBlockDependentRoots: null,
       finalizedCheckpoint: checkpoint,
       unrealizedFinalizedCheckpoint: checkpoint,
-      justifiedBalancesGetter: () => new Uint16Array([32]),
+      justifiedBalancesGetter: () => ({balances: new Uint16Array([32])}),
       equivocatingIndices: new Set(),
       confirmedRoot: finalizedRoot,
       previousEpochObservedJustifiedCheckpoint: checkpoint,

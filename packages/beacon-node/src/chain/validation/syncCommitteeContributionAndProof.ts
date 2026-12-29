@@ -8,7 +8,7 @@ import {
   getSyncCommitteeContributionSignatureSet,
   getSyncCommitteeSelectionProofSignatureSet,
 } from "./signatureSets/index.js";
-import {validateGossipSyncCommitteeExceptSig} from "./syncCommittee.js";
+import {getSyncCommitteeHeadState, validateGossipSyncCommitteeExceptSig} from "./syncCommittee.js";
 
 /**
  * Spec v1.1.0-beta.2
@@ -20,9 +20,18 @@ export async function validateSyncCommitteeGossipContributionAndProof(
 ): Promise<{syncCommitteeParticipantIndices: ValidatorIndex[]}> {
   const contributionAndProof = signedContributionAndProof.message;
   const {contribution, aggregatorIndex} = contributionAndProof;
-  const {subcommitteeIndex, slot} = contribution;
+  const {subcommitteeIndex, slot, beaconBlockRoot} = contribution;
 
-  const headState = chain.getHeadState();
+  // [IGNORE] The block being signed (contribution_and_proof.contribution.beacon_block_root) has been seen
+  // (via gossip or non-gossip sources)
+  if (!chain.forkChoice.hasBlock(beaconBlockRoot)) {
+    throw new SyncCommitteeError(GossipAction.IGNORE, {
+      code: SyncCommitteeErrorCode.UNKNOWN_BEACON_BLOCK_ROOT,
+      beaconBlockRoot,
+    });
+  }
+
+  const headState = getSyncCommitteeHeadState(chain, slot);
   validateGossipSyncCommitteeExceptSig(chain, headState, subcommitteeIndex, {
     slot,
     validatorIndex: contributionAndProof.aggregatorIndex,

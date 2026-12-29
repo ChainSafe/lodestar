@@ -7,19 +7,22 @@ import {
   BUILDER_BID_LAG_BUFFER_MS,
   BeaconDb,
   BeaconNode,
+  readOtlpEnv,
 } from "@lodestar/beacon-node";
 import {ChainForkConfig} from "@lodestar/config";
 import {LevelDbController} from "@lodestar/db/controller/level";
 import {LoggerNode, getNodeLogger} from "@lodestar/logger/node";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ACTIVE_PRESET, PresetName, isForkPostGloas} from "@lodestar/params";
+import {ACTIVE_PRESET, PresetName, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {ErrorAborted, bytesToInt, formatBytes} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {BeaconNodeOptions, getBeaconConfigFromArgs} from "../../config/index.js";
 import {getNetworkBootnodes, isKnownNetworkName, readBootnodes} from "../../networks/index.js";
+import {parseVoteSlotsArg} from "../../options/beaconNodeOptions/chain.js";
 import {GlobalArgs, parseBeaconNodeArgs} from "../../options/index.js";
 import {LogArgs} from "../../options/logOptions.js";
 import {
+  YargsError,
   cleanOldLogFiles,
   mkdir,
   onGracefulShutdown,
@@ -27,6 +30,11 @@ import {
   pruneOldFilesInDir,
   writeFile600Perm,
 } from "../../util/index.js";
+import {
+  parseTelemetryAttestationProducer,
+  parseTelemetryDeploymentRef,
+  parseTelemetryEvents,
+} from "../../util/telemetry.js";
 import {getVersionData} from "../../util/version.js";
 import {initBeaconState} from "./initBeaconState.js";
 import {initPrivateKeyAndEnr} from "./initPeerIdAndEnr.js";
@@ -153,8 +161,6 @@ export async function beaconHandler(args: BeaconArgs & GlobalArgs): Promise<void
           await node.close();
           logger.debug("Beacon node closed");
         } catch (e) {
-          // If we start from unfinalized state, we don't have checkpoint state so there is this error
-          // "No state in cache for finalized checkpoint state epoch"
           // The logger prints only the message and stack of an AggregateError, not its causes
           for (const error of e instanceof AggregateError ? e.errors : [e]) {
             logger.warn("Error closing beacon node", {}, error as Error);
@@ -195,6 +201,41 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
       persistOrphanedBlocksDir: beaconPaths.persistOrphanedBlocksDir,
     },
   });
+  if (args.telemetryEvents !== undefined) {
+    const families = parseTelemetryEvents(args.telemetryEvents, ["cl", "cl-attestation", "orbit"] as const);
+    if (!args.metrics) {
+      throw new YargsError("--telemetry-events needs --metrics, which exposes the loss accounting of its events");
+    }
+    // Fails at startup rather than when the chain reads it, after checkpoint sync initialized the beacon state
+    readOtlpEnv();
+    const deploymentRef = parseTelemetryDeploymentRef(args.telemetryDeploymentRef);
+    beaconNodeOptions.set({
+      chain: {
+        telemetry: {
+          version,
+          families,
+          attestationSlotPositions: parseVoteSlotsArg(
+            args.telemetryAttestationSlots,
+            "telemetry-attestation-slots",
+            families.includes("cl-attestation"),
+            SLOTS_PER_EPOCH
+          ),
+          deploymentRef,
+          attestationProducer: parseTelemetryAttestationProducer(
+            args.telemetryAttestationProducer,
+            families.includes("cl-attestation"),
+            deploymentRef
+          ),
+        },
+      },
+    });
+  } else if (args.telemetryAttestationSlots !== undefined) {
+    throw new YargsError("--telemetry-attestation-slots needs its event family in --telemetry-events");
+  } else if (args.telemetryAttestationProducer !== undefined) {
+    throw new YargsError("--telemetry-attestation-producer needs its event family in --telemetry-events");
+  } else if (args.telemetryDeploymentRef !== undefined) {
+    throw new YargsError("--telemetry-deployment-ref needs --telemetry-events");
+  }
   // Add metrics metadata to show versioning + network info in Prometheus + Grafana
   beaconNodeOptions.set({metrics: {metadata: {version, commit, network}}});
   // Add detailed version string for API node/version endpoint

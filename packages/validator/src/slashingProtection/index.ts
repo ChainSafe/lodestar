@@ -26,6 +26,7 @@ export {InvalidAttestationError, InvalidAttestationErrorCode} from "./attestatio
 export {InvalidBlockError, InvalidBlockErrorCode} from "./block/index.js";
 export type {Interchange, InterchangeFormat} from "./interchange/index.js";
 export {InterchangeError, InterchangeErrorErrorCode} from "./interchange/index.js";
+export {XmssLeafError, XmssLeafErrorCode, XmssLeafStore, prepareXmssLeafRecords} from "./xmssLeaf.js";
 export type {ISlashingProtection, InterchangeFormatVersion, SlashingProtectionAttestation, SlashingProtectionBlock};
 /**
  * Handles slashing protection for validator proposer and attester duties as well as slashing protection

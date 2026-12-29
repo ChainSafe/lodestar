@@ -75,7 +75,7 @@ test "Gloas upgrade rechecks pending validators queued after a dropped invalid b
     try std.testing.expectEqual(expected_pending.len, try remaining.length());
     for (expected_pending, 0..) |expected, index| {
         var actual: PendingDeposit = undefined;
-        try remaining.getValue(undefined, index, &actual);
+        try remaining.getValue(index, &actual);
         try std.testing.expectEqualDeep(expected, actual);
     }
 }

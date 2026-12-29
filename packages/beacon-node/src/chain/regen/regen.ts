@@ -1,6 +1,6 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkAll, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   ExecutionPayloadStatus,
@@ -18,6 +18,7 @@ import {SerializedCache} from "../../util/serializedCache.js";
 import {getCheckpointFromState} from "../blocks/utils/checkpoint.js";
 import {ChainEvent, ChainEventEmitter} from "../emitter.js";
 import {SeenBlockInput} from "../seenCache/seenGossipBlockInput.js";
+import {ShufflingCache} from "../shufflingCache.js";
 import {BlockStateCache, CheckpointStateCache} from "../stateCache/types.js";
 import {ValidatorMonitor} from "../validatorMonitor.js";
 import {RegenError, RegenErrorCode} from "./errors.js";
@@ -30,6 +31,7 @@ export type RegenModules = {
   checkpointStateCache: CheckpointStateCache;
   seenBlockInputCache: SeenBlockInput;
   serializedCache: SerializedCache;
+  shufflingCache: ShufflingCache;
   config: ChainForkConfig;
   emitter: ChainEventEmitter;
   logger: Logger;
@@ -43,6 +45,7 @@ export type RegenModules = {
  * this flag is only set to true in this case:
  *    - getPreState: this is for block processing, it's important to reload state in unfinality time
  *    - updateHeadState: rarely happen, but it's important to make sure we always can regen head state
+ *    - prepareIzarForkBalances: only around the Izar fork, the justified state can be on disk without finality
  */
 export class StateRegenerator implements IStateRegeneratorInternal {
   constructor(private readonly modules: RegenModules) {}
@@ -54,7 +57,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
    * - reload state if needed in this flow
    */
   async getPreState(
-    block: BeaconBlock,
+    block: BeaconBlock<ForkAll>,
     opts: StateRegenerationOpts,
     regenCaller: RegenCaller
   ): Promise<IBeaconStateView> {
@@ -93,7 +96,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
     slot: Slot,
     opts: StateRegenerationOpts,
     regenCaller: RegenCaller,
-    allowDiskReload = false
+    allowDiskReload = opts.allowDiskReload ?? false
   ): Promise<IBeaconStateView> {
     if (slot < block.slot) {
       throw new RegenError({
@@ -191,7 +194,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
     this.modules.metrics?.regenGetState.blockCount.observe({caller}, blockCount);
 
     const replaySlots = new Array<Slot>(blockCount);
-    const blockPromises = new Array<Promise<SignedBeaconBlock | null>>(blockCount);
+    const blockPromises = new Array<Promise<SignedBeaconBlock<ForkAll> | null>>(blockCount);
 
     const protoBlocksAsc = blocksToReplay.reverse();
     for (const [i, protoBlock] of protoBlocksAsc.entries()) {
@@ -209,7 +212,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
     const blockOrNulls = await Promise.all(blockPromises);
     loadBlocksTimer?.();
 
-    const blocksByRoot = new Map<RootHex, SignedBeaconBlock>();
+    const blocksByRoot = new Map<RootHex, SignedBeaconBlock<ForkAll>>();
     for (const [i, blockOrNull] of blockOrNulls.entries()) {
       // checking early here helps prevent unneccessary state transition below
       if (blockOrNull === null) {
@@ -305,6 +308,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
 async function processSlotsByCheckpoint(
   modules: {
     checkpointStateCache: CheckpointStateCache;
+    shufflingCache: ShufflingCache | null;
     metrics: Metrics | null;
     validatorMonitor: ValidatorMonitor | null;
     emitter: ChainEventEmitter;
@@ -336,6 +340,7 @@ async function processSlotsByCheckpoint(
 export async function processSlotsToNearestCheckpoint(
   modules: {
     checkpointStateCache: CheckpointStateCache;
+    shufflingCache: ShufflingCache | null;
     metrics: Metrics | null;
     validatorMonitor: ValidatorMonitor | null;
     emitter: ChainEventEmitter | null;
@@ -351,7 +356,7 @@ export async function processSlotsToNearestCheckpoint(
   const postSlot = slot;
   const preEpoch = computeEpochAtSlot(preSlot);
   let postState = preState;
-  const {checkpointStateCache, emitter, metrics, logger} = modules;
+  const {checkpointStateCache, shufflingCache, emitter, metrics, logger} = modules;
   let count = 0;
 
   for (
@@ -379,6 +384,8 @@ export async function processSlotsToNearestCheckpoint(
     const checkpointState = postState;
     const cp = getCheckpointFromState(checkpointState);
     checkpointStateCache.add(cp, checkpointState);
+    // Like importBlock, so the shufflings are cached as soon as the checkpoint state is
+    shufflingCache?.processState(checkpointState);
     // consumers should not mutate state ever
     emitter?.emit(ChainEvent.checkpoint, cp, checkpointState);
 

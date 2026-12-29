@@ -3,6 +3,7 @@ import {DEFAULT_ARCHIVE_MODE} from "./archiveStore/constants.js";
 import {ArchiveMode, ArchiveStoreOpts} from "./archiveStore/interface.js";
 import {ForkChoiceOpts} from "./forkChoice/index.js";
 import {LightClientServerOpts} from "./lightClient/index.js";
+import type {TelemetryFamily} from "./pq/telemetry/types.js";
 import {ShufflingCacheOpts} from "./shufflingCache.js";
 import {DEFAULT_MAX_BLOCK_STATES, FIFOBlockStateCacheOpts} from "./stateCache/fifoBlockStateCache.js";
 import {
@@ -45,6 +46,8 @@ export type IChainOptions = BlockProcessOpts &
     maxSkipSlots?: number;
     /** Do not produce proposer slashings from observed equivocations and do not include proposer slashings in produced blocks */
     disableProposerSlashings?: boolean;
+    /** From `ATTESTER_SLASHINGS_DISABLED_EPOCH` until Izar, reject blocks that contain attester slashings and ignore standalone attester slashings */
+    rejectAttesterSlashings?: boolean;
     /** Ensure blobs returned by the execution engine are valid */
     sanityCheckExecutionEngineBlobs?: boolean;
     /** Max number of produced block roots (blinded or full) cached for broadcast validations */
@@ -54,6 +57,16 @@ export type IChainOptions = BlockProcessOpts &
     archiveDateEpochs?: number;
     nHistoricalStatesFileDataStore?: boolean;
     nativeStateTransition?: boolean;
+    /** Export the measurement events of these families over OTLP, as the OTEL_* variables configure */
+    telemetry?: {
+      version: string;
+      families: TelemetryFamily[];
+      attestationSlotPositions?: number[];
+      /** The operator's reference to the mapping of this deployment, shared by every family */
+      deploymentRef?: string;
+      /** The deployment's reference to the producer of every vote the API is handed, for `cl-attestation` */
+      attestationProducer?: string;
+    };
     /** Builder circuit breaker fault inspection window in slots */
     faultInspectionWindow?: number;
     /** Canonical EMPTY blocks allowed per `faultInspectionWindow` observed blocks */
@@ -78,6 +91,8 @@ export type IChainOptions = BlockProcessOpts &
     adversarialSpamUnknownRootEnvelopes?: boolean;
     /** Number of unknown-root envelope copies sent per reveal, unless set at runtime */
     adversarialSpamUnknownRootEnvelopesCount?: number;
+    /** Length in slots of the first ban of a builder that did not deliver a valid payload, 0 disables builder bans */
+    builderBanSlots?: number;
   };
 
 export type BlockProcessOpts = {
@@ -165,6 +180,7 @@ export const defaultChainOptions: IChainOptions = {
   // for attestation validation, having this value ensures we don't have to regen states most of the time
   maxSkipSlots: 32,
   disableProposerSlashings: false,
+  rejectAttesterSlashings: true,
   // should be less than or equal to MIN_SIGNATURE_SETS_TO_BATCH_VERIFY
   minSameMessageSignatureSetsToBatch: 2,
   // as of Feb 2025, this option turned out to be very useful:

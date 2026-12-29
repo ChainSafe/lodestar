@@ -60,6 +60,9 @@ export const chainConfig: ChainConfig = {
   IZAR_FORK_VERSION: b("0x09000001"),
   IZAR_FORK_EPOCH: Infinity,
 
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: Infinity,
+
   // Time parameters
   // ---------------------------------------------------------------
   // [customized] Faster for testing purposes (DEPRECATED)
@@ -72,6 +75,13 @@ export const chainConfig: ChainConfig = {
   MIN_VALIDATOR_WITHDRAWABILITY_DELAY: 256,
   // [customized] 2**1 (= 2) epochs
   MIN_BUILDER_WITHDRAWABILITY_DELAY: 2,
+  // Izar
+  // 2**14 (= 16,384) epochs
+  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 16384,
+  // 7 * 2**10 (= 7,168) validators in the core
+  CORE_SIZE: 7168,
+  // 2**10 (= 1,024) validators in the orbit
+  ORBIT_SIZE: 1024,
   // [customized] higher frequency of committee turnover and faster time to acceptable voluntary exit
   SHARD_COMMITTEE_PERIOD: 64,
   // [customized] process deposits more quickly, but insecure
@@ -151,6 +161,8 @@ export const chainConfig: ChainConfig = {
   MESSAGE_DOMAIN_VALID_SNAPPY: b("0x01000000"),
   // 2 subnets per node
   SUBNETS_PER_NODE: 2,
+  ATTESTATION_SUBNET_COUNT_IZAR: 1,
+  SUBNETS_PER_NODE_IZAR: 1,
 
   // Deneb
   // 2**7 (= 128)

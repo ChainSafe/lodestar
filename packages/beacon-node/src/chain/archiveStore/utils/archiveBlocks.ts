@@ -434,7 +434,7 @@ export async function migrateExecutionPayloadEnvelopesFromHotToColdDb(
  * ```
  * class SignedBeaconBlock(Container):
  *   message: BeaconBlock [offset - 4 bytes]
- *   signature: BLSSignature [fixed - 96 bytes]
+ *   signature: BLSSignature [fixed - 96 bytes] | XMSSSignature [fixed - 2264 bytes]
  *
  * class BeaconBlock(Container):
  *   slot: Slot [fixed - 8 bytes]
@@ -443,11 +443,11 @@ export async function migrateExecutionPayloadEnvelopesFromHotToColdDb(
  *   state_root: Root
  *   body: BeaconBlockBody
  * ```
- * From byte: `4 + 96 + 8 + 8 = 116`
- * To byte: `116 + 32 = 148`
+ * From byte: `message_offset + 8 + 8`, the message offset is `4 + 96 = 100` or `4 + 2264 = 2268`
  */
 export function getParentRootFromSignedBlock(bytes: Uint8Array): Uint8Array {
-  return bytes.slice(116, 148);
+  const parentRootStart = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true) + 16;
+  return bytes.slice(parentRootStart, parentRootStart + 32);
 }
 
 /**

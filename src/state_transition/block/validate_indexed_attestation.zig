@@ -4,9 +4,12 @@ const ForkSeq = @import("config").ForkSeq;
 const BeaconConfig = @import("config").BeaconConfig;
 const preset = @import("preset").preset;
 const ForkTypes = @import("fork_types").ForkTypes;
+const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const validateAggregatedSignatureSet = @import("../utils/signature_sets.zig").validateAggregatedSignatureSet;
 const getIndexedAttestationSignatureSet = @import("../signature_sets/indexed_attestation.zig").getIndexedAttestationSignatureSet;
+const getAttestationDataSigningRoot = @import("../signature_sets/indexed_attestation.zig").getAttestationDataSigningRoot;
+const pq = @import("../utils/pq.zig");
 
 pub fn validateIndexedAttestation(
     comptime fork: ForkSeq,
@@ -14,7 +17,7 @@ pub fn validateIndexedAttestation(
     io: std.Io,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
-    validators_count: usize,
+    state: *BeaconState(fork),
     indexed_attestation: *const ForkTypes(fork).IndexedAttestation.Type,
     verify_signature: bool,
     comptime invalid: anytype,
@@ -41,8 +44,31 @@ pub fn validateIndexedAttestation(
         }
     }
     const highest = indices[indices.len - 1];
+    const validators_count = try state.validatorsCount();
     if (highest >= validators_count) {
         try Diagnostics.fail(diag, invalid, field ++ ".attesting_indices validator_index={d} validator_count={d}", .{ highest, validators_count });
+    }
+    if (comptime fork.gte(.izar)) {
+        // One XMSS signature for each index, in the same order.
+        // The count is checked even when signatures are not verified.
+        const signatures = indexed_attestation.signature.items;
+        if (signatures.len != indices.len) {
+            try Diagnostics.fail(diag, invalid, field ++ ".signature indices={d} signatures={d}", .{ indices.len, signatures.len });
+        }
+        if (!verify_signature) return;
+        var signing_root: [32]u8 = undefined;
+        try getAttestationDataSigningRoot(config, epoch_cache.epoch, &indexed_attestation.data, &signing_root);
+        // The keys come from the state, as an attester slashing can name exited validators and the shared cache holds the
+        // key of the branches where a validator is active
+        var validators = try state.validators();
+        for (indices, signatures) |index, *signature| {
+            var validator: ForkTypes(fork).Validator.Type = undefined;
+            try validators.getValue(@intCast(index), &validator);
+            if (!pq.xmssVerify(&validator.pubkey, &signing_root, signature)) {
+                try Diagnostics.fail(diag, invalid, field ++ ".signature validator_index={d}", .{index});
+            }
+        }
+        return;
     }
     if (!verify_signature) return;
 

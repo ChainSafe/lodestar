@@ -2,13 +2,16 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {
   ForkPostElectra,
+  ForkPostIzar,
   ForkPreElectra,
   SYNC_COMMITTEE_SUBNET_SIZE,
+  XMSS_SIGNATURE_SIZE,
   isForkPostElectra,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {isStatePostAltair} from "@lodestar/state-transition";
-import {Epoch, SingleAttestation, isElectraAttestation, ssz, sszTypesFor} from "@lodestar/types";
+import {AttesterSlashing, Epoch, SingleAttestation, isElectraAttestation, ssz, sszTypesFor} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {
   AttestationError,
@@ -70,11 +73,21 @@ export function getBeaconPoolApi({
 
     async getPoolAttesterSlashingsV2() {
       const fork = chain.config.getForkName(chain.clock.currentSlot);
-      return {data: chain.opPool.getAllAttesterSlashings(), meta: {version: fork}};
+      const isPostIzar = isForkPostIzar(fork);
+      // Slashings with BLS signatures can still be in the pool after the upgrade to Izar
+      const attesterSlashings = chain.opPool
+        .getAllAttesterSlashings()
+        .filter(({attestation1}) => Array.isArray(attestation1.signature) === isPostIzar);
+      return {data: attesterSlashings, meta: {version: fork}};
     },
 
     async getPoolProposerSlashings() {
-      return {data: chain.opPool.getAllProposerSlashings()};
+      const isPostIzar = isForkPostIzar(chain.config.getForkName(chain.clock.currentSlot));
+      // Slashings with BLS signatures can still be in the pool after the upgrade to Izar
+      const proposerSlashings = chain.opPool
+        .getAllProposerSlashings()
+        .filter(({signedHeader1}) => (signedHeader1.signature.length === XMSS_SIGNATURE_SIZE) === isPostIzar);
+      return {data: proposerSlashings};
     },
 
     async getPoolVoluntaryExits() {
@@ -105,26 +118,35 @@ export function getBeaconPoolApi({
             const {indexedAttestation, subnet, attDataRootHex, committeeIndex, validatorCommitteeIndex, committeeSize} =
               await validateGossipFnRetryUnknownRoot(validateFn, network, chain, slot, beaconBlockRoot);
 
-            try {
-              // `is_aggregator` only covers aggregating what we receive on the subnet via gossip, not what
-              // a validator client hands us directly, see https://github.com/ChainSafe/lodestar/issues/7548
-              const insertOutcome = chain.attestationPool.add(
-                committeeIndex,
-                attestation,
-                attDataRootHex,
-                validatorCommitteeIndex,
-                committeeSize,
-                priority
+            if (isForkPostIzar(fork)) {
+              // Izar attestations are not aggregated, the pool keeps each signature
+              const insertOutcome = chain.izarAttestationPool.add(
+                attestation as SingleAttestation<ForkPostIzar>,
+                attDataRootHex
               );
               metrics?.opPool.attestationPool.apiInsertOutcome.inc({insertOutcome});
-            } catch (e) {
-              // The pool is a local optimization, failing to insert must not stop us from publishing a
-              // validated attestation, which the route requires us to do. Same handling as the gossip path
-              logger.debug("Error adding unaggregated attestation to pool", {subnet}, e as Error);
+            } else {
+              try {
+                // `is_aggregator` only covers aggregating what we receive on the subnet via gossip, not what
+                // a validator client hands us directly, see https://github.com/ChainSafe/lodestar/issues/7548
+                const insertOutcome = chain.attestationPool.add(
+                  committeeIndex,
+                  attestation,
+                  attDataRootHex,
+                  validatorCommitteeIndex,
+                  committeeSize,
+                  priority
+                );
+                metrics?.opPool.attestationPool.apiInsertOutcome.inc({insertOutcome});
+              } catch (e) {
+                // The pool is a local optimization, failing to insert must not stop us from publishing a
+                // validated attestation, which the route requires us to do. Same handling as the gossip path
+                logger.debug("Error adding unaggregated attestation to pool", {subnet}, e as Error);
+              }
             }
 
             // Collected only for vote slots that an upcoming block of a connected validator can include
-            if (isForkPostElectra(fork) && chain.proposerTracker.shouldCollect(slot)) {
+            if (isForkPostElectra(fork) && !isForkPostIzar(fork) && chain.proposerTracker.shouldCollect(slot)) {
               try {
                 const insertOutcome = chain.singleAttestationPool.add(
                   attestation as SingleAttestation<ForkPostElectra>,
@@ -149,6 +171,13 @@ export function getBeaconPoolApi({
               }
             }
 
+            // Gossip does not deliver our own messages back to us, the vote only reaches fork choice here
+            try {
+              chain.forkChoice.onAttestation(indexedAttestation, attDataRootHex);
+            } catch (e) {
+              logger.debug("Error adding api unaggregated attestation to forkchoice", {subnet}, e as Error);
+            }
+
             if (isForkPostElectra(fork)) {
               chain.emitter.emit(
                 routes.events.EventType.singleAttestation,
@@ -165,7 +194,8 @@ export function getBeaconPoolApi({
               );
             }
 
-            const sentPeers = await network.publishBeaconAttestation(attestation, subnet);
+            const voteObserver = chain.attestationTelemetry?.attestationPublication(attestation, subnet);
+            const sentPeers = await network.publishBeaconAttestation(attestation, subnet, voteObserver);
             chain.validatorMonitor?.onPoolSubmitUnaggregatedAttestation(
               seenTimestampSec,
               indexedAttestation,
@@ -176,6 +206,7 @@ export function getBeaconPoolApi({
             const logCtx = {slot: attestation.data.slot, index: attestation.data.index};
 
             if (e instanceof AttestationError && e.type.code === AttestationErrorCode.ATTESTATION_ALREADY_KNOWN) {
+              chain.attestationTelemetry?.attestationKnown(attestation);
               logger.debug("Ignoring known attestation", logCtx);
               // Attestations might already be published by another node as part of a fallback setup or DVT cluster
               // and can reach our node by gossip before the api. The error can be ignored and should not result in a 500 response.
@@ -199,7 +230,8 @@ export function getBeaconPoolApi({
     async submitPoolAttesterSlashingsV2({attesterSlashing}) {
       const verifiedDomains = await validateApiAttesterSlashing(chain, attesterSlashing);
       const fork = chain.config.getForkName(Number(attesterSlashing.attestation1.data.slot));
-      chain.opPool.insertAttesterSlashing(fork, attesterSlashing, verifiedDomains);
+      // Only the attesting indices and the data are read until the slashing is included in a block
+      chain.opPool.insertAttesterSlashing(fork, attesterSlashing as AttesterSlashing, verifiedDomains);
       try {
         chain.forkChoice.onAttesterSlashing(attesterSlashing);
       } catch (e) {
@@ -293,12 +325,15 @@ export function getBeaconPoolApi({
             const delaySec = chain.clock.secFromSlot(slot, seenTimestampSec);
             metrics?.gossipPayloadAttestationMessage.elapsedTimeTillReceived.observe({source: OpSource.api}, delaySec);
 
-            const insertOutcome = chain.payloadAttestationPool.add(
-              payloadAttestationMessage,
-              attDataRootHex,
-              validatorCommitteeIndices
-            );
-            metrics?.opPool.payloadAttestationPool.apiInsertOutcome.inc({insertOutcome});
+            // Izar blocks carry no payload attestations, so none is pooled
+            if (!isForkPostIzar(chain.config.getForkName(slot))) {
+              const insertOutcome = chain.payloadAttestationPool.add(
+                payloadAttestationMessage,
+                attDataRootHex,
+                validatorCommitteeIndices
+              );
+              metrics?.opPool.payloadAttestationPool.apiInsertOutcome.inc({insertOutcome});
+            }
 
             if (slot === chain.clock.currentSlot) {
               chain.forkChoice.notifyPtcMessages(

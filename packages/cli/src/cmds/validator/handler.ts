@@ -3,13 +3,25 @@ import path from "node:path";
 import {WireFormat, routes} from "@lodestar/api";
 import {
   MonitoringService,
+  OrbitDutyTelemetry,
+  OtlpEnv,
+  OtlpPqTelemetryExporter,
   RegistryMetricCreator,
+  TelemetrySession,
+  UNKNOWN_DEPLOYMENT_REF,
   collectNodeJSMetrics,
+  createPqTelemetryMetrics,
   getHttpMetricsServer,
+  logOtelDiagnostics,
+  readOtlpEnv,
 } from "@lodestar/beacon-node";
+import {ChainForkConfig} from "@lodestar/config";
 import {LevelDbController} from "@lodestar/db/controller/level";
 import {getNodeLogger} from "@lodestar/logger/node";
+import {GENESIS_EPOCH} from "@lodestar/params";
+import {Logger} from "@lodestar/utils";
 import {
+  CreateProposalDutyObserver,
   ProcessShutdownCallback,
   SlashingProtection,
   Validator,
@@ -35,6 +47,7 @@ import {
   parseBuilderSelection,
   parseBuilderUrls,
 } from "../../util/proposerConfig.js";
+import {parseTelemetryDeploymentRef, parseTelemetryEvents} from "../../util/telemetry.js";
 import {getVersionData} from "../../util/version.js";
 import {KeymanagerApi} from "./keymanager/impl.js";
 import {IPersistedKeysBackend} from "./keymanager/interface.js";
@@ -44,6 +57,7 @@ import {IValidatorCliArgs, validatorMetricsDefaultOptions, validatorMonitoringDe
 import {getAccountPaths, getValidatorPaths} from "./paths.js";
 import {getSignersFromArgs} from "./signers/index.js";
 import {logSigners, warnOrExitNoSigners} from "./signers/logSigners.js";
+import {getXmssSignersFromArgs, isXmssKeySourceSet, prepareXmssLeafRecordsFromArgs} from "./signers/xmss.js";
 
 /**
  * Runs a validator client.
@@ -67,6 +81,8 @@ export async function validatorHandler(
   } catch (e) {
     logger.debug("Not able to delete log files", {}, e as Error);
   }
+
+  const telemetry = getTelemetryFromArgs(args, config, logger);
 
   const persistedKeysBackend = new PersistedKeysBackend(accountPaths);
   const valProposerConfig = getProposerConfigFromArgs(args, {persistedKeysBackend, accountPaths});
@@ -116,7 +132,32 @@ export async function validatorHandler(
    *
    * Note: local signers are already locked once returned from this function.
    */
-  const signers = await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
+  const izarAtGenesis = config.IZAR_FORK_EPOCH === GENESIS_EPOCH;
+  let signers =
+    izarAtGenesis && isXmssKeySourceSet(args) && !args["pq.insecureInteropKeys"]
+      ? []
+      : await getSignersFromArgs(args, network, {logger, signal: abortController.signal});
+
+  const db = await LevelDbController.create({name: dbPath}, {metrics: null, logger});
+  onGracefulShutdownCbs.push(() => db.close());
+
+  if (isXmssKeySourceSet(args)) {
+    const xmssSigners = await getXmssSignersFromArgs(args, config, signers, {
+      db,
+      logger,
+      signal: abortController.signal,
+    });
+    await prepareXmssLeafRecordsFromArgs(args, xmssSigners, {db, logger});
+    // Before an Izar fork a validator signs with its BLS key, after it with the XMSS key it registered, which names it
+    // from then on, so both are loaded
+    signers = izarAtGenesis ? xmssSigners : [...signers, ...xmssSigners];
+  } else if (izarAtGenesis && signers.length > 0) {
+    throw new YargsError("Validators sign with XMSS keys on a network that starts at Izar, set --pq.mnemonicFile");
+  } else if (config.IZAR_FORK_EPOCH !== Infinity && signers.length > 0) {
+    logger.warn("No XMSS keys are loaded, the validators can not sign from the Izar fork on", {
+      izarForkEpoch: config.IZAR_FORK_EPOCH,
+    });
+  }
 
   // Ensure the validator has at least one key
   if (signers.length === 0) {
@@ -125,9 +166,6 @@ export async function validatorHandler(
 
   logSigners(logger, signers);
 
-  const db = await LevelDbController.create({name: dbPath}, {metrics: null, logger});
-  onGracefulShutdownCbs.push(() => db.close());
-
   const slashingProtection = new SlashingProtection(db);
 
   // Create metrics registry if metrics are enabled or monitoring endpoint is configured
@@ -135,6 +173,36 @@ export async function validatorHandler(
 
   const register = args.metrics || args["monitoring.endpoint"] ? new RegistryMetricCreator() : null;
   const metrics = register && getMetrics(register, {version, commit, network});
+
+  let createProposalDutyObserver: CreateProposalDutyObserver | undefined;
+  if (telemetry !== null && register !== null) {
+    const {otlpEnv, deploymentRef} = telemetry;
+    logOtelDiagnostics(logger, otlpEnv.secrets);
+    const telemetryMetrics = createPqTelemetryMetrics(register);
+    const session = new TelemetrySession(
+      otlpEnv,
+      (processId) => new OtlpPqTelemetryExporter(otlpEnv, processId, telemetryMetrics, logger),
+      telemetryMetrics,
+      logger
+    );
+    // After the abort, which ends every proposal it observes, and before the metrics server, for the losses its
+    // drain counts to be scraped
+    onGracefulShutdownCbs.push(() => session.close());
+    createProposalDutyObserver = (beaconConfig, clock) =>
+      new OrbitDutyTelemetry(
+        beaconConfig,
+        clock,
+        {deploymentRef, clientCommit: version, genesisTime: clock.genesisTime},
+        session,
+        abortController.signal
+      );
+    logger.info("Exporting telemetry events", {
+      families: "orbit",
+      nodeId: otlpEnv.nodeId,
+      processId: session.processId,
+      protocol: otlpEnv.protocol,
+    });
+  }
 
   // Start metrics server if metrics are enabled.
   // Collect NodeJS metrics defined in the Lodestar repo
@@ -219,6 +287,7 @@ export async function validatorHandler(
         // due to DVT middleware not reaching the signature threshold
         skipSlots: args["clock.skipSlots"] ?? !args.distributed,
       },
+      createProposalDutyObserver,
     },
     metrics
   );
@@ -260,6 +329,34 @@ export async function validatorHandler(
     onGracefulShutdownCbs.push(() => keymanagerServer.close());
     await keymanagerServer.listen();
   }
+}
+
+/**
+ * The exporter configuration of the measurement events the args select, null for none. The validator client
+ * emits only those of `orbit`, its proposal duties.
+ */
+export function getTelemetryFromArgs(
+  args: Pick<IValidatorCliArgs, "telemetryEvents" | "telemetryDeploymentRef" | "metrics">,
+  config: ChainForkConfig,
+  logger: Logger,
+  env: NodeJS.ProcessEnv = process.env
+): {otlpEnv: OtlpEnv; deploymentRef: string} | null {
+  if (args.telemetryEvents === undefined) {
+    if (args.telemetryDeploymentRef !== undefined) {
+      throw new YargsError("--telemetry-deployment-ref needs --telemetry-events");
+    }
+    return null;
+  }
+  parseTelemetryEvents(args.telemetryEvents, ["orbit"] as const);
+  if (!args.metrics) {
+    throw new YargsError("--telemetry-events needs --metrics, which exposes the loss accounting of its events");
+  }
+  const deploymentRef = parseTelemetryDeploymentRef(args.telemetryDeploymentRef) ?? UNKNOWN_DEPLOYMENT_REF;
+  if (config.IZAR_FORK_EPOCH === Infinity) {
+    logger.warn("Ignoring telemetry event family orbit, the network schedules no Izar fork", {selector: "orbit"});
+    return null;
+  }
+  return {otlpEnv: readOtlpEnv(env, "lodestar-vc"), deploymentRef};
 }
 
 function getProposerConfigFromArgs(

@@ -61,7 +61,7 @@ describe("Bidder", () => {
     });
     payloadStore = new PayloadStore();
     proposerPreferencesTracker = new ProposerPreferencesTracker();
-    headTracker = new HeadTracker();
+    headTracker = new HeadTracker(getConfig(ForkName.gloas));
     clock = new ClockMock();
     controller = new AbortController();
   });

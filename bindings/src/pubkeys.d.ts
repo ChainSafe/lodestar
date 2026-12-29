@@ -18,9 +18,11 @@ export interface PubkeyCache {
   getPubkeyBytes(index: number): Uint8Array | undefined;
   /** Same as getPubkeyBytes(), but throws if the index is not in the cache. */
   getPubkeyBytesOrThrow(index: number): Uint8Array;
+  /** The leanXMSS public key of a validator of an Izar state. Unknown before the Izar upgrade. */
+  getXmssPubkey(index: number): Uint8Array | undefined;
   /** Aggregate cached public keys by validator index */
   aggregate(indices: number[]): PublicKey;
-  /** Get validator index by pubkey bytes */
+  /** Get validator index by pubkey bytes, an XMSS key in its 48-byte form behind eight zero bytes */
   getIndex(pubkey: Uint8Array): number | null;
   /**
    * Append a trusted public key at the next index. Before calling this method,

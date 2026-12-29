@@ -1,5 +1,12 @@
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkName, MIN_ATTESTATION_INCLUSION_DELAY, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {
+  ForkAll,
+  ForkName,
+  MIN_ATTESTATION_INCLUSION_DELAY,
+  SLOTS_PER_EPOCH,
+  SLOTS_PER_HISTORICAL_ROOT,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {
   IBeaconStateView,
   ParticipationFlags,
@@ -58,7 +65,8 @@ export enum OpSource {
 }
 
 export type ValidatorMonitor = {
-  registerLocalValidator(index: number): void;
+  /** With `proposalEpoch` the validator is monitored until the proposals of that epoch are summarized */
+  registerLocalValidator(index: number, proposalEpoch?: Epoch): void;
   registerLocalValidatorInSyncCommittee(index: number, untilEpoch: Epoch): void;
   registerValidatorStatuses(
     currentEpoch: Epoch,
@@ -68,14 +76,14 @@ export type ValidatorMonitor = {
     isActivePrevEpoch: boolean[],
     balances?: number[]
   ): void;
-  registerBeaconBlock(src: OpSource, delaySec: Seconds, block: BeaconBlock): void;
+  registerBeaconBlock(src: OpSource, delaySec: Seconds, block: BeaconBlock<ForkAll>): void;
   registerExecutionPayloadEnvelope(
     src: OpSource,
     delaySec: Seconds,
     envelope: gloas.SignedExecutionPayloadEnvelope
   ): void;
   registerExecutionPayloadBid(src: OpSource, proposerIndex: ValidatorIndex, bid: gloas.ExecutionPayloadBid): void;
-  registerImportedBlock(block: BeaconBlock, data: {proposerBalanceDelta: number}): void;
+  registerImportedBlock(block: BeaconBlock<ForkAll>, data: {proposerBalanceDelta: number}): void;
   onPoolSubmitUnaggregatedAttestation(
     seenTimestampSec: number,
     indexedAttestation: IndexedAttestation,
@@ -94,7 +102,7 @@ export type ValidatorMonitor = {
     indexedAttestation: IndexedAttestation
   ): void;
   registerAttestationInBlock(
-    indexedAttestation: IndexedAttestation,
+    indexedAttestation: IndexedAttestation<ForkAll>,
     parentSlot: Slot,
     correctHead: boolean,
     missedSlotVote: boolean,
@@ -218,8 +226,6 @@ type EpochSummary = {
   syncCommitteeMisses: number;
   /** Number of times a validator's sync signature was seen in an aggregate */
   syncSignatureAggregateInclusions: number;
-  /** Submitted proposals from this validator at this epoch */
-  blockProposals: BlockProposals[];
 };
 
 type BlockProposals = {
@@ -246,7 +252,6 @@ function getEpochSummary(validator: MonitoredValidator, epoch: Epoch): EpochSumm
       syncCommitteeHits: 0,
       syncCommitteeMisses: 0,
       syncSignatureAggregateInclusions: 0,
-      blockProposals: [],
     };
     validator.summaries.set(epoch, summary);
   }
@@ -291,6 +296,9 @@ type MonitoredValidator = {
   inSyncCommitteeUntilEpoch: number;
   // Unless the validator slashes itself, there MUST be one attestation per target checkpoint
   attestations: MapDefMax<Epoch, MapDefMax<TargetRoot, AttestationSummary>>;
+  /** Not part of `summaries`, else a proposer without an attestation duty would count as zero attestations */
+  blockProposals: MapDefMax<Epoch, BlockProposals[]>;
+  /** Start of the proposal epoch if the validator registers for it in the epoch before */
   lastRegisteredTimeMs: number;
 };
 
@@ -327,6 +335,7 @@ export function createValidatorMonitor(
         ),
       MAX_CACHED_EPOCHS
     ),
+    blockProposals: new MapDefMax(() => [], MAX_CACHED_EPOCHS),
     lastRegisteredTimeMs: 0,
   }));
 
@@ -343,9 +352,14 @@ export function createValidatorMonitor(
     : null;
 
   const validatorMonitor: ValidatorMonitor = {
-    registerLocalValidator(index) {
+    registerLocalValidator(index, proposalEpoch) {
       const isNewValidator = !validators.has(index);
-      validators.getOrDefault(index).lastRegisteredTimeMs = Date.now();
+      const validator = validators.getOrDefault(index);
+      const proposalEpochTimeMs =
+        proposalEpoch !== undefined
+          ? computeTimeAtSlot(config, computeStartSlotAtEpoch(proposalEpoch), genesisTime) * 1000
+          : 0;
+      validator.lastRegisteredTimeMs = Math.max(validator.lastRegisteredTimeMs, Date.now(), proposalEpochTimeMs);
       if (isNewValidator) {
         nativeValidatorMonitor?.registerLocalValidator(index);
         addedValidatorsInEpoch.add(index);
@@ -422,8 +436,7 @@ export function createValidatorMonitor(
         validatorMonitorMetrics?.beaconBlockTotal.inc({src});
         validatorMonitorMetrics?.beaconBlockDelaySeconds.observe({src}, delaySec);
 
-        const summary = getEpochSummary(validator, computeEpochAtSlot(block.slot));
-        summary.blockProposals.push({
+        validator.blockProposals.getOrDefault(computeEpochAtSlot(block.slot)).push({
           blockRoot: toRootHex(config.getForkTypes(block.slot).BeaconBlock.hashTreeRoot(block)),
           blockSlot: block.slot,
           poolSubmitDelaySec: delaySec,
@@ -458,13 +471,13 @@ export function createValidatorMonitor(
       if (validator) {
         validatorMonitorMetrics?.proposerBalanceDeltaKnown.observe(proposerBalanceDelta);
 
-        // There should be alredy a summary for the block. Could be missing when using one VC multiple BNs
-        const summary = getEpochSummary(validator, computeEpochAtSlot(block.slot));
-        const proposal = summary.blockProposals.find((p) => p.blockSlot === block.slot);
+        // There should already be a proposal for the block. Could be missing when using one VC multiple BNs
+        const blockProposals = validator.blockProposals.getOrDefault(computeEpochAtSlot(block.slot));
+        const proposal = blockProposals.find((p) => p.blockSlot === block.slot);
         if (proposal) {
           proposal.successfullyImported = true;
         } else {
-          summary.blockProposals.push({
+          blockProposals.push({
             blockRoot: toRootHex(config.getForkTypes(block.slot).BeaconBlock.hashTreeRoot(block)),
             blockSlot: block.slot,
             poolSubmitDelaySec: null,
@@ -734,12 +747,25 @@ export function createValidatorMonitor(
         return;
       }
 
+      // From Izar only the attesting set of an epoch has an attestation duty in it
+      let prevEpochAttesters: Set<ValidatorIndex> | null = null;
+      if (isForkPostIzar(config.getForkName(computeStartSlotAtEpoch(prevEpoch)))) {
+        const {core, orbit} = headState.getAttestingSet(prevEpoch);
+        prevEpochAttesters = new Set(core);
+        for (const index of orbit) {
+          prevEpochAttesters.add(index);
+        }
+      }
+
       // On-chain attestation summary of prevEpoch. Reads only the epoch summaries filled by
       // registerAttestationInBlock(), so it works with both TS and native state transition.
       if (prevEpoch > lastAttestationSummaryEpoch) {
         lastAttestationSummaryEpoch = prevEpoch;
 
-        for (const monitoredValidator of validators.values()) {
+        for (const [index, monitoredValidator] of validators.entries()) {
+          if (prevEpochAttesters?.has(index) === false) {
+            continue;
+          }
           const prevEpochSummary = monitoredValidator.summaries.get(prevEpoch);
           const attestationCorrectHead = prevEpochSummary?.attestationCorrectHead;
           if (attestationCorrectHead !== null && attestationCorrectHead !== undefined) {
@@ -775,6 +801,9 @@ export function createValidatorMonitor(
 
         // Check attestation performance
         for (const [index, validator] of validators.entries()) {
+          if (prevEpochAttesters?.has(index) === false) {
+            continue;
+          }
           const flags = parseParticipationFlags(headState.getPreviousEpochParticipation(index));
           const attestationSummary = validator.attestations.get(prevEpoch)?.get(prevEpochTargetRoot);
           const summary = renderAttestationSummary(config, prevEpochFork, rootCache, attestationSummary, flags);
@@ -804,9 +833,9 @@ export function createValidatorMonitor(
           const validator = validators.get(validatorIndex);
           if (validator) {
             // If expected proposer is a tracked validator
-            const epochSummary = validator.summaries.get(prevEpoch);
+            const blockProposals = validator.blockProposals.get(prevEpoch);
             const proposalSlot = SLOTS_PER_EPOCH * prevEpoch + slotIndex;
-            const summary = renderBlockProposalSummary(config, rootCache, epochSummary, proposalSlot);
+            const summary = renderBlockProposalSummary(config, rootCache, blockProposals, proposalSlot);
             validatorMonitorMetrics?.prevEpochBlockProposalSummary.inc({summary});
             log("Previous epoch block proposal", {
               validator: validatorIndex,
@@ -1149,10 +1178,10 @@ function isMissedSlot(rootCache: RootHexCache, slot: Slot): boolean {
 function renderBlockProposalSummary(
   config: ChainForkConfig,
   rootCache: RootHexCache,
-  summary: EpochSummary | undefined,
+  blockProposals: BlockProposals[] | undefined,
   proposalSlot: Slot
 ): string {
-  const proposal = summary?.blockProposals.find((proposal) => proposal.blockSlot === proposalSlot);
+  const proposal = blockProposals?.find((proposal) => proposal.blockSlot === proposalSlot);
   if (!proposal) {
     return "not_submitted";
   }

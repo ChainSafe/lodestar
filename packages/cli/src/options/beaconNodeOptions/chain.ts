@@ -1,6 +1,13 @@
-import {ArchiveMode, DEFAULT_ARCHIVE_MODE, IBeaconNodeOptions, defaultOptions} from "@lodestar/beacon-node";
+import {
+  ArchiveMode,
+  DEFAULT_ARCHIVE_MODE,
+  IBeaconNodeOptions,
+  defaultOptions,
+  parseVoteSlotPositions,
+} from "@lodestar/beacon-node";
 import {CliCommandOptions} from "@lodestar/utils";
 import {ensure0xPrefix} from "../../util/format.js";
+import {YargsError} from "../../util/index.js";
 import {AdversarialArgs} from "./adversarial.js";
 import {CircuitBreakerArgs} from "./builder.js";
 
@@ -35,7 +42,12 @@ export type ChainArgs = {
   "chain.fastConfirmation"?: boolean;
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
+  "chain.rejectAttesterSlashings"?: boolean;
   emitPayloadAttributes?: boolean;
+  telemetryEvents?: string;
+  telemetryAttestationSlots?: string;
+  telemetryDeploymentRef?: string;
+  telemetryAttestationProducer?: string;
   "chain.minSameMessageSignatureSetsToBatch"?: number;
   "chain.maxShufflingCacheEpochs"?: number;
   "chain.archiveStateEpochFrequency": number;
@@ -52,6 +64,15 @@ export type ChainArgs = {
 };
 
 export function parseArgs(args: ChainArgs & CircuitBreakerArgs & AdversarialArgs): AdversarialChainOptions {
+  const builderBanSlots = args["builder.banSlots"];
+  // A missed payload is detected in the next slot, a shorter ban would already be over
+  if (
+    builderBanSlots !== undefined &&
+    (!Number.isInteger(builderBanSlots) || builderBanSlots < 0 || builderBanSlots === 1)
+  ) {
+    throw new YargsError("builder.banSlots must be 0 or an integer of at least 2");
+  }
+
   return {
     suggestedFeeRecipient: args.suggestedFeeRecipient,
     graffitiAppend: args.graffitiAppend,
@@ -89,6 +110,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs & AdversarialArgs
     fastConfirmation: args["chain.fastConfirmation"],
     maxSkipSlots: args["chain.maxSkipSlots"],
     disableProposerSlashings: args["chain.disableProposerSlashings"],
+    rejectAttesterSlashings: args["chain.rejectAttesterSlashings"],
     emitPayloadAttributes: args.emitPayloadAttributes,
     minSameMessageSignatureSetsToBatch:
       args["chain.minSameMessageSignatureSetsToBatch"] ?? defaultOptions.chain.minSameMessageSignatureSetsToBatch,
@@ -106,6 +128,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs & AdversarialArgs
     // Circuit breaker thresholds are shared with the pre-gloas builder flow
     faultInspectionWindow: args["builder.faultInspectionWindow"],
     allowedFaults: args["builder.allowedFaults"],
+    builderBanSlots,
     pruneHistory: args["chain.pruneHistory"] ?? !args.serveHistoricalState,
   };
 }
@@ -116,6 +139,34 @@ export const options: CliCommandOptions<ChainArgs> = {
     description:
       "Specify fee recipient default for collecting the EL block fees and rewards (a hex string representing 20 bytes address: ^0x[a-fA-F0-9]{40}$) in case validator fails to update for a validator index before calling `produceBlock`.",
     default: defaultOptions.chain.suggestedFeeRecipient,
+    group: "chain",
+  },
+
+  telemetryEvents: {
+    type: "string",
+    description:
+      "Export a comma-separated list of measurement profiles over OTLP logs. Use `cl` for blocks and payload envelopes, `cl-attestation` for individual attestations and subnet subscriptions, and `orbit` for Izar packing and signature verification. Requires `--metrics` and `eth.node.id` in `OTEL_RESOURCE_ATTRIBUTES`",
+    group: "chain",
+  },
+
+  telemetryAttestationSlots: {
+    type: "string",
+    description:
+      "The zero-based slot positions of each epoch the `cl-attestation` telemetry measures, comma-separated. Without it, every slot is measured",
+    group: "chain",
+  },
+
+  telemetryDeploymentRef: {
+    type: "string",
+    description:
+      "The operator's reference to the deployment mapping, at most 256 characters, that the context of every telemetry event family names as `deployment_ref`. Without it, `unknown`",
+    group: "chain",
+  },
+
+  telemetryAttestationProducer: {
+    type: "string",
+    description:
+      "The deployment's reference to the validator client that produces every attestation submitted to this node's API, at most 256 characters. The `cl-attestation` telemetry then publishes those votes as `originator` with this `configured_producer` origin. Without it, as `api_submission`. Needs `--telemetry-deployment-ref`, the deployment that pins the producer",
     group: "chain",
   },
 
@@ -290,6 +341,15 @@ Will double processing times. Use only for debugging purposes.",
     group: "chain",
   },
 
+  "chain.rejectAttesterSlashings": {
+    hidden: true,
+    type: "boolean",
+    description:
+      "From ATTESTER_SLASHINGS_DISABLED_EPOCH until Izar, reject blocks that contain attester slashings and ignore attester slashings received outside of blocks (EIP-8560)",
+    defaultDescription: String(defaultOptions.chain.rejectAttesterSlashings),
+    group: "chain",
+  },
+
   "chain.archiveStateEpochFrequency": {
     description:
       "Minimum number of epochs between archived states. When history is pruned (the default), archived states before the finalized epoch are removed, so this only controls how often the latest finalized state is persisted, and only for values below 32",
@@ -390,3 +450,26 @@ An existing large database is pruned gradually, up to 4096 slots of blocks on st
     group: "chain",
   },
 };
+
+/**
+ * Parses the selected vote positions, reporting invalid values as startup configuration errors.
+ */
+export function parseVoteSlotsArg(
+  value: string | undefined,
+  flag: string,
+  familySelected: boolean,
+  slotsPerEpoch: number
+): number[] | undefined {
+  if (value === undefined) return undefined;
+  if (!familySelected) {
+    throw new YargsError(`--${flag} needs its event family in --telemetry-events`);
+  }
+  if (Array.isArray(value)) {
+    throw new YargsError(`--${flag} may be given once`);
+  }
+  try {
+    return parseVoteSlotPositions(value, slotsPerEpoch);
+  } catch (e) {
+    throw new YargsError(`Invalid --${flag}: ${(e as Error).message}`);
+  }
+}

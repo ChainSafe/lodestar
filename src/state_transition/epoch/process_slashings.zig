@@ -5,6 +5,7 @@ const BeaconState = @import("fork_types").BeaconState;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").EpochTransitionCache;
 const decreaseBalance = @import("../utils//balance.zig").decreaseBalance;
+const maxEffectiveBalanceAtFork = @import("../utils/validator.zig").maxEffectiveBalanceAtFork;
 const EFFECTIVE_BALANCE_INCREMENT = preset.EFFECTIVE_BALANCE_INCREMENT;
 const PROPORTIONAL_SLASHING_MULTIPLIER = preset.PROPORTIONAL_SLASHING_MULTIPLIER;
 const PROPORTIONAL_SLASHING_MULTIPLIER_ALTAIR = preset.PROPORTIONAL_SLASHING_MULTIPLIER_ALTAIR;
@@ -24,7 +25,11 @@ pub fn processSlashings(
         return empty_penalties;
     }
     std.debug.assert(slashing_penalties.len == cache.indices_to_slash.items.len);
-    const total_balance_by_increment = cache.total_active_stake_by_increment;
+    // From Izar the total active balance is the stake of the current epoch's attesting set
+    const total_balance_by_increment = if (comptime fork.gte(.izar))
+        (cache.izar orelse return error.MissingAttestingSets).curr_attesting_balance
+    else
+        cache.total_active_stake_by_increment;
     const proportional_slashing_multiplier: u64 =
         if (comptime fork == .phase0)
             PROPORTIONAL_SLASHING_MULTIPLIER
@@ -39,8 +44,8 @@ pub fn processSlashings(
 
     const penalty_per_effective_balance_increment = @divFloor((adjusted_total_slashing_balance_by_increment * increment), total_balance_by_increment);
 
-    // effective_balance_increment is bounded by max effective balance (32 pre-Electra, 2048 post-Electra).
-    const max_effective = comptime if (fork.gte(.electra)) preset.MAX_EFFECTIVE_BALANCE_ELECTRA else preset.MAX_EFFECTIVE_BALANCE;
+    // effective_balance_increment is bounded by the max effective balance of the fork.
+    const max_effective = comptime maxEffectiveBalanceAtFork(fork);
     const max_increment = comptime max_effective / EFFECTIVE_BALANCE_INCREMENT + 1;
     var penalties_by_effective_balance_increment: [max_increment]?u64 = @splat(null);
 

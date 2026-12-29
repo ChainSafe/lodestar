@@ -2,6 +2,7 @@ import {toBufferBE} from "@vekexasia/bigint-buffer2";
 import {Mocked, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
 import {routes} from "@lodestar/api";
+import {createChainForkConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
@@ -20,8 +21,21 @@ import {initValidatorStore} from "../../utils/validatorStore.js";
 
 vi.mock("../../../src/services/chainHeaderTracker.js");
 
+const forksAtGenesis = {
+  ALTAIR_FORK_EPOCH: 0,
+  BELLATRIX_FORK_EPOCH: 0,
+  CAPELLA_FORK_EPOCH: 0,
+  DENEB_FORK_EPOCH: 0,
+  ELECTRA_FORK_EPOCH: 0,
+  FULU_FORK_EPOCH: 0,
+  GLOAS_FORK_EPOCH: 0,
+  HEZE_FORK_EPOCH: 0,
+  IZAR_FORK_EPOCH: 0,
+};
+
 describe("AttestationDutiesService", () => {
   const api = getApiClientStub();
+  const config = createChainForkConfig(chainConfig);
 
   let validatorStore: ValidatorStore;
 
@@ -87,6 +101,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -118,6 +133,44 @@ describe("AttestationDutiesService", () => {
     expect(dutiesService.getDutiesAtSlot(slot)).toEqual([{duty, selectionProof: null}]);
 
     expect(api.validator.prepareBeaconCommitteeSubnet).toHaveBeenCalledOnce();
+  });
+
+  it("Should not sign selection proofs from Izar on", async () => {
+    const slot = 1;
+    const duty: routes.validator.AttesterDuty = {
+      slot,
+      committeeIndex: 1,
+      committeeLength: 1,
+      committeesAtSlot: 1,
+      validatorCommitteeIndex: 0,
+      validatorIndex: index,
+      pubkey: pubkeys[0],
+    };
+    api.validator.getAttesterDuties.mockResolvedValue(
+      mockApiResponse({data: [duty], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+    );
+    api.validator.prepareBeaconCommitteeSubnet.mockResolvedValue(mockApiResponse({}));
+    const signSelectionProof = vi.spyOn(validatorStore, "signAttestationSelectionProof");
+
+    const clock = new ClockMock();
+    const izarConfig = createChainForkConfig({...chainConfig, ...forksAtGenesis});
+    const dutiesService = new AttestationDutiesService(
+      izarConfig,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      chainHeadTracker,
+      new SyncingStatusTracker(loggerVc, api, clock, null),
+      null
+    );
+    await clock.tickEpochFns(0, controller.signal);
+
+    expect(dutiesService.getDutiesAtSlot(slot)).toEqual([{duty, selectionProof: null}]);
+    expect(signSelectionProof).not.toHaveBeenCalled();
+    expect(api.validator.prepareBeaconCommitteeSubnet).toHaveBeenCalledWith({
+      subscriptions: expect.arrayContaining([expect.objectContaining({validatorIndex: index, isAggregator: false})]),
+    });
   });
 
   it.each([1, 2])(
@@ -155,6 +208,7 @@ describe("AttestationDutiesService", () => {
       const clock = new ClockMock();
       const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
       const dutiesService = new AttestationDutiesService(
+        config,
         loggerVc,
         api,
         clock,
@@ -209,6 +263,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -250,6 +305,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -286,6 +342,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -382,6 +439,7 @@ describe("AttestationDutiesService", () => {
     const clock = new ClockMock();
     const syncingStatusTracker = new SyncingStatusTracker(loggerVc, api, clock, null);
     const dutiesService = new AttestationDutiesService(
+      config,
       loggerVc,
       api,
       clock,
@@ -453,6 +511,7 @@ describe("AttestationDutiesService", () => {
       });
 
       dutiesService = new AttestationDutiesService(
+        config,
         loggerVc,
         api,
         clock,
@@ -519,6 +578,262 @@ describe("AttestationDutiesService", () => {
       expect(dutiesService["dutiesByIndexByEpoch"].get(currentEpoch)?.dutiesByIndex.get(index)?.duty).toEqual(
         reorgedDuty
       );
+    });
+
+    it("Should redownload duties of the Izar upgrade epoch when the last block before it changes", async () => {
+      const izarConfig = createChainForkConfig({...chainConfig, ...forksAtGenesis, IZAR_FORK_EPOCH: 1});
+      const izarDutiesService = new AttestationDutiesService(
+        izarConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        chainHeadTracker,
+        new SyncingStatusTracker(loggerVc, api, clock, null),
+        null
+      );
+      const slot = SLOTS_PER_EPOCH;
+      const duty: routes.validator.AttesterDuty = {
+        slot,
+        committeeIndex: 1,
+        committeeLength: 120,
+        committeesAtSlot: 120,
+        validatorCommitteeIndex: 1,
+        validatorIndex: index,
+        pubkey: pubkeys[0],
+      };
+      api.validator.getAttesterDuties.mockResolvedValue(
+        mockApiResponse({data: [duty], meta: {dependentRoot: oldDependentRoot, executionOptimistic: false}})
+      );
+      await clock.tickEpochFns(1, controller.signal);
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(1)?.dutiesByIndex.get(index)?.duty).toEqual(duty);
+
+      const reorgedDuty: routes.validator.AttesterDuty = {...duty, slot: slot + 1};
+      api.validator.getAttesterDuties.mockResolvedValue(
+        mockApiResponse({data: [reorgedDuty], meta: {dependentRoot: newDependentRoot, executionOptimistic: false}})
+      );
+      // The previous duty dependent root is unchanged, the last block before the upgrade is not
+      await onNewHeadCallback({
+        slot,
+        head: headBlockRoot,
+        previousDutyDependentRoot: oldDependentRoot,
+        currentDutyDependentRoot: newDependentRoot,
+      });
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(1)?.dutiesByIndex.get(index)?.duty).toEqual(reorgedDuty);
+    });
+
+    it("Should redownload duties of the Izar upgrade epoch when a head before it changes the last block", async () => {
+      const izarConfig = createChainForkConfig({...chainConfig, ...forksAtGenesis, IZAR_FORK_EPOCH: 1});
+      const izarDutiesService = new AttestationDutiesService(
+        izarConfig,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        chainHeadTracker,
+        new SyncingStatusTracker(loggerVc, api, clock, null),
+        null
+      );
+      const lastSlotBeforeUpgrade = SLOTS_PER_EPOCH - 1;
+      // The beacon node serves the duties its head decides, the head is the last block before the upgrade
+      let bnHead = oldDependentRoot;
+      const dutySlotByHead = new Map([
+        [oldDependentRoot, SLOTS_PER_EPOCH],
+        [newDependentRoot, SLOTS_PER_EPOCH + 1],
+      ]);
+      api.validator.getAttesterDuties.mockImplementation(async ({epoch}) =>
+        mockApiResponse({
+          data: [
+            {
+              slot: (dutySlotByHead.get(bnHead) ?? 0) + (epoch - 1) * SLOTS_PER_EPOCH,
+              committeeIndex: 1,
+              committeeLength: 120,
+              committeesAtSlot: 120,
+              validatorCommitteeIndex: 1,
+              validatorIndex: index,
+              pubkey: pubkeys[0],
+            },
+          ],
+          meta: {dependentRoot: bnHead, executionOptimistic: false},
+        })
+      );
+      const getUpgradeEpochDuty = (): routes.validator.AttesterDuty | undefined =>
+        izarDutiesService["dutiesByIndexByEpoch"].get(1)?.dutiesByIndex.get(index)?.duty;
+      const getUpgradeEpochPolls = (): number =>
+        api.validator.getAttesterDuties.mock.calls.filter(([{epoch}]) => epoch === 1).length;
+
+      await clock.tickEpochFns(1, controller.signal);
+      expect(getUpgradeEpochDuty()?.slot).toBe(SLOTS_PER_EPOCH);
+      const pollsAfterEpochTick = getUpgradeEpochPolls();
+
+      // A late block in the last slot before the upgrade becomes head, its epoch is the one before the upgrade
+      bnHead = newDependentRoot;
+      await onNewHeadCallback({
+        slot: lastSlotBeforeUpgrade,
+        head: newDependentRoot,
+        previousDutyDependentRoot: ZERO_HASH_HEX,
+        currentDutyDependentRoot: ZERO_HASH_HEX,
+      });
+      expect(getUpgradeEpochDuty()?.slot).toBe(SLOTS_PER_EPOCH + 1);
+      expect(getUpgradeEpochPolls()).toBe(pollsAfterEpochTick + 1);
+
+      // The late block is reorged out again, the slots after the new head are empty
+      bnHead = oldDependentRoot;
+      await onNewHeadCallback({
+        slot: lastSlotBeforeUpgrade - 2,
+        head: oldDependentRoot,
+        previousDutyDependentRoot: ZERO_HASH_HEX,
+        currentDutyDependentRoot: ZERO_HASH_HEX,
+      });
+      expect(getUpgradeEpochDuty()?.slot).toBe(SLOTS_PER_EPOCH);
+      expect(getUpgradeEpochPolls()).toBe(pollsAfterEpochTick + 2);
+
+      // A head that names the block the duties were drawn from does not redownload them
+      await onNewHeadCallback({
+        slot: lastSlotBeforeUpgrade - 2,
+        head: oldDependentRoot,
+        previousDutyDependentRoot: ZERO_HASH_HEX,
+        currentDutyDependentRoot: newDependentRoot,
+      });
+      expect(getUpgradeEpochPolls()).toBe(pollsAfterEpochTick + 2);
+    });
+
+    it("Should redownload duties of the Izar upgrade epoch when a head two epochs before it changes", async () => {
+      const izarClock = new ClockMock();
+      const izarDutiesService = new AttestationDutiesService(
+        createChainForkConfig({...chainConfig, ...forksAtGenesis, IZAR_FORK_EPOCH: 2}),
+        loggerVc,
+        api,
+        izarClock,
+        validatorStore,
+        chainHeadTracker,
+        new SyncingStatusTracker(loggerVc, api, izarClock, null),
+        null
+      );
+      let bnHead = oldDependentRoot;
+      api.validator.getAttesterDuties.mockImplementation(async () =>
+        mockApiResponse({data: [], meta: {dependentRoot: bnHead, executionOptimistic: false}})
+      );
+
+      await izarClock.tickEpochFns(2, controller.signal);
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(2)?.dependentRoot).toBe(oldDependentRoot);
+
+      // The rest of its epoch and the epoch before the upgrade are empty, a reorg replaces the last block before it
+      bnHead = newDependentRoot;
+      await onNewHeadCallback({
+        slot: SLOTS_PER_EPOCH - 2,
+        head: newDependentRoot,
+        previousDutyDependentRoot: ZERO_HASH_HEX,
+        currentDutyDependentRoot: ZERO_HASH_HEX,
+      });
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(2)?.dependentRoot).toBe(newDependentRoot);
+    });
+
+    it("Should redownload duties of the Izar upgrade epoch for the latest head when it changes during a download", async () => {
+      const izarClock = new ClockMock();
+      const izarDutiesService = new AttestationDutiesService(
+        createChainForkConfig({...chainConfig, ...forksAtGenesis, IZAR_FORK_EPOCH: 1}),
+        loggerVc,
+        api,
+        izarClock,
+        validatorStore,
+        chainHeadTracker,
+        new SyncingStatusTracker(loggerVc, api, izarClock, null),
+        null
+      );
+      // The beacon node serves the duties of the head it has when the request comes in
+      let bnHead = oldDependentRoot;
+      let fetchGate = Promise.resolve();
+      let releaseFetch = (): void => {};
+      const holdFetches = (): void => {
+        fetchGate = new Promise((resolve) => {
+          releaseFetch = resolve;
+        });
+      };
+      api.validator.getAttesterDuties.mockImplementation(async ({epoch}) => {
+        const dependentRoot = bnHead;
+        if (epoch === 1) await fetchGate;
+        return mockApiResponse({data: [], meta: {dependentRoot, executionOptimistic: false}});
+      });
+      const getUpgradeEpochPolls = (): number =>
+        api.validator.getAttesterDuties.mock.calls.filter(([{epoch}]) => epoch === 1).length;
+      const getUpgradeEpochDependentRoot = (): string | undefined =>
+        izarDutiesService["dutiesByIndexByEpoch"].get(1)?.dependentRoot;
+      const onHeadBeforeUpgrade = (head: string): Promise<void> =>
+        onNewHeadCallback({
+          slot: SLOTS_PER_EPOCH - 1,
+          head,
+          previousDutyDependentRoot: ZERO_HASH_HEX,
+          currentDutyDependentRoot: ZERO_HASH_HEX,
+        });
+
+      // A late block before the upgrade becomes head while the download at the start of the upgrade epoch is in flight
+      holdFetches();
+      const epochTick = izarClock.tickEpochFns(1, controller.signal);
+      await vi.waitFor(() => expect(getUpgradeEpochPolls()).toBe(1));
+      bnHead = newDependentRoot;
+      await onHeadBeforeUpgrade(newDependentRoot);
+      releaseFetch();
+      await epochTick;
+      expect(getUpgradeEpochDependentRoot()).toBe(newDependentRoot);
+      expect(getUpgradeEpochPolls()).toBe(2);
+
+      // The head changes twice and goes back to the late block while the download for the first change is in flight
+      holdFetches();
+      const headEvents: Promise<void>[] = [];
+      for (const head of [headBlockRoot, oldDependentRoot, newDependentRoot]) {
+        bnHead = head;
+        headEvents.push(onHeadBeforeUpgrade(head));
+      }
+      releaseFetch();
+      await Promise.all(headEvents);
+      expect(getUpgradeEpochDependentRoot()).toBe(newDependentRoot);
+      expect(getUpgradeEpochPolls()).toBe(4);
+    });
+
+    it("Should redownload duties of the Izar upgrade epoch when the subscriptions of the epoch after it fail", async () => {
+      const izarClock = new ClockMock();
+      const izarDutiesService = new AttestationDutiesService(
+        createChainForkConfig({...chainConfig, ...forksAtGenesis, IZAR_FORK_EPOCH: 1}),
+        loggerVc,
+        api,
+        izarClock,
+        validatorStore,
+        chainHeadTracker,
+        new SyncingStatusTracker(loggerVc, api, izarClock, null),
+        null
+      );
+      let bnHead = oldDependentRoot;
+      api.validator.getAttesterDuties.mockImplementation(async ({epoch}) =>
+        mockApiResponse({
+          data: [
+            {
+              slot: epoch * SLOTS_PER_EPOCH,
+              committeeIndex: 1,
+              committeeLength: 120,
+              committeesAtSlot: 120,
+              validatorCommitteeIndex: 1,
+              validatorIndex: index,
+              pubkey: pubkeys[0],
+            },
+          ],
+          meta: {dependentRoot: bnHead, executionOptimistic: false},
+        })
+      );
+      await izarClock.tickEpochFns(1, controller.signal);
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(2)?.dependentRoot).toBe(oldDependentRoot);
+
+      bnHead = newDependentRoot;
+      api.validator.prepareBeaconCommitteeSubnet.mockRejectedValue(Error("Subscription failed"));
+      await expect(
+        onNewHeadCallback({
+          slot: SLOTS_PER_EPOCH - 1,
+          head: newDependentRoot,
+          previousDutyDependentRoot: ZERO_HASH_HEX,
+          currentDutyDependentRoot: ZERO_HASH_HEX,
+        })
+      ).rejects.toThrow("Subscription failed");
+      expect(izarDutiesService["dutiesByIndexByEpoch"].get(1)?.dependentRoot).toBe(newDependentRoot);
     });
 
     it("Should resubscribe to beacon subnets when next epoch dependent root changes", async () => {

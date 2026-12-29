@@ -11,6 +11,7 @@ import {
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
   getCurrentEpoch,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostElectra,
   isStatePostFulu,
@@ -322,14 +323,16 @@ export function getBeaconStateApi({
         throw new ApiError(400, `Slot ${filters.slot} is not in epoch ${epoch}`);
       }
 
-      const decisionRoot = state.getShufflingDecisionRoot(epoch);
-      const shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
-      if (!shuffling) {
+      if (isIzarUpgradeEpoch(config, epoch) && stateEpoch < epoch) {
         throw new ApiError(
-          500,
-          `No shuffling found to calculate committees for epoch: ${epoch} and decisionRoot: ${decisionRoot}`
+          400,
+          `Committees of the Izar fork epoch ${epoch} are drawn by the upgrade, request them from a state of that epoch`
         );
       }
+
+      const decisionRoot = state.getShufflingDecisionRoot(epoch);
+      // The cache only keeps the shufflings of the latest epochs, the state can be older
+      const shuffling = (await chain.shufflingCache.get(epoch, decisionRoot)) ?? state.getShufflingAtEpoch(epoch);
       const committees = shuffling.committees;
       const committeesFlat = committees.flatMap((slotCommittees, slotInEpoch) => {
         const slot = startSlot + slotInEpoch;

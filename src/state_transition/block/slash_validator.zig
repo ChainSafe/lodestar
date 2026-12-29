@@ -8,13 +8,13 @@ const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const BeaconState = @import("fork_types").BeaconState;
 const ForkTypes = @import("fork_types").ForkTypes;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
-const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const ProposerRewards = @import("../cache/state_cache.zig").ProposerRewards;
 const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
 const decreaseBalance = @import("../utils/balance.zig").decreaseBalance;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const initiateValidatorExit = @import("./initiate_validator_exit.zig").initiateValidatorExit;
 const getBeaconProposer = @import("../cache/get_beacon_proposer.zig").getBeaconProposer;
+const hasTargetUnslashedBalances = @import("../utils/target_unslashed_balance.zig").hasTargetUnslashedBalances;
 
 /// Same to https://github.com/ethereum/eth2.0-specs/blob/v1.1.0-alpha.5/specs/altair/beacon-chain.md#has_flag
 const TIMELY_TARGET = 1 << c.TIMELY_TARGET_FLAG_INDEX;
@@ -26,7 +26,6 @@ pub fn slashValidator(
     state: *BeaconState(fork),
     proposer_rewards: *ProposerRewards,
     slashings_cache: *SlashingsCache,
-    pq_registration_positions: *PqRegistrationPositionsCache,
     slashed_index: ValidatorIndex,
     whistle_blower_index: ?ValidatorIndex,
     diag: ?*Diagnostics,
@@ -39,7 +38,7 @@ pub fn slashValidator(
     var validator = try validators.get(@intCast(slashed_index));
 
     // TODO: Bellatrix initiateValidatorExit validators.update() with the one below
-    try initiateValidatorExit(fork, config, epoch_cache, state, pq_registration_positions, validator, slashed_index, diag);
+    try initiateValidatorExit(fork, config, epoch_cache, state, validator, slashed_index, diag);
 
     try validator.set("slashed", true);
     var latest_block_header = try state.latestBlockHeader();
@@ -99,12 +98,12 @@ pub fn slashValidator(
         var payments = try state.inner.get("builder_pending_payments");
         for (0..2 * preset.SLOTS_PER_EPOCH) |i| {
             var payment: ForkTypes(fork).BuilderPendingPayment.Type = undefined;
-            try payments.getValue(undefined, i, &payment);
+            try payments.getValue(i, &payment);
             if (payment.proposer_index == slashed_index) try payments.setValue(i, &ForkTypes(fork).BuilderPendingPayment.default_value);
         }
     }
 
-    if (fork.gte(.altair)) {
+    if (comptime hasTargetUnslashedBalances(fork)) {
         var previous_participation = try state.previousEpochParticipation();
         if ((try previous_participation.get(@intCast(slashed_index))) & TIMELY_TARGET == TIMELY_TARGET) {
             if (epoch_cache.previous_target_unslashed_balance_increments < slashed_effective_balance_increments) {

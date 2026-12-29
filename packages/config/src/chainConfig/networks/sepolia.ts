@@ -42,6 +42,8 @@ export const sepoliaChainConfig: ChainConfig = {
   // Gloas
   GLOAS_FORK_VERSION: b("0x90000076"),
   GLOAS_FORK_EPOCH: 353024,
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: 373880, // January 7, 2027, 06:32:00am UTC
 
   // Deposit contract
   // ---------------------------------------------------------------

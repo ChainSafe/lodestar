@@ -17,8 +17,6 @@ export type QUANTITY = string;
 /** DATA as defined in ethereum execution layer JSON RPC https://eth.wiki/json-rpc/API */
 export type DATA = string;
 
-export const rootHexRegex = /^0x[a-fA-F0-9]{64}$/;
-
 export type IJson = string | number | boolean | undefined | IJson[] | {[key: string]: IJson};
 
 export interface RpcPayload<P = IJson[]> {

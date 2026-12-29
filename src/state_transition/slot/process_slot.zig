@@ -51,6 +51,6 @@ test "Gloas slot processing clears only the next circular payload availability e
     try std.testing.expect(try availability.get(preset.SLOTS_PER_HISTORICAL_ROOT - 1));
     var roots = try state.stateRoots();
     var cached_root: [32]u8 = undefined;
-    try roots.getValue(undefined, preset.SLOTS_PER_HISTORICAL_ROOT - 1, &cached_root);
+    try roots.getValue(preset.SLOTS_PER_HISTORICAL_ROOT - 1, &cached_root);
     try std.testing.expectEqualSlices(u8, &before, &cached_root);
 }

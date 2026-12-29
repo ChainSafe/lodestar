@@ -1,20 +1,27 @@
+import path from "node:path";
 import {generateKeyPair} from "@libp2p/crypto/keys";
 import {expect} from "vitest";
 import {toHexString} from "@chainsafe/ssz";
-import {createBeaconConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
-import {CheckpointWithHex, ExecutionStatus, ForkChoice} from "@lodestar/fork-choice";
+import {CheckpointWithHex, ExecutionStatus, ForkChoice, ForkChoiceError} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkPostFulu, ForkPostGloas, ForkPreFulu, ForkPreGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {
+  ForkPostFulu,
+  ForkPostGloas,
+  ForkPreFulu,
+  ForkPreGloas,
+  ForkSeq,
+  isForkPostGloas,
+  isForkPostIzar,
+} from "@lodestar/params";
 import {InputType} from "@lodestar/spec-test-util";
 import {
   BeaconStateAllForks,
-  BeaconStateView,
   DataAvailabilityStatus,
   IBeaconStateViewGloas,
   computeEpochAtSlot,
-  createCachedBeaconState,
   createIndexedSignatureSetFromComponents,
   getIndexedAttestation,
   getPayloadAttestationDataSigningRoot,
@@ -52,6 +59,7 @@ import {defaultChainOptions} from "../../../src/chain/options.js";
 import {RegenCaller} from "../../../src/chain/regen/index.js";
 import {getShufflingForAttestationVerification} from "../../../src/chain/validation/attestation.js";
 import {validateFuluBlockDataColumnSidecars} from "../../../src/chain/validation/dataColumnSidecar.js";
+import {verifyXmssSignatureSet} from "../../../src/chain/xmss.js";
 import {ZERO_HASH_HEX} from "../../../src/constants/constants.js";
 import {ExecutionPayloadStatus} from "../../../src/execution/engine/interface.js";
 import {ExecutionEngineMockBackend} from "../../../src/execution/engine/mock.js";
@@ -59,11 +67,13 @@ import {getExecutionEngineFromBackend} from "../../../src/execution/index.js";
 import {ClockEvent} from "../../../src/util/clock.js";
 import {ClockStopped} from "../../mocks/clock.js";
 import {getMockedBeaconDb} from "../../mocks/mockedBeaconDb.js";
+import {loadSpecTestConfig} from "./loadSpecTestConfig.js";
 import {
   createSpecTestBeaconMetrics,
   expectNoProgressiveBalancesMismatches,
   expectValidProgressiveBalances,
 } from "./progressiveBalances.js";
+import {createAnchorStateView} from "./stateTransition.js";
 import {TestRunnerFn} from "./types.js";
 
 const ANCHOR_STATE_FILE_NAME = "anchor_state";
@@ -84,13 +94,16 @@ const mockedDb = getMockedBeaconDb();
 const nativeForkChoice = process.env.LODESTAR_NATIVE_FORK_CHOICE === "true";
 
 export const forkChoiceTestRunner =
-  (opts: {onlyPredefinedResponses: boolean}): TestRunnerFn<ForkChoiceTestCase, void> =>
+  (opts: {testsDir: string; onlyPredefinedResponses: boolean}): TestRunnerFn<ForkChoiceTestCase, void> =>
   (fork) => {
     return {
-      testFunction: async (testcase, _directoryName, testCaseName) => {
+      testFunction: async (testcase, directoryName, testCaseName) => {
         const {steps, anchorState, anchorBlock} = testcase;
         const currentSlot = anchorState.slot;
-        const config = getConfig(fork);
+        const config = createChainForkConfig({
+          ...getConfig(fork),
+          ...loadSpecTestConfig(path.join(opts.testsDir, directoryName, testCaseName)),
+        });
         // const state = createCachedBeaconStateTest(anchorState, config);
 
         /** This is to track test's tickTime to be used in proposer boost */
@@ -113,15 +126,7 @@ export const forkChoiceTestRunner =
         });
 
         const beaconConfig = createBeaconConfig(config, anchorState.genesisValidatorsRoot);
-        pubkeyCache.syncPubkeys(anchorState.validators.getAllReadonlyValues());
-        const cachedState = createCachedBeaconState(
-          anchorState,
-          {
-            config: beaconConfig,
-            pubkeyCache,
-          },
-          {skipSyncPubkeys: true}
-        );
+        const anchorStateView = createAnchorStateView(fork, anchorState, beaconConfig);
 
         const chain = new BeaconChain(
           {
@@ -155,9 +160,9 @@ export const forkChoiceTestRunner =
             clock,
             metrics,
             validatorMonitor: null,
-            anchorState: new BeaconStateView(cachedState),
+            anchorState: anchorStateView,
             isAnchorStateFinalized: true,
-            earliestAvailableSlot: cachedState.slot,
+            earliestAvailableSlot: anchorStateView.slot,
             executionEngine,
             executionBuilder: undefined,
           }
@@ -307,11 +312,13 @@ export const forkChoiceTestRunner =
                     );
                     let signatureValidity: boolean;
                     try {
-                      signatureValidity = await chain.bls.verifySignatureSets([signatureSet], {
-                        verifyOnMainThread: true,
-                        batchable: true,
-                        priority: true,
-                      });
+                      signatureValidity = isForkPostIzar(fork)
+                        ? verifyXmssSignatureSet(pubkeyCache, signatureSet)
+                        : await chain.bls.verifySignatureSets([signatureSet], {
+                            verifyOnMainThread: true,
+                            batchable: true,
+                            priority: true,
+                          });
                     } catch {
                       signatureValidity = false;
                     }
@@ -375,6 +382,29 @@ export const forkChoiceTestRunner =
                 logger.debug(`Step ${i}/${stepsLen} skip block: already known (spec on_block returns early)`, {
                   root: blockRootHex,
                 });
+                // The step still executes the block's attestations. One that was invalid on an earlier delivery
+                // can be valid now, e.g. a vote for a payload that has arrived since
+                for (const attestation of signedBlock.message.body.attestations) {
+                  const attHeadBlock = chain.forkChoice.getBlockHexDefaultStatus(
+                    toHex(attestation.data.beaconBlockRoot)
+                  );
+                  if (attHeadBlock === null) continue;
+                  try {
+                    const shuffling = await getShufflingForAttestationVerification(
+                      chain,
+                      computeEpochAtSlot(attestation.data.slot),
+                      attHeadBlock,
+                      RegenCaller.processBlock
+                    );
+                    chain.forkChoice.onAttestation(
+                      getIndexedAttestation(shuffling, ForkSeq[fork], attestation),
+                      toHexString(sszTypesFor(fork).AttestationData.hashTreeRoot(attestation.data)),
+                      true
+                    );
+                  } catch (e) {
+                    if (!(e instanceof ForkChoiceError)) throw e;
+                  }
+                }
                 continue;
               }
 
@@ -470,7 +500,8 @@ export const forkChoiceTestRunner =
                   throw Error(`Imported block not found in fork choice, root=${blockRootHex}`);
                 }
                 const postState = await chain.regen.getState(protoBlock.stateRoot, RegenCaller.processBlock);
-                expectValidProgressiveBalances(postState, metrics.stateTransition);
+                // Izar states are native
+                if (!isForkPostIzar(fork)) expectValidProgressiveBalances(postState, metrics.stateTransition);
                 if (!isValid) throw Error("Expect error since this is a negative test");
                 specStoreBlockRoots.add(blockRootHex);
               } catch (e) {
@@ -516,7 +547,8 @@ export const forkChoiceTestRunner =
                     blockState as IBeaconStateViewGloas,
                     envelope,
                     blockState.latestBlockHeader.proposerIndex,
-                    chain.bls
+                    chain.bls,
+                    chain.pubkeyCache
                   );
                   if (!sigValid) throw Error("Invalid execution payload envelope signature");
                 }
@@ -717,7 +749,9 @@ export const forkChoiceTestRunner =
             : ssz.gloas.SignedExecutionPayloadEnvelope,
           [ATTESTATION_FILE_NAME]: sszTypesFor(fork).Attestation,
           [ATTESTER_SLASHING_FILE_NAME]: sszTypesFor(fork).AttesterSlashing,
-          [PAYLOAD_ATTESTATION_MESSAGE_FILE_NAME]: ssz.gloas.PayloadAttestationMessage,
+          [PAYLOAD_ATTESTATION_MESSAGE_FILE_NAME]: isForkPostGloas(fork)
+            ? sszTypesFor(fork).PayloadAttestationMessage
+            : ssz.gloas.PayloadAttestationMessage,
         },
         mapToTestCase: (t: Record<string, any>) => {
           // t has input file name as key

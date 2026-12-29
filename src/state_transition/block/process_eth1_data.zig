@@ -45,8 +45,7 @@ pub fn becomesNewEth1Data(
     // than doing structural equality, which requires tree -> value conversions
     var same_votes_count: usize = 0;
     var eth1_data_votes_it = state_eth1_data_votes_view.iteratorReadonly(0);
-    for (0..state_eth1_data_votes_len) |_| {
-        const state_eth1_data_vote_root = try eth1_data_votes_it.nextRoot();
+    while (try eth1_data_votes_it.nextRoot()) |state_eth1_data_vote_root| {
         if (std.mem.eql(u8, state_eth1_data_vote_root, &new_eth1_data_root)) {
             same_votes_count += 1;
         }

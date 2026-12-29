@@ -455,6 +455,14 @@ describe("Gloas Fork Choice", () => {
       });
     });
 
+    it("shouldBuildOnFull returns true for a Fulu head at the first Gloas slot", () => {
+      const fuluBlock = createTestBlock(gloasForkSlot - 1, "0x02", genesisRoot);
+      protoArray.onBlock(fuluBlock, fuluBlock.slot, null);
+
+      const head = protoArray.findHead(fuluBlock.blockRoot, gloasForkSlot);
+      expect(protoArray.shouldBuildOnFull(head, gloasForkSlot)).toBe(true);
+    });
+
     it("first Gloas block points to FULL parent (Fulu block)", () => {
       // Add pre-Gloas block
       const fuluBlock = createTestBlock(gloasForkSlot - 1, "0x02", genesisRoot);
@@ -2253,6 +2261,65 @@ describe("Gloas Fork Choice", () => {
       const indices = Array.from({length: overThreshold}, (_, i) => i);
       protoArray.notifyPtcMessages("0x02", head.slot, indices, false, false);
       expect(protoArray.shouldBuildOnFull(head, head.slot + 2)).toBe(true);
+    });
+  });
+
+  describe("Izar shouldExtendPayload() - Spec: has_payload_vote_margin", () => {
+    const ptcSize = 8;
+    const marginPercent = 40;
+    let protoArray: ProtoArray;
+
+    beforeEach(() => {
+      protoArray = new ProtoArray({
+        pruneThreshold: 0,
+        justifiedEpoch: genesisEpoch,
+        justifiedRoot: genesisRoot,
+        finalizedEpoch: genesisEpoch,
+        finalizedRoot: genesisRoot,
+      });
+      const block = {
+        ...createTestBlock(gloasForkSlot, "0x02", genesisRoot, genesisRoot),
+        ptcSize,
+        payloadVoteMarginPercent: marginPercent,
+      };
+      protoArray.onBlock(block, gloasForkSlot, null);
+      protoArray.onExecutionPayload(
+        "0x02",
+        gloasForkSlot,
+        "0x02ff",
+        gloasForkSlot,
+        30000000,
+        null,
+        ExecutionStatus.Valid,
+        DataAvailabilityStatus.Available
+      );
+      // The proposer of the next slot built on the empty payload of 0x02
+      protoArray.onBlock(createTestBlock(gloasForkSlot + 1, "0x03", "0x02", "0x02"), gloasForkSlot + 1, null);
+    });
+
+    function vote(yes: number): void {
+      protoArray.notifyPtcMessages(
+        "0x02",
+        gloasForkSlot,
+        Array.from({length: yes}, (_, i) => i),
+        true,
+        true
+      );
+      const no = Array.from({length: ptcSize - yes}, (_, i) => yes + i);
+      protoArray.notifyPtcMessages("0x02", gloasForkSlot, no, false, false);
+    }
+
+    it("keeps the proposer's empty payload when a timely majority lacks the margin", () => {
+      // 5 of 8 is a majority, but 5 - 3 = 2 does not exceed 40% of 8
+      vote(5);
+      expect(protoArray.isPayloadTimely("0x02")).toBe(true);
+      expect(protoArray.shouldExtendPayload("0x02", "0x03")).toBe(false);
+    });
+
+    it("overrules the proposer when the votes lean by more than the margin", () => {
+      // 7 - 1 = 6 exceeds 40% of 8
+      vote(7);
+      expect(protoArray.shouldExtendPayload("0x02", "0x03")).toBe(true);
     });
   });
 

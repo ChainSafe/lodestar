@@ -153,6 +153,8 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     // izar
     IZAR_FORK_VERSION: izarForkRelevant,
     IZAR_FORK_EPOCH: izarForkRelevant,
+    // eip-8560
+    ATTESTER_SLASHINGS_DISABLED_EPOCH: false,
 
     // Time parameters
     SECONDS_PER_SLOT: false, // Deprecated
@@ -195,6 +197,8 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     MESSAGE_DOMAIN_INVALID_SNAPPY: false,
     MESSAGE_DOMAIN_VALID_SNAPPY: false,
     SUBNETS_PER_NODE: false,
+    ATTESTATION_SUBNET_COUNT_IZAR: izarForkRelevant,
+    SUBNETS_PER_NODE_IZAR: izarForkRelevant,
     MAX_REQUEST_BLOCKS: false,
     MAX_REQUEST_BLOCKS_DENEB: false,
     MIN_EPOCHS_FOR_BLOCK_REQUESTS: false,
@@ -338,6 +342,9 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     MAX_BUILDER_EXIT_REQUESTS_PER_PAYLOAD: gloasForkRelevant,
     MAX_BUILDERS_PER_WITHDRAWALS_SWEEP: gloasForkRelevant,
     MIN_BUILDER_WITHDRAWABILITY_DELAY: gloasForkRelevant,
+    UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: izarForkRelevant,
+    CORE_SIZE: izarForkRelevant,
+    ORBIT_SIZE: izarForkRelevant,
     GAS_LIMIT_SCHEDULE: false,
 
     // FastConfirmationRule
@@ -350,5 +357,16 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     // HEZE
     MAX_VALIDATOR_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
     MAX_BUILDER_PQ_REGISTRATION_REQUESTS_PER_PAYLOAD: hezeForkRelevant,
+
+    // IZAR
+    MAX_EFFECTIVE_BALANCE_IZAR: izarForkRelevant,
+    PTC_SIZE_IZAR: izarForkRelevant,
+    ATTESTING_SET_EPOCHS: izarForkRelevant,
+    ATTESTING_SET_LIMIT: izarForkRelevant,
+    MAX_ATTESTATIONS_IZAR: izarForkRelevant,
+    MAX_ATTESTATION_SIGNATURES_PER_BLOCK: izarForkRelevant,
+    MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK: izarForkRelevant,
+    MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK: izarForkRelevant,
+    MAX_ATTESTER_SLASHINGS_IZAR: izarForkRelevant,
   };
 }

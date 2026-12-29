@@ -44,7 +44,7 @@ describe("native fork choice anchor around the Gloas fork", () => {
       new BeaconStateView(cachedState),
       true,
       {nativeForkChoice: true},
-      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => ({balances: getEffectiveBalanceIncrementsZeroed(0)}),
       () => null,
       null
     );
@@ -101,7 +101,7 @@ describe("native fork choice anchor around the Gloas fork", () => {
       new BeaconStateView(cachedState),
       true,
       {nativeForkChoice: true},
-      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => ({balances: getEffectiveBalanceIncrementsZeroed(0)}),
       () => null,
       null
     );

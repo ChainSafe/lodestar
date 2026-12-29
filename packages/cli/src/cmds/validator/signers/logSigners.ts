@@ -1,5 +1,5 @@
-import {LogLevel, Logger, toPrintableUrl} from "@lodestar/utils";
-import {Signer, SignerLocal, SignerRemote, SignerType} from "@lodestar/validator";
+import {LogLevel, Logger, toPrintableUrl, toPubkeyHex} from "@lodestar/utils";
+import {Signer, SignerLocal, SignerLocalXmss, SignerRemote, SignerType, toValidatorPubkey} from "@lodestar/validator";
 import {YargsError} from "../../../util/errors.js";
 import {IValidatorCliArgs} from "../options.js";
 
@@ -9,6 +9,7 @@ import {IValidatorCliArgs} from "../options.js";
 export function logSigners(logger: Pick<Logger, LogLevel.info>, signers: Signer[]): void {
   const localSigners: SignerLocal[] = [];
   const remoteSigners: SignerRemote[] = [];
+  const xmssSigners: SignerLocalXmss[] = [];
 
   for (const signer of signers) {
     switch (signer.type) {
@@ -18,6 +19,9 @@ export function logSigners(logger: Pick<Logger, LogLevel.info>, signers: Signer[
       case SignerType.Remote:
         remoteSigners.push(signer);
         break;
+      case SignerType.LocalXmss:
+        xmssSigners.push(signer);
+        break;
     }
   }
 
@@ -25,6 +29,13 @@ export function logSigners(logger: Pick<Logger, LogLevel.info>, signers: Signer[
     logger.info(`${localSigners.length} local keystores`);
     for (const signer of localSigners) {
       logger.info(signer.secretKey.toPublicKey().toHex());
+    }
+  }
+
+  if (xmssSigners.length > 0) {
+    logger.info(`${xmssSigners.length} local XMSS keys`);
+    for (const signer of xmssSigners) {
+      logger.info(toPubkeyHex(toValidatorPubkey(signer.xmssKey.publicKey())));
     }
   }
 

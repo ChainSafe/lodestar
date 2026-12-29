@@ -36,6 +36,7 @@ pub const Operation = enum {
     parent_execution_payload,
     payload_attestation,
     proposer_slashing,
+    randao,
     sync_aggregate,
     sync_aggregate_random,
     validator_pq_registration_request,
@@ -48,7 +49,7 @@ pub const Operation = enum {
         return switch (self) {
             .block_header, .parent_execution_payload => "block",
             .bls_to_execution_change => "address_change",
-            .execution_payload => "body",
+            .execution_payload, .randao => "body",
             .withdrawals => "execution_payload",
             .sync_aggregate_random => "sync_aggregate",
             .voluntary_exit_churn => "voluntary_exit",
@@ -68,7 +69,7 @@ pub const Operation = enum {
             .consolidation_request => "ConsolidationRequest",
             .deposit => "Deposit",
             .deposit_request => "DepositRequest",
-            .execution_payload => "BeaconBlockBody",
+            .execution_payload, .randao => "BeaconBlockBody",
             .execution_payload_bid => "SignedExecutionPayloadBid",
             .parent_execution_payload => "BeaconBlock",
             .payload_attestation => "PayloadAttestation",
@@ -180,6 +181,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         attestations[0..],
                         if (fork.gte(.gloas)) try state.latestBlockHeaderSlot() else null,
                         verify,
+                        null,
                         diag,
                     );
                 },
@@ -196,7 +198,6 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         &cached_state.proposer_rewards,
                         &cached_state.slashings_cache,
-                        &cached_state.pq_registration_positions,
                         current_epoch,
                         &self.op,
                         verify,
@@ -219,17 +220,17 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     const config = cached_state.config;
                     try state_transition.processBlsToExecutionChange(fork, config, state, &self.op, verify, diag);
                 },
-                .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, allocator, cached_state.config, state, &self.op),
-                .builder_exit_request => try state_transition.processBuilderExitRequest(fork, allocator, cached_state.config, state, &self.op),
+                .builder_deposit_request => try state_transition.processBuilderDepositRequest(fork, cached_state.config, state, &self.op),
+                .builder_exit_request => try state_transition.processBuilderExitRequest(fork, cached_state.config, state, &self.op),
                 .builder_pq_registration_request => {
                     var indexed_builder = try state_transition.IndexedBuilderState(fork).init(allocator, io, state);
                     defer indexed_builder.deinit();
-                    try state_transition.processBuilderPqRegistrationRequest(fork, allocator, state, &self.op, &indexed_builder);
+                    try state_transition.processBuilderPqRegistrationRequest(fork, state, &self.op, &indexed_builder);
                 },
                 .consolidation_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processConsolidationRequest(fork, io, config, epoch_cache, state, &cached_state.pq_registration_positions, &self.op);
+                    try state_transition.processConsolidationRequest(fork, io, config, epoch_cache, state, &self.op);
                 },
                 .deposit => {
                     const config = cached_state.config;
@@ -237,7 +238,11 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     try state_transition.processDeposit(fork, io, config, epoch_cache, state, &self.op, diag);
                 },
                 .deposit_request => {
-                    try state_transition.processDepositRequest(fork, state, &self.op);
+                    if (comptime fork.gte(.izar)) {
+                        try state_transition.processDepositRequestIzar(state, &self.op);
+                    } else {
+                        try state_transition.processDepositRequest(fork, state, &self.op);
+                    }
                 },
                 .execution_payload => {
                     const config = cached_state.config;
@@ -259,7 +264,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         diag,
                     );
                 },
-                .execution_payload_bid => try state_transition.processExecutionPayloadBid(fork, allocator, cached_state.config, cached_state.epoch_cache, state, &self.op, true, diag),
+                .execution_payload_bid => try state_transition.processExecutionPayloadBid(fork, cached_state.config, cached_state.epoch_cache, state, &self.op, true, diag),
                 .parent_execution_payload => {
                     const block = BeaconBlock(.full, fork){ .inner = self.op };
                     try state_transition.processParentExecutionPayload(fork, allocator, io, cached_state.config, cached_state.epoch_cache, state, &cached_state.pq_registration_positions, &block, diag);
@@ -279,11 +284,16 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         state,
                         &cached_state.proposer_rewards,
                         &cached_state.slashings_cache,
-                        &cached_state.pq_registration_positions,
                         &self.op,
                         verify,
                         diag,
                     );
+                },
+                .randao => {
+                    const epoch_cache = cached_state.epoch_cache;
+                    const fork_body = BeaconBlockBody(.full, fork){ .inner = self.op };
+                    const proposer_index = try epoch_cache.getBeaconProposer(try state.slot(), diag);
+                    try state_transition.processRandao(fork, io, cached_state.config, epoch_cache, state, .full, &fork_body, proposer_index, verify, diag);
                 },
                 .sync_aggregate, .sync_aggregate_random => {
                     const config = cached_state.config;
@@ -310,7 +320,6 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                         config,
                         epoch_cache,
                         state,
-                        &cached_state.pq_registration_positions,
                         &self.op,
                         verify,
                         diag,
@@ -319,7 +328,7 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 .withdrawal_request => {
                     const config = cached_state.config;
                     const epoch_cache = cached_state.epoch_cache;
-                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &cached_state.pq_registration_positions, &self.op, diag);
+                    try state_transition.processWithdrawalRequest(fork, io, config, epoch_cache, state, &self.op, diag);
                 },
                 .withdrawals => {
                     const epoch_cache = cached_state.epoch_cache;

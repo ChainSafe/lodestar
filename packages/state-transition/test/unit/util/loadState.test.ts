@@ -1,8 +1,8 @@
 import {describe, expect, it} from "vitest";
 import {createChainForkConfig} from "@lodestar/config";
 import {mainnetChainConfig} from "@lodestar/config/networks";
-import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {ssz} from "@lodestar/types";
+import {ForkName, ForkPreIzar, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ssz, sszTypesFor} from "@lodestar/types";
 import {BeaconStateAllForks, BeaconStateAltair} from "../../../src/types.js";
 import {loadState, loadStateAndValidators} from "../../../src/util/loadState/loadState.js";
 
@@ -19,7 +19,7 @@ describe("loadStateAndValidators", () => {
 
   for (const {name, slot} of testCases) {
     it(`fork: ${name}, slot: ${slot}`, () => {
-      const state = config.getForkTypes(slot).BeaconState.defaultViewDU();
+      const state = sszTypesFor(config.getForkName(slot) as ForkPreIzar).BeaconState.defaultViewDU();
       state.slot = slot;
       for (let i = 0; i < numValidator; i++) {
         const validator = ssz.phase0.Validator.defaultViewDU();
@@ -61,7 +61,7 @@ describe("loadState does not poison seed state's cache", () => {
   const modifiedIndex = 0;
 
   function buildState(mutateFn?: (state: BeaconStateAltair) => void): BeaconStateAltair {
-    const state = config.getForkTypes(slot).BeaconState.defaultViewDU() as BeaconStateAltair;
+    const state = sszTypesFor(config.getForkName(slot) as ForkPreIzar).BeaconState.defaultViewDU() as BeaconStateAltair;
     state.slot = slot;
     for (let i = 0; i < numValidator; i++) {
       const validator = ssz.phase0.Validator.defaultViewDU();
@@ -126,7 +126,7 @@ describe("loadState across the gloas fork boundary", () => {
   const postGloasSlot = gloasForkEpoch * SLOTS_PER_EPOCH;
 
   function buildState(slot: number, validatorCount: number): BeaconStateAllForks {
-    const state = config.getForkTypes(slot).BeaconState.defaultViewDU() as BeaconStateAltair;
+    const state = sszTypesFor(config.getForkName(slot) as ForkPreIzar).BeaconState.defaultViewDU() as BeaconStateAltair;
     state.slot = slot;
     for (let i = 0; i < validatorCount; i++) {
       const validator = ssz.phase0.Validator.defaultViewDU();

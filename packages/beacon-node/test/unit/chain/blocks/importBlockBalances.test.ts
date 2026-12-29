@@ -115,9 +115,8 @@ describe("chain / blocks / import checkpoint balances", () => {
         expect(chain.getHeadState().slot).toBe(33);
         expect(chain.getHeadState().getEffectiveBalanceIncrementsZeroInactive()[slashedIndex]).toBe(0);
         expect(
-          chain.checkpointBalancesCache.get({epoch: 1, root: fromHex(checkpointRootHex), rootHex: checkpointRootHex})?.[
-            slashedIndex
-          ]
+          chain.checkpointBalancesCache.get({epoch: 1, root: fromHex(checkpointRootHex), rootHex: checkpointRootHex})
+            ?.balances[slashedIndex]
         ).toBe(expectedWeight);
         expect(checkpoints).toContainEqual({rootHex: checkpointRootHex, slot: 32});
         if (boundaryBlock) {

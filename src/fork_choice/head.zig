@@ -16,6 +16,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const preset = @import("preset").preset;
 const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
+const state_transition = @import("state_transition");
+const computeEpochAtSlot = state_transition.computeEpochAtSlot;
+const computeStartSlotAtEpoch = state_transition.computeStartSlotAtEpoch;
 const store_mod = @import("store.zig");
 const Store = store_mod.Store;
 const ForkChoiceNode = store_mod.ForkChoiceNode;
@@ -31,8 +34,6 @@ const nodeAt = store_mod.nodeAt;
 const LatestMessage = store_mod.LatestMessage;
 const Root = store_mod.Root;
 const Epoch = store_mod.Epoch;
-const computeEpochAtSlot = store_mod.computeEpochAtSlot;
-const computeStartSlotAtEpoch = store_mod.computeStartSlotAtEpoch;
 const distinct_votes = @import("distinct_votes.zig");
 const VoteId = distinct_votes.VoteId;
 const NO_VOTE = distinct_votes.NO_VOTE;
@@ -481,7 +482,7 @@ pub fn isHeadWeak(store: *Store, block: BlockIndex) !bool {
         if (unknown.items.len > 0) {
             const state_increments = try store.allocator.alloc(u16, unknown.items.len);
             defer store.allocator.free(state_increments);
-            if (try store.provider.stateBalanceIncrements(store.allocator, store.blockRoot(block), unknown.items, state_increments)) {
+            if (try store.provider.stateBalanceIncrements(store.allocator, store.blockRoot(block), store.justified_checkpoint, unknown.items, state_increments)) {
                 for (state_increments) |increment| head_weight += @as(u64, increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
             }
         }

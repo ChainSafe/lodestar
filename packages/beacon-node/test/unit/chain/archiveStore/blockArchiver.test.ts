@@ -112,6 +112,7 @@ describe("block archiver task", () => {
       ...defaultConfig,
       FULU_FORK_EPOCH: 0,
       GLOAS_FORK_EPOCH: fork === "gloas" ? 0 : Infinity,
+      GAS_LIMIT_SCHEDULE: [],
       MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: 2,
     });
     const blockType = config.getForkTypes(0).SignedBeaconBlock;
@@ -165,6 +166,7 @@ describe("block archiver task", () => {
       ...defaultConfig,
       FULU_FORK_EPOCH: 0,
       GLOAS_FORK_EPOCH: fork === "gloas" ? 0 : Infinity,
+      GAS_LIMIT_SCHEDULE: [],
       MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: 4,
     });
     const blockType = config.getForkTypes(0).SignedBeaconBlock;

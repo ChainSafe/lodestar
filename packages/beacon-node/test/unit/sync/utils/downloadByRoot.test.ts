@@ -1,8 +1,10 @@
 import {randomBytes} from "node:crypto";
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from "vitest";
-import {createBeaconConfig} from "@lodestar/config";
+import {BitArray} from "@chainsafe/ssz";
+import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName, ForkPostCapella, NUMBER_OF_COLUMNS} from "@lodestar/params";
+import {XmssSecretKey} from "@lodestar/native/xmss";
+import {ForkName, ForkPostCapella, MAX_ATTESTATION_SIGNATURES_PER_BLOCK, NUMBER_OF_COLUMNS} from "@lodestar/params";
 import {computeEpochAtSlot, getBlockProposerSignatureSet, interopSecretKey} from "@lodestar/state-transition";
 import {ColumnIndex, SignedBeaconBlock, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -13,6 +15,7 @@ import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js
 import {ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {DataColumnSidecarValidationError} from "../../../../src/chain/errors/dataColumnSidecarError.js";
 import {IBeaconChain} from "../../../../src/chain/interface.js";
+import {xmssMessage} from "../../../../src/chain/xmss.js";
 import {INetwork} from "../../../../src/network/index.js";
 import {PeerSyncMeta} from "../../../../src/network/peers/peersData.js";
 import {PendingBlockInputStatus} from "../../../../src/sync/types.js";
@@ -45,6 +48,7 @@ describe("downloadByRoot.ts", () => {
   function getChain(): IBeaconChain {
     return {
       config: beaconConfig,
+      opts: {},
       forkChoice: {getFinalizedBlock: () => ({slot: 0})},
       pubkeyCache,
       bls: new BlsSingleThreadVerifier({metrics: null}),
@@ -71,7 +75,7 @@ describe("downloadByRoot.ts", () => {
       signerIndex?: number;
     } = {}
   ): {block: SignedBeaconBlock; blockRoot: Uint8Array} {
-    const block = config.getForkTypes(slots[forkName]).SignedBeaconBlock.defaultValue();
+    const block = config.getForkTypes(slots[forkName]).SignedBeaconBlock.defaultValue() as SignedBeaconBlock;
     block.message.slot = slots[forkName];
     block.message.proposerIndex = blockProposerIndex;
     block.message.parentRoot = Uint8Array.from(randomBytes(ROOT_SIZE));
@@ -133,6 +137,67 @@ describe("downloadByRoot.ts", () => {
       expect(verifySignatureSets).not.toHaveBeenCalled();
     });
 
+    it.each([
+      {signed: true, code: DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED},
+      {signed: false, code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID},
+    ])("should throw $code for a gloas block with an attester slashing, signed=$signed", async ({signed, code}) => {
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = slots.gloas;
+      block.message.proposerIndex = proposerIndex;
+      block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+      const blockRoot = signBlock(block, signed ? proposerIndex : proposerIndex + 1);
+      network = {
+        sendBeaconBlocksByRoot: vi.fn(() => [block]),
+      } as unknown as INetwork;
+      const slashingsDisabledConfig = createChainForkConfig({
+        ...config,
+        ATTESTER_SLASHINGS_DISABLED_EPOCH: config.GLOAS_FORK_EPOCH,
+      });
+
+      await expect(
+        fetchAndValidateBlock({config: slashingsDisabledConfig, chain: getChain(), network, peerIdStr, blockRoot})
+      ).rejects.toMatchObject({type: {code}});
+    });
+
+    it.each([
+      {attesters: 1, signatures: 1, signed: true, code: null},
+      {attesters: 1, signatures: 2, signed: true, code: DownloadByRootErrorCode.WRONG_SIGNATURE_COUNT},
+      {attesters: 1, signatures: 2, signed: false, code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID},
+      {
+        attesters: MAX_ATTESTATION_SIGNATURES_PER_BLOCK + 1,
+        signatures: MAX_ATTESTATION_SIGNATURES_PER_BLOCK + 1,
+        signed: true,
+        code: DownloadByRootErrorCode.TOO_MANY_SIGNATURES,
+      },
+    ])(
+      "izar block with $attesters attesters and $signatures signatures, signed=$signed, code=$code",
+      async ({attesters, signatures, signed, code}) => {
+        const attestation = ssz.izar.Attestation.defaultValue();
+        attestation.aggregationBits = BitArray.fromBoolArray(Array.from({length: attesters}, () => true));
+        attestation.signature = Array.from({length: signatures}, () => ssz.izar.XMSSSignature.defaultValue());
+        const block = ssz.izar.SignedBeaconBlock.defaultValue();
+        block.message.slot = slots.izar;
+        block.message.body.attestations = [attestation];
+        const key = await XmssSecretKey.generate(new Uint8Array(32), 0, 0);
+        if (signed) {
+          const {signingRoot} = getBlockProposerSignatureSet(beaconConfig, block);
+          block.signature = await key.sign(xmssMessage(signingRoot), 0);
+        }
+        const chain = {...getChain(), pubkeyCache: {getXmssPubkey: () => key.publicKey()}} as unknown as IBeaconChain;
+        network = {
+          sendBeaconBlocksByRoot: vi.fn(() => [block]),
+        } as unknown as INetwork;
+        const blockRoot = ssz.izar.BeaconBlock.hashTreeRoot(block.message);
+
+        const result = fetchAndValidateBlock({config, chain, network, peerIdStr, blockRoot});
+        if (code === null) {
+          expect(await result).toBe(block);
+        } else {
+          await expect(result).rejects.toMatchObject({type: {code}});
+        }
+      }
+    );
+
     it("should throw error when no block is returned from network", async () => {
       const {blockRoot} = generateSignedBlock(ForkName.capella);
       network = {
@@ -150,8 +215,12 @@ describe("downloadByRoot.ts", () => {
       ).rejects.toThrow(DownloadByRootError);
     });
 
-    it("should throw error when block root doesn't match requested root", async () => {
-      const {block} = generateSignedBlock(ForkName.capella);
+    it("checks the requested root before rejecting attester slashings", async () => {
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = slots.gloas;
+      block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+      const chain = getChain();
+      chain.opts.rejectAttesterSlashings = true;
       network = {
         sendBeaconBlocksByRoot: vi.fn(() => [block]),
       } as unknown as INetwork;
@@ -161,12 +230,12 @@ describe("downloadByRoot.ts", () => {
       await expect(
         fetchAndValidateBlock({
           config,
-          chain: getChain(),
+          chain,
           network,
           peerIdStr,
           blockRoot: invalidRoot,
         })
-      ).rejects.toThrow(DownloadByRootError);
+      ).rejects.toMatchObject({type: {code: DownloadByRootErrorCode.MISMATCH_BLOCK_ROOT}});
     });
   });
 

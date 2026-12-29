@@ -34,6 +34,25 @@ import {computeEpochAtSlot} from "./util/index.js";
 
 // Multifork capable state transition
 
+/** A reading of the wall clock and of the clock of `process.hrtime.bigint()`, in nanoseconds */
+export type ClockPoint = {wallNs: bigint; monotonicNs: bigint};
+
+/**
+ * The XMSS verification of the signatures of an Izar block's attestations, excluding attester slashings. The native
+ * state transition fills it when it verifies the signatures of an Izar block, also when the block is invalid. The
+ * interval from `started` to `finished` also spans the processing of each attestation between their verifications.
+ */
+export type AttestationSignatureStats = {
+  /** The signatures of the block's attestations */
+  inputSignatures: number;
+  /** The XMSS verifications begun, including one that failed */
+  freshVerifications: number;
+  /** Before the signature work of the first attestation, if any began */
+  started: ClockPoint | null;
+  /** After the last XMSS verification returned, if any did */
+  finished: ClockPoint | null;
+};
+
 // NOTE DENEB: Mandatory BlockExternalData to decide if block is available or not
 export type StateTransitionOpts = BlockExternalData &
   ProcessBlockOpts & {
@@ -41,6 +60,8 @@ export type StateTransitionOpts = BlockExternalData &
     verifyProposer?: boolean;
     verifySignatures?: boolean;
     dontTransferCache?: boolean;
+    /** Overwritten by the native state transition, see `AttestationSignatureStats` */
+    attestationSignatureStats?: AttestationSignatureStats;
   };
 
 export type StateTransitionModules = {

@@ -109,9 +109,18 @@ pub fn ArrayCompositeTreeView(comptime ST: type) type {
             return self.chunks.getReadonly(index);
         }
 
-        pub fn getValue(self: *Self, allocator: Allocator, index: usize, out: *ST.Element.Type) !void {
+        pub fn getValue(self: *Self, index: usize, out: *ST.Element.Type) !void {
+            try checkIndex(index);
+            return self.chunks.getValue(index, out);
+        }
+
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, index: usize, out: *ST.Element.Type) !void {
+            try checkIndex(index);
+            return self.chunks.getValueAlloc(allocator, index, out);
+        }
+
+        fn checkIndex(index: usize) !void {
             if (index >= length) return error.IndexOutOfBounds;
-            return self.chunks.getValue(allocator, index, out);
         }
 
         pub fn setValue(self: *Self, index: usize, value: *const ST.Element.Type) !void {

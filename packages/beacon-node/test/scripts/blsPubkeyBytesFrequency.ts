@@ -112,7 +112,7 @@ async function writePubkeys(): Promise<void> {
 
   const state = (await client.debug.getStateV2({stateId: "finalized"})).value();
 
-  const pubkeys = Array.from(state.validators).map((validator) => Buffer.from(validator.pubkey).toString("hex"));
+  const pubkeys = state.validators.map(({pubkey}) => Buffer.from(pubkey).toString("hex"));
 
   fs.writeFileSync("mainnet_pubkeys.csv", pubkeys.join("\n"));
 }

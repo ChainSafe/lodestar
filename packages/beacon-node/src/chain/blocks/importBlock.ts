@@ -10,6 +10,7 @@ import {
   getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
 import {
+  ForkAll,
   ForkPostAltair,
   ForkPostElectra,
   ForkSeq,
@@ -23,16 +24,18 @@ import {
   computeEpochAtSlot,
   computeTimeAtSlotMs,
   getBeaconCommittees,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostBellatrix,
+  isStatePostIzar,
 } from "@lodestar/state-transition";
 import {
   Attestation,
   BeaconBlock,
   Epoch,
+  IndexedAttestation,
   altair,
   capella,
-  electra,
   isGloasBeaconBlock,
   phase0,
   ssz,
@@ -146,6 +149,7 @@ export async function importBlock(
       executionStatus,
       dataAvailabilityStatus
     );
+    this.clTelemetry?.blockImported(block, blockRootHex);
   } catch (e) {
     if (e instanceof ForkChoiceError && e.type.code === ForkChoiceErrorCode.INVALID_BLOCK) {
       // The parent can be invalidated by a forkchoiceUpdated verdict after verifyBlocksSanityChecks passed
@@ -227,7 +231,7 @@ export async function importBlock(
         }
 
         // Note: To avoid slowing down sync, only register attestations within FORK_CHOICE_ATT_EPOCH_LIMIT
-        this.seenBlockAttesters.addIndices(blockEpoch, indexedAttestation.attestingIndices);
+        this.seenBlockAttesters.addIndices(target.epoch, indexedAttestation.attestingIndices);
 
         const correctHead = ssz.Root.equals(rootCache.getBlockRootAtSlot(attestation.data.slot), beaconBlockRoot);
         const missedSlotVote =
@@ -292,10 +296,11 @@ export async function importBlock(
 
   // 4.5. Import payload attestations to fork choice (Gloas)
   //
-  if (isGloasBeaconBlock(block.message)) {
+  if (isGloasBeaconBlock(block.message) && "payloadAttestations" in block.message.body) {
     for (const payloadAttestation of block.message.body.payloadAttestations) {
       try {
-        // Extract PTC indices from aggregation bits
+        // Unlike the spec, set bits are not expanded to every PTC seat of their validator. That would cost ~0.15ms per
+        // block, while honest aggregators set all seats and a malicious proposer could omit the votes anyway
         const ptcIndices: number[] = [];
         for (let i = 0; i < payloadAttestation.aggregationBits.bitLen; i++) {
           if (payloadAttestation.aggregationBits.get(i)) {
@@ -395,9 +400,14 @@ export async function importBlock(
     let notOverrideFcuReason = NotReorgedReason.Unknown;
     const proposalSlot = blockSlot + 1;
     try {
-      const proposerIndex = postState.getBeaconProposer(proposalSlot);
+      const proposalEpoch = computeEpochAtSlot(proposalSlot);
+      // The Izar upgrade redraws the proposers of its epoch, a post state from before it does not know them
+      const proposerIndex =
+        isIzarUpgradeEpoch(this.config, proposalEpoch) && postState.epoch < proposalEpoch
+          ? null
+          : postState.getBeaconProposer(proposalSlot);
 
-      if (this.beaconProposerCache.has(proposerIndex)) {
+      if (proposerIndex !== null && this.beaconProposerCache.has(proposerIndex)) {
         // We would set this to true if
         //  1) This is a gossip block
         //  2) We are proposer of next slot
@@ -483,7 +493,8 @@ export async function importBlock(
     if (
       !this.shufflingCache.has(previousEpoch, postState.previousDecisionRoot) ||
       !this.shufflingCache.has(blockEpoch, postState.currentDecisionRoot) ||
-      !this.shufflingCache.has(blockEpoch + 1, postState.nextDecisionRoot)
+      (!isIzarUpgradeEpoch(this.config, blockEpoch + 1) &&
+        !this.shufflingCache.has(blockEpoch + 1, postState.nextDecisionRoot))
     ) {
       this.shufflingCache.processState(postState);
       this.logger.verbose("Processed shuffling for next epoch", {parentEpoch, blockEpoch, slot: blockSlot});
@@ -541,7 +552,7 @@ export async function importBlock(
           }),
         });
       }
-      if (this.emitter.listenerCount(routes.events.EventType.voluntaryExit)) {
+      if (this.emitter.listenerCount(routes.events.EventType.voluntaryExit) && "voluntaryExits" in block.message.body) {
         for (const voluntaryExit of block.message.body.voluntaryExits) {
           this.emitter.emit(routes.events.EventType.voluntaryExit, voluntaryExit);
         }
@@ -573,7 +584,7 @@ export async function importBlock(
   this.metrics?.parentBlockDistance.observe(blockSlot - parentBlockSlot);
   this.metrics?.proposerBalanceDeltaAny.observe(fullyVerifiedBlock.proposerBalanceDelta);
   this.validatorMonitor?.registerImportedBlock(block.message, fullyVerifiedBlock);
-  if (isStatePostAltair(fullyVerifiedBlock.postState)) {
+  if (isStatePostAltair(fullyVerifiedBlock.postState) && !isStatePostIzar(fullyVerifiedBlock.postState)) {
     this.validatorMonitor?.registerSyncAggregateInBlock(
       blockEpoch,
       (block as altair.SignedBeaconBlock).message.body.syncAggregate,
@@ -621,8 +632,8 @@ export function addAttestationPreElectra(
   _: IBeaconStateView,
   target: phase0.Checkpoint,
   attDataRoot: string,
-  attestation: Attestation,
-  indexedAttestation: phase0.IndexedAttestation
+  attestation: Attestation<ForkAll>,
+  indexedAttestation: IndexedAttestation<ForkAll>
 ): void {
   this.seenAggregatedAttestations.add(
     target.epoch,
@@ -639,7 +650,7 @@ export function addAttestationPostElectra(
   target: phase0.Checkpoint,
   attDataRoot: string,
   attestation: Attestation<ForkPostElectra>,
-  indexedAttestation: electra.IndexedAttestation
+  indexedAttestation: IndexedAttestation<ForkAll>
 ): void {
   const committeeIndices = attestation.committeeBits.getTrueBitIndexes();
   if (committeeIndices.length === 1) {

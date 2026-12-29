@@ -2,10 +2,10 @@ import {PeerId} from "@libp2p/interface";
 import {describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {chainConfig} from "@lodestar/config/default";
-import {ForkName} from "@lodestar/params";
+import {ForkName, ForkPreIzar} from "@lodestar/params";
 import {RespStatus} from "@lodestar/reqresp";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {SignedBeaconBlock, ssz} from "@lodestar/types";
+import {SignedBeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../../src/chain/index.js";
 import {ZERO_HASH} from "../../../../../src/constants/index.js";
@@ -164,7 +164,7 @@ function createBlocks(slots: number[], testConfig = config): TestBlock[] {
   const blocks: TestBlock[] = [];
 
   for (const slot of slots) {
-    const forkTypes = testConfig.getForkTypes(slot);
+    const forkTypes = sszTypesFor(testConfig.getForkName(slot) as ForkPreIzar);
     const block = forkTypes.SignedBeaconBlock.defaultValue();
     block.message.slot = slot;
     block.message.parentRoot = parentRoot;

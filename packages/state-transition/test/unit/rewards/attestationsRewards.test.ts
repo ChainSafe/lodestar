@@ -7,6 +7,7 @@ import {
   FAR_FUTURE_EPOCH,
   ForkName,
   ForkPostAltair,
+  ForkPreIzar,
   ForkSeq,
   MAX_EFFECTIVE_BALANCE,
   PARTICIPATION_FLAG_WEIGHTS,
@@ -29,7 +30,7 @@ const validatorCount = 16;
 const TIMELY_ALL_FLAGS = 0b111;
 
 type StateOpts = {
-  fork: ForkPostAltair;
+  fork: ForkPostAltair & ForkPreIzar;
   /** Epoch whose end slot the state is at, the transition out of it pays the previous epoch */
   epoch: number;
   /** Validators with index below this count attest with all flags, the rest miss every flag */
@@ -75,7 +76,10 @@ function createState({fork, epoch, attesterCount, inactivityScore, finalizeOnTra
   for (const name of forkPostAltair) {
     forkEpochs[`${name.toUpperCase()}_FORK_EPOCH`] = ForkSeq[name] <= ForkSeq[fork] ? 0 : Infinity;
   }
-  const config = createBeaconConfig(createChainForkConfig(forkEpochs), state.genesisValidatorsRoot);
+  const config = createBeaconConfig(
+    createChainForkConfig({...forkEpochs, GAS_LIMIT_SCHEDULE: []}),
+    state.genesisValidatorsRoot
+  );
   return createCachedBeaconState(state, {config, pubkeyCache}, {skipSyncCommitteeCache: true});
 }
 

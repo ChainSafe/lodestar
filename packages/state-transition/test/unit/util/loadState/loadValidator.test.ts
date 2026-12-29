@@ -1,5 +1,6 @@
 import {describe, expect, it} from "vitest";
 import {CompositeViewDU} from "@chainsafe/ssz";
+import {createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
 import {phase0, ssz} from "@lodestar/types";
 import {byteArrayEquals} from "@lodestar/utils";
@@ -143,5 +144,28 @@ describe("getEffectiveBalancesFromStateBytes", () => {
     const validatorIndices = [1, numValidators];
     const effectiveBalances = getEffectiveBalancesFromStateBytes(config, stateBytes, validatorIndices);
     expect(effectiveBalances).toEqual([balance, 0]);
+  });
+
+  it("should get the effective balances of an Izar state", () => {
+    const izarConfig = createChainForkConfig({
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 0,
+    });
+    const izarState = ssz.izar.BeaconState.defaultValue();
+    izarState.validators = [1, 2, 3].map((i) => ({
+      ...ssz.izar.Validator.defaultValue(),
+      effectiveBalance: i * balance,
+    }));
+    const izarStateBytes = ssz.izar.BeaconState.serialize(izarState);
+
+    const effectiveBalances = getEffectiveBalancesFromStateBytes(izarConfig, izarStateBytes, [0, 2, 3]);
+    expect(effectiveBalances).toEqual([balance, 3 * balance, 0]);
   });
 });

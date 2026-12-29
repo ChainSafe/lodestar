@@ -77,7 +77,7 @@ describe("LodestarForkChoice", () => {
       currentSlot,
       state,
       {},
-      (_: CheckpointWithHex) => justifiedBalances,
+      (_: CheckpointWithHex) => ({balances: justifiedBalances}),
       () => null,
       null
     );
@@ -489,7 +489,7 @@ describe("LodestarForkChoice", () => {
           new BeaconStateView(cachedState),
           isFinalizedState,
           {},
-          () => getEffectiveBalanceIncrementsZeroed(0),
+          () => ({balances: getEffectiveBalanceIncrementsZeroed(0)}),
           () => null,
           null
         );

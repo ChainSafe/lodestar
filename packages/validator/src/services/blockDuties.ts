@@ -1,13 +1,21 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {isForkPostGloas} from "@lodestar/params";
-import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {
+  IClock,
+  computeEpochAtSlot,
+  computeStartSlotAtEpoch,
+  isIzarUpgradeEpoch,
+  isStartSlotOfEpoch,
+} from "@lodestar/state-transition";
 import {BLSPubkey, Epoch, RootHex, Slot} from "@lodestar/types";
 import {sleep, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
 import {ChainHeaderTracker, HeadEventData} from "./chainHeaderTracker.js";
+import {ProposalDutyObserver} from "./proposalDutyObserver.js";
+import {SyncingStatusTracker} from "./syncingStatusTracker.js";
 import {ValidatorStore} from "./validatorStore.js";
 
 /**
@@ -56,6 +64,9 @@ export class BlockDutiesService {
    * therefore a late detection — the signal tracked by `newProposalDutiesDetected`.
    */
   private notifiedSlotInitialPass = false;
+  /** Latest head before the Izar upgrade, the block that decides the proposers of the upgrade epoch */
+  private preIzarUpgradeHead: RootHex | null = null;
+  private izarUpgradeEpochRefetching = false;
 
   constructor(
     private readonly config: ChainForkConfig,
@@ -64,11 +75,19 @@ export class BlockDutiesService {
     private readonly clock: IClock,
     private readonly validatorStore: ValidatorStore,
     chainHeaderTracker: ChainHeaderTracker,
-    private readonly metrics: Metrics | null
+    syncingStatusTracker: SyncingStatusTracker,
+    private readonly metrics: Metrics | null,
+    private readonly proposalObserver: ProposalDutyObserver | null = null
   ) {
     clock.runEveryEpoch(this.runEveryEpochTask);
     clock.runEverySlot(this.runEverySlotTask);
     chainHeaderTracker.runOnNewHead(this.onNewHead);
+    syncingStatusTracker.runOnResynced(async (slot) => {
+      // Skip on first slot of epoch since tasks are already scheduled
+      if (!isStartSlotOfEpoch(slot)) {
+        return this.runEveryEpochTask(computeEpochAtSlot(slot));
+      }
+    });
 
     if (metrics) {
       metrics.proposerDutiesEpochCount.addCollect(() => {
@@ -123,10 +142,12 @@ export class BlockDutiesService {
         return toPubkeyHex(proposer.pubkey) !== pubkey;
       });
     }
+    this.proposalObserver?.onDutiesRemoved(pubkey);
   }
 
   /**
-   * Baseline per-epoch fetch. Fires at epoch boundaries (and once at startup). Post-Gloas the
+   * Baseline per-epoch fetch. Fires at epoch boundaries, once at startup, and after the beacon node
+   * resynced since `onNewHead` does not fetch duties that are missing in the cache. Post-Gloas the
    * deterministic 1-epoch lookahead (consumed via v2) lets us also pre-fetch `epoch + 1`;
    * pre-Gloas the next epoch's dep_root only stabilizes at the boundary and is handled by
    * `runEverySlotTask`.
@@ -151,6 +172,7 @@ export class BlockDutiesService {
       if (isForkPostGloas(this.config.getForkName(computeStartSlotAtEpoch(nextEpoch)))) {
         await this.pollBeaconProposers(nextEpoch);
       }
+      await this.refetchIzarUpgradeEpochIfReorged();
     } catch (e) {
       this.logger.error("Error on runEveryEpochTask", {epoch}, e as Error);
     } finally {
@@ -206,15 +228,28 @@ export class BlockDutiesService {
    */
   private onNewHead = async ({
     slot,
+    head,
     previousDutyDependentRoot,
     currentDutyDependentRoot,
   }: HeadEventData): Promise<void> => {
     const currentEpoch = computeEpochAtSlot(slot);
     const isPostGloas = isForkPostGloas(this.config.getForkName(slot));
+    const izarForkEpoch = this.config.IZAR_FORK_EPOCH;
+
+    // The Izar upgrade epoch proposers depend on the last block before it, which is the head itself for a head before it
+    this.preIzarUpgradeHead =
+      isIzarUpgradeEpoch(this.config, izarForkEpoch) && currentEpoch < izarForkEpoch ? head : null;
+    await this.refetchIzarUpgradeEpochIfReorged();
 
     if (isPostGloas) {
-      await this.refetchIfDepRootChanged(currentEpoch, previousDutyDependentRoot);
-      await this.refetchIfDepRootChanged(currentEpoch + 1, currentDutyDependentRoot);
+      // The Izar upgrade redraws the proposers of its epoch, which the last block before it decides
+      await this.refetchIfDepRootChanged(
+        currentEpoch,
+        isIzarUpgradeEpoch(this.config, currentEpoch) ? currentDutyDependentRoot : previousDutyDependentRoot
+      );
+      if (!isIzarUpgradeEpoch(this.config, currentEpoch + 1)) {
+        await this.refetchIfDepRootChanged(currentEpoch + 1, currentDutyDependentRoot);
+      }
     } else {
       await this.refetchIfDepRootChanged(currentEpoch, currentDutyDependentRoot);
       if (isForkPostGloas(this.config.getForkName(computeStartSlotAtEpoch(currentEpoch + 1)))) {
@@ -222,6 +257,23 @@ export class BlockDutiesService {
       }
     }
   };
+
+  /** At most one refetch runs at a time, a head that changes while it runs is checked once it lands */
+  private async refetchIzarUpgradeEpochIfReorged(): Promise<void> {
+    if (this.izarUpgradeEpochRefetching) {
+      return;
+    }
+    this.izarUpgradeEpochRefetching = true;
+    try {
+      let refetchedFor: RootHex | null = null;
+      while (this.preIzarUpgradeHead !== null && this.preIzarUpgradeHead !== refetchedFor) {
+        refetchedFor = this.preIzarUpgradeHead;
+        await this.refetchIfDepRootChanged(this.config.IZAR_FORK_EPOCH, refetchedFor);
+      }
+    } finally {
+      this.izarUpgradeEpochRefetching = false;
+    }
+  }
 
   private async refetchIfDepRootChanged(epoch: Epoch, expectedDepRoot: RootHex): Promise<void> {
     const cached = this.proposers.get(epoch);
@@ -335,6 +387,7 @@ export class BlockDutiesService {
     // dep_root change. In practice the same BN serves both calls so they return identical
     // payloads — accept the rare race rather than serialising fetches.
     this.proposers.set(epoch, {dependentRoot, data: relevantDuties});
+    this.proposalObserver?.onProposerDuties(epoch, dependentRoot, relevantDuties);
 
     if (prior && prior.dependentRoot !== dependentRoot) {
       this.metrics?.proposerDutiesReorg.inc();

@@ -35,7 +35,9 @@ export {
   type FinalizedBlockDependentRoots,
   ForkChoiceStore,
   type IForkChoiceStore,
+  type JustifiedBalances,
   type JustifiedBalancesGetter,
+  getJustifiedBalances,
 } from "./forkChoice/store.js";
 export {type ForkChoiceMetrics, getForkChoiceMetrics} from "./metrics.js";
 export type {

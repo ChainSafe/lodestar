@@ -11,24 +11,26 @@ import {
   ForkChoiceErrorCode,
   ForkChoiceStateGetter,
   IForkChoice,
+  JustifiedBalances,
   PayloadStatus,
   ProtoBlock,
   UpdateHeadOpt,
+  getJustifiedBalances,
 } from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
   EFFECTIVE_BALANCE_INCREMENT,
+  ForkAll,
   type ForkPostFulu,
   type ForkPostGloas,
   GENESIS_SLOT,
   SLOTS_PER_EPOCH,
   isForkPostFulu,
   isForkPostGloas,
-  isForkPostHeze,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
-  EffectiveBalanceIncrements,
   EpochShuffling,
   IBeaconStateView,
   computeEndSlotAtEpoch,
@@ -36,6 +38,7 @@ import {
   computeStartSlotAtEpoch,
   getBlobDataRetentionStartEpoch,
   getEffectiveBalancesFromStateBytes,
+  isIzarUpgradeEpoch,
   isStatePostAltair,
   isStatePostElectra,
   isStatePostGloas,
@@ -73,13 +76,13 @@ import {IBeaconDb} from "../db/index.js";
 import {decodeArchivedEnvelope} from "../db/repositories/index.js";
 import {BuilderApiClient, BuilderApiClientOpts} from "../execution/builder/apiClient.js";
 import {BuilderStatus} from "../execution/builder/http.js";
-import {IExecutionBuilder, IExecutionEngine} from "../execution/index.js";
+import {ExecutionEngineOpts, IExecutionBuilder, IExecutionEngine} from "../execution/index.js";
 import {Metrics} from "../metrics/index.js";
 import {computeNodeIdFromPrivateKey} from "../network/subnets/interface.js";
 import {BufferPool} from "../util/bufferPool.js";
 import {Clock, ClockEvent, IClock} from "../util/clock.js";
 import {CustodyConfig, getValidatorsCustodyRequirement} from "../util/dataColumns.js";
-import {callInNextEventLoop} from "../util/eventLoop.js";
+import {callInNextEventLoop, nextEventLoop} from "../util/eventLoop.js";
 import {ReconstructMissPolicy, isRebuildMiss, reconstructExecutionPayloadEnvelopes} from "../util/execution.js";
 import {ensureDir, writeIfNotExist} from "../util/file.js";
 import {isOptimisticBlock} from "../util/forkChoice.js";
@@ -100,7 +103,7 @@ import {BlsMultiThreadWorkerPool, BlsSingleThreadVerifier, IBlsVerifier} from ".
 import {BuilderCircuitBreaker} from "./builderCircuitBreaker.js";
 import {ColumnReconstructionTracker, RECONSTRUCTED_COLUMNS_WAIT_BPS} from "./ColumnReconstructionTracker.js";
 import {ChainEvent, ChainEventEmitter, ReorgEventData} from "./emitter.js";
-import {ForkchoiceCaller, initializeForkChoice} from "./forkChoice/index.js";
+import {ForkchoiceCaller, getClosestJustifiedBalances, initializeForkChoice} from "./forkChoice/index.js";
 import {ForkChoiceExecutionEngine} from "./forkChoiceExecutionEngine.js";
 import {GetBlobsTracker} from "./GetBlobsTracker.js";
 import {CommonBlockBody, FindHeadFnName, IBeaconChain, ProposerPreparationData, StateGetOpts} from "./interface.js";
@@ -110,6 +113,7 @@ import {
   AttestationPool,
   DeferredVoluntaryExitPool,
   ExecutionPayloadBidPool,
+  IzarAttestationPool,
   OpPool,
   PayloadAttestationPool,
   ProposerPreferencesPool,
@@ -118,12 +122,23 @@ import {
   SyncContributionAndProofPool,
 } from "./opPools/index.js";
 import {IChainOptions} from "./options.js";
+import {
+  ClTelemetry,
+  OrbitTelemetry,
+  OtlpPqTelemetryExporter,
+  TelemetrySession,
+  UNKNOWN_DEPLOYMENT_REF,
+  VoteTelemetry,
+  allVoteSlotPositions,
+  logOtelDiagnostics,
+  readOtlpEnv,
+} from "./pq/telemetry/index.js";
 import {PrepareNextSlotScheduler} from "./prepareNextSlot.js";
 import {computeNewStateRoot} from "./produceBlock/computeNewStateRoot.js";
 import {AssembledBlockType, BlockType, ProduceResult} from "./produceBlock/index.js";
 import {BlockAttributes, produceBlockBody, produceCommonBlockBody} from "./produceBlock/produceBlockBody.js";
 import {ProposerTracker} from "./proposerTracker.js";
-import {QueuedStateRegenerator, RegenCaller} from "./regen/index.js";
+import {QueuedStateRegenerator, RegenCaller, RegenError, RegenErrorCode} from "./regen/index.js";
 import {ReprocessController} from "./reprocess.js";
 import {
   PayloadEnvelopeInput,
@@ -150,6 +165,7 @@ import {PersistentCheckpointStateCache} from "./stateCache/persistentCheckpoints
 import {CheckpointStateCache} from "./stateCache/types.js";
 import {validateApiProposerSlashing} from "./validation/proposerSlashing.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
+import {getValidatorPubkeyAtFork} from "./xmss.js";
 
 /**
  * The maximum number of cached produced results to keep in memory.
@@ -207,12 +223,17 @@ export class BeaconChain implements IBeaconChain {
   readonly attestationPool: AttestationPool;
   readonly aggregatedAttestationPool: AggregatedAttestationPool;
   readonly singleAttestationPool: SingleAttestationPool;
+  readonly izarAttestationPool = new IzarAttestationPool();
   readonly proposerTracker: ProposerTracker;
   /**
    * Head state epoch and decision root of its next epoch proposers when local proposals were last refreshed. The root
    * alone is not enough: a reorg onto a branch without blocks in a whole epoch keeps the root but moves the epoch
    */
   private localProposalsKey: string | null = null;
+  readonly telemetry: TelemetrySession | null = null;
+  readonly clTelemetry: ClTelemetry | null = null;
+  readonly attestationTelemetry: VoteTelemetry | null = null;
+  readonly orbitTelemetry: OrbitTelemetry | null = null;
   readonly syncCommitteeMessagePool: SyncCommitteeMessagePool;
   readonly syncContributionAndProofPool;
   readonly executionPayloadBidPool: ExecutionPayloadBidPool;
@@ -244,6 +265,8 @@ export class BeaconChain implements IBeaconChain {
 
   readonly beaconProposerCache: BeaconProposerCache;
   readonly checkpointBalancesCache: CheckpointBalancesCache;
+  /** Justified block whose balances at the Izar fork are set in fork choice or being computed */
+  private izarForkBalancesRoot: RootHex | null = null;
   readonly shufflingCache: ShufflingCache;
 
   /**
@@ -319,6 +342,7 @@ export class BeaconChain implements IBeaconChain {
       earliestAvailableSlot,
       custodyUpdateSlot,
       executionEngine,
+      executionEngineMode,
       executionBuilder,
       builderApiClientOpts,
     }: {
@@ -340,6 +364,8 @@ export class BeaconChain implements IBeaconChain {
       earliestAvailableSlot: Slot;
       custodyUpdateSlot?: Slot;
       executionEngine: IExecutionEngine;
+      /** The mode `executionEngine` was initialized with */
+      executionEngineMode?: ExecutionEngineOpts["mode"];
       executionBuilder?: IExecutionBuilder;
       builderApiClientOpts?: BuilderApiClientOpts;
     }
@@ -352,6 +378,56 @@ export class BeaconChain implements IBeaconChain {
     this.metrics = metrics;
     this.validatorMonitor = validatorMonitor;
     this.genesisTime = anchorState.genesisTime;
+    const isIzarScheduled = config.IZAR_FORK_EPOCH !== Infinity;
+    const telemetryFamilies = (opts.telemetry?.families ?? []).filter(
+      (family) => family !== "orbit" || isIzarScheduled
+    );
+    if (!isIzarScheduled && opts.telemetry?.families.includes("orbit")) {
+      logger.warn("Ignoring telemetry event family orbit, the network schedules no Izar fork", {selector: "orbit"});
+    }
+    if (opts.telemetry && telemetryFamilies.length > 0) {
+      const otlpEnv = readOtlpEnv();
+      logOtelDiagnostics(logger, otlpEnv.secrets);
+      const telemetryMetrics = metrics?.pqTelemetry ?? null;
+      this.telemetry = new TelemetrySession(
+        otlpEnv,
+        (processId) => new OtlpPqTelemetryExporter(otlpEnv, processId, telemetryMetrics, logger),
+        telemetryMetrics,
+        logger
+      );
+      const telemetryOpts = {
+        deploymentRef: opts.telemetry.deploymentRef ?? UNKNOWN_DEPLOYMENT_REF,
+        clientCommit: opts.telemetry.version,
+        genesisTime: this.genesisTime,
+        slotDurationMs: config.getSlotDurationMs(config.getForkName(anchorState.slot)),
+        getCurrentSlot: () => this.clock.currentSlot,
+        executionEngineMode,
+      };
+      if (telemetryFamilies.includes("cl")) {
+        this.clTelemetry = new ClTelemetry(config, telemetryOpts, this.telemetry);
+      }
+      if (telemetryFamilies.includes("orbit")) {
+        this.orbitTelemetry = new OrbitTelemetry(config, telemetryOpts, this.telemetry);
+      }
+      if (telemetryFamilies.includes("cl-attestation")) {
+        this.attestationTelemetry = new VoteTelemetry(
+          config,
+          "single_attestation",
+          {
+            slotsPerEpoch: SLOTS_PER_EPOCH,
+            slotPositions: opts.telemetry.attestationSlotPositions ?? allVoteSlotPositions(SLOTS_PER_EPOCH),
+          },
+          {...telemetryOpts, attestationProducer: opts.telemetry.attestationProducer},
+          this.telemetry
+        );
+      }
+      logger.info("Exporting telemetry events", {
+        families: telemetryFamilies.join(","),
+        nodeId: otlpEnv.nodeId,
+        processId: this.telemetry.processId,
+        protocol: otlpEnv.protocol,
+      });
+    }
     this.anchorStateLatestBlockSlot = anchorState.latestBlockHeader.slot;
     this.genesisValidatorsRoot = anchorState.genesisValidatorsRoot;
     this.executionBuilder = executionBuilder;
@@ -373,7 +449,7 @@ export class BeaconChain implements IBeaconChain {
     this.syncContributionAndProofPool = new SyncContributionAndProofPool(config, clock, metrics, logger);
     this.executionPayloadBidPool = new ExecutionPayloadBidPool();
     this.payloadAttestationPool = new PayloadAttestationPool(config, clock, metrics);
-    this.opPool = new OpPool(config);
+    this.opPool = new OpPool(config, opts.rejectAttesterSlashings);
     this.deferredVoluntaryExitPool = new DeferredVoluntaryExitPool(logger);
 
     this.seenAggregatedAttestations = new SeenAggregatedAttestations(metrics);
@@ -407,20 +483,8 @@ export class BeaconChain implements IBeaconChain {
     this._earliestAvailableSlot = earliestAvailableSlot;
     this.custodyUpdateSlot = custodyUpdateSlot ?? 0;
 
-    this.shufflingCache = new ShufflingCache(metrics, logger, this.opts, [
-      {
-        shuffling: anchorState.getPreviousShuffling(),
-        decisionRoot: anchorState.previousDecisionRoot,
-      },
-      {
-        shuffling: anchorState.getCurrentShuffling(),
-        decisionRoot: anchorState.currentDecisionRoot,
-      },
-      {
-        shuffling: anchorState.getNextShuffling(),
-        decisionRoot: anchorState.nextDecisionRoot,
-      },
-    ]);
+    this.shufflingCache = new ShufflingCache(config, metrics, logger, this.opts);
+    this.shufflingCache.processState(anchorState);
 
     // Global cache of validators pubkey/index mapping
     this.pubkeyCache = pubkeyCache;
@@ -477,6 +541,7 @@ export class BeaconChain implements IBeaconChain {
       checkpointStateCache,
       seenBlockInputCache: this.seenBlockInputCache,
       serializedCache: this.serializedCache,
+      shufflingCache: this.shufflingCache,
       db,
       metrics,
       validatorMonitor,
@@ -505,11 +570,6 @@ export class BeaconChain implements IBeaconChain {
     // so the EL blobpool fetches every column getBlobsV4 requests on a default non-validating node (8 vs 4)
     this.executionEngine.setCustodyColumns(this.custodyConfig.sampledColumns);
 
-    this.builderCircuitBreaker = new BuilderCircuitBreaker(
-      {faultInspectionWindow: opts.faultInspectionWindow, allowedFaults: opts.allowedFaults},
-      {forkChoice, logger, metrics}
-    );
-
     this.builderApiClient = new BuilderApiClient(builderApiClientOpts ?? {}, config, clock, bls, metrics, logger);
 
     this.seenPayloadEnvelopeInputCache = new SeenPayloadEnvelopeInput({
@@ -525,6 +585,26 @@ export class BeaconChain implements IBeaconChain {
       metrics,
       logger,
     });
+
+    this.builderCircuitBreaker = new BuilderCircuitBreaker(
+      {
+        faultInspectionWindow: opts.faultInspectionWindow,
+        allowedFaults: opts.allowedFaults,
+        builderBanSlots: opts.builderBanSlots,
+      },
+      {
+        config,
+        clock,
+        forkChoice,
+        seenPayloadEnvelopeInputCache: this.seenPayloadEnvelopeInputCache,
+        executionPayloadBidPool: this.executionPayloadBidPool,
+        seenExecutionPayloadBids: this.seenExecutionPayloadBids,
+        seenBlockProposers: this.seenBlockProposers,
+        opPool: this.opPool,
+        logger,
+        metrics,
+      }
+    );
 
     const anchorBlockSlot = anchorState.latestBlockHeader.slot;
     const anchorBlockFork = config.getForkName(anchorBlockSlot);
@@ -609,7 +689,6 @@ export class BeaconChain implements IBeaconChain {
     clock.addListener(ClockEvent.epoch, this.onClockEpoch.bind(this));
     emitter.addListener(ChainEvent.forkChoiceFinalized, this.onForkChoiceFinalized.bind(this));
     emitter.addListener(ChainEvent.forkChoiceJustified, this.onForkChoiceJustified.bind(this));
-    emitter.addListener(ChainEvent.checkpoint, this.onCheckpoint.bind(this));
   }
 
   async init(): Promise<void> {
@@ -618,6 +697,7 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async close(): Promise<void> {
+    this.builderApiClient.close();
     await this.archiveStore.close();
     await this.bls.close();
 
@@ -674,7 +754,14 @@ export class BeaconChain implements IBeaconChain {
   /** Populate in-memory caches with persisted data. Call at least once on startup */
   async loadFromDisk(): Promise<void> {
     await this.regen.init();
-    await this.opPool.fromPersisted(this.db, this.getHeadState(), this.bls, this.clock.currentSlot);
+    await this.opPool.fromPersisted(
+      this.db,
+      this.getHeadState(),
+      this.bls,
+      this.clock.currentSlot,
+      this.pubkeyCache,
+      this.logger
+    );
     await this.proposerPreferencesPool.fromPersisted(this.db, this.clock.currentSlot);
   }
 
@@ -688,7 +775,11 @@ export class BeaconChain implements IBeaconChain {
   getHeadState(): IBeaconStateView {
     // head state should always exist
     const head = this.forkChoice.getHead();
-    const headState = this.regen.getClosestHeadState(head);
+    // In the last slot before the Izar fork, prepareNextSlot dials the head into the upgrade epoch. That
+    // checkpoint state has no sync committees, against which the sync committee messages and contributions of the
+    // last Heze slot are checked, so until the clock reaches the fork the head state is the latest one before it.
+    const maxEpoch = this.clock.currentEpoch < this.config.IZAR_FORK_EPOCH ? this.config.IZAR_FORK_EPOCH - 1 : Infinity;
+    const headState = this.regen.getClosestHeadState(head, maxEpoch);
     if (!headState) {
       throw Error(`headState does not exist for head root=${head.blockRoot} slot=${head.slot}`);
     }
@@ -800,16 +891,26 @@ export class BeaconChain implements IBeaconChain {
     }
 
     if (opts?.allowRegen) {
-      const state = await this.regen.getState(stateRoot, RegenCaller.restApi);
-      const block = this.forkChoice.getBlockDefaultStatus(
-        ssz.phase0.BeaconBlockHeader.hashTreeRoot(state.latestBlockHeader)
-      );
-      const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
-      return {
-        state,
-        executionOptimistic: block != null && isOptimisticBlock(block),
-        finalized: state.epoch <= finalizedEpoch && finalizedEpoch !== GENESIS_EPOCH,
-      };
+      let state: IBeaconStateView | null = null;
+      try {
+        state = await this.regen.getState(stateRoot, RegenCaller.restApi);
+      } catch (e) {
+        // Regen only knows the states of blocks in fork choice, an older state may still be in the archive below
+        if (!(e instanceof RegenError) || e.type.code !== RegenErrorCode.STATE_NOT_IN_FORKCHOICE) {
+          throw e;
+        }
+      }
+      if (state) {
+        const block = this.forkChoice.getBlockDefaultStatus(
+          ssz.phase0.BeaconBlockHeader.hashTreeRoot(state.latestBlockHeader)
+        );
+        const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
+        return {
+          state,
+          executionOptimistic: block != null && isOptimisticBlock(block),
+          finalized: state.epoch <= finalizedEpoch && finalizedEpoch !== GENESIS_EPOCH,
+        };
+      }
     }
 
     // TODO: This can only fulfill requests for a very narrow set of roots.
@@ -892,7 +993,7 @@ export class BeaconChain implements IBeaconChain {
 
   async getCanonicalBlockAtSlot(
     slot: Slot
-  ): Promise<{block: SignedBeaconBlock; executionOptimistic: boolean; finalized: boolean} | null> {
+  ): Promise<{block: SignedBeaconBlock<ForkAll>; executionOptimistic: boolean; finalized: boolean} | null> {
     const finalizedBlock = this.forkChoice.getFinalizedBlock();
     if (slot > finalizedBlock.slot) {
       // Unfinalized slot, attempt to find in fork-choice
@@ -923,7 +1024,7 @@ export class BeaconChain implements IBeaconChain {
 
   async getBlockByRoot(
     root: string
-  ): Promise<{block: SignedBeaconBlock; executionOptimistic: boolean; finalized: boolean} | null> {
+  ): Promise<{block: SignedBeaconBlock<ForkAll>; executionOptimistic: boolean; finalized: boolean} | null> {
     const block = this.forkChoice.getBlockHexDefaultStatus(root);
     if (block) {
       // The finalized block stays in fork-choice and the hot db until the archiver has migrated it
@@ -1144,12 +1245,9 @@ export class BeaconChain implements IBeaconChain {
       }
     }
 
-    if (isForkPostHeze(childFork) && !isForkPostHeze(parentFork)) {
-      return {
-        ...parentRequests,
-        validatorPqRegistrations: [],
-        builderPqRegistrations: [],
-      };
+    // A parent from before a fork has none of the request lists the fork adds, they are empty
+    if (childFork !== parentFork) {
+      return {...this.config.getPostGloasForkTypes(childSlot).ExecutionRequests.defaultValue(), ...parentRequests};
     }
     return parentRequests;
   }
@@ -1314,7 +1412,7 @@ export class BeaconChain implements IBeaconChain {
   }> {
     const {slot, parentBlock, parentState} = blockAttributes;
     const proposerIndex = parentState.getBeaconProposer(slot);
-    const proposerPubKey = this.pubkeyCache.getPubkeyBytesOrThrow(proposerIndex);
+    const proposerPubKey = getValidatorPubkeyAtFork(this.pubkeyCache, this.config.getForkName(slot), proposerIndex);
 
     const {body, produceResult, executionPayloadValue, shouldOverrideBuilder} = await produceBlockBody.call(
       this,
@@ -1366,6 +1464,7 @@ export class BeaconChain implements IBeaconChain {
     // Track the produced block for consensus broadcast validations, later validation, etc.
     this.blockProductionCache.set(blockRootHex, produceResult);
     this.metrics?.blockProductionCacheSize.set(this.blockProductionCache.size);
+    blockAttributes.orbitBuild?.close(blockRootHex);
 
     return {block, executionPayloadValue, consensusBlockValue: gweiToWei(proposerReward), shouldOverrideBuilder};
   }
@@ -1611,13 +1710,13 @@ export class BeaconChain implements IBeaconChain {
 
     const prevHead = this.forkChoice.getHead();
     try {
-      const {head, isHeadTimely, notReorgedReason} = this.forkChoice.updateAndGetHead({
+      const {head, notReorgedReason} = this.forkChoice.updateAndGetHead({
         mode: UpdateHeadOpt.GetProposerHead,
         msFromSlot,
         slot,
       });
 
-      if (isHeadTimely && notReorgedReason !== undefined) {
+      if (notReorgedReason !== undefined) {
         this.metrics?.forkChoice.notReorgedReason.inc({reason: notReorgedReason});
       }
       return head;
@@ -1681,7 +1780,7 @@ export class BeaconChain implements IBeaconChain {
   async persistInvalidStateRoot(
     preState: IBeaconStateView,
     postState: IBeaconStateView,
-    block: SignedBeaconBlock
+    block: SignedBeaconBlock<ForkAll>
   ): Promise<void> {
     if (!this.opts.persistInvalidSszObjects) {
       return;
@@ -1721,7 +1820,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  async persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock): Promise<void> {
+  async persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock<ForkAll>): Promise<void> {
     if (!this.opts.persistInvalidSszObjects) {
       return;
     }
@@ -1778,9 +1877,11 @@ export class BeaconChain implements IBeaconChain {
 
     let state: IBeaconStateView;
     try {
-      if (blockEpoch < attEpoch - 1) {
-        // thanks to one epoch look ahead, we don't need to dial up to attEpoch
-        const targetSlot = computeStartSlotAtEpoch(attEpoch - 1);
+      const isUpgradeEpoch = isIzarUpgradeEpoch(this.config, attEpoch);
+      if (blockEpoch < attEpoch - 1 || (isUpgradeEpoch && blockEpoch < attEpoch)) {
+        // thanks to one epoch look ahead, we don't need to dial up to attEpoch. The Izar upgrade draws the shuffling of
+        // its epoch, only a state of that epoch has it
+        const targetSlot = computeStartSlotAtEpoch(isUpgradeEpoch ? attEpoch : attEpoch - 1);
         this.metrics?.gossipAttestation.useHeadBlockStateDialedToTargetEpoch.inc({caller: regenCaller});
         state = await this.regen.getBlockSlotState(attHeadBlock, targetSlot, {dontTransferCache: true}, regenCaller);
       } else if (blockEpoch > attEpoch) {
@@ -1829,15 +1930,12 @@ export class BeaconChain implements IBeaconChain {
    * `justifiedBalancesGetter()` must never throw and it should always return a state.
    * @param blockState state that declares justified checkpoint `checkpoint`
    */
-  private justifiedBalancesGetter(
-    checkpoint: CheckpointWithHex,
-    blockState: IBeaconStateView
-  ): EffectiveBalanceIncrements {
+  private justifiedBalancesGetter(checkpoint: CheckpointWithHex, blockState: IBeaconStateView): JustifiedBalances {
     this.metrics?.balancesCache.requests.inc();
 
-    const effectiveBalances = this.checkpointBalancesCache.get(checkpoint);
-    if (effectiveBalances) {
-      return effectiveBalances;
+    const justifiedBalances = this.checkpointBalancesCache.get(checkpoint);
+    if (justifiedBalances) {
+      return justifiedBalances;
     }
     // not expected, need metrics
     this.metrics?.balancesCache.misses.inc();
@@ -1858,7 +1956,7 @@ export class BeaconChain implements IBeaconChain {
       });
     }
 
-    return state.getEffectiveBalanceIncrementsZeroInactive();
+    return getClosestJustifiedBalances(this.config, state, checkpoint.epoch);
   }
 
   /**
@@ -1911,6 +2009,61 @@ export class BeaconChain implements IBeaconChain {
 
     // If there's no state available in the same branch of checkpoint use blockState regardless of its epoch
     return {state: blockState, stateId: "block_state_any_epoch", shouldWarn: true};
+  }
+
+  async prepareIzarForkBalances(): Promise<void> {
+    const {currentSlot} = this.clock;
+    const forkEpoch = this.config.IZAR_FORK_EPOCH;
+    const forkSlot = computeStartSlotAtEpoch(forkEpoch);
+    if (
+      // The last epoch before the fork is usually justified by then, else this advances one more epoch in vain
+      currentSlot < forkSlot - SLOTS_PER_EPOCH / 4 ||
+      // While syncing the justified checkpoint soon moves on
+      currentSlot - this.forkChoice.getHead().slot > SLOTS_PER_EPOCH
+    ) {
+      return;
+    }
+
+    // The first tick of the fork realizes the unrealized checkpoint
+    const {epoch, rootHex} =
+      currentSlot < forkSlot
+        ? this.forkChoice.getUnrealizedJustifiedCheckpoint()
+        : this.forkChoice.getJustifiedCheckpoint();
+    if (epoch >= forkEpoch || rootHex === this.izarForkBalancesRoot) {
+      return;
+    }
+    this.izarForkBalancesRoot = rootHex;
+
+    const startMs = Date.now();
+    try {
+      const block = this.forkChoice.getBlockHexDefaultStatus(rootHex);
+      if (block === null) throw Error("Justified block not in fork choice");
+      let state = await this.regen.getBlockSlotState(
+        block,
+        computeStartSlotAtEpoch(epoch),
+        {dontTransferCache: true, allowDiskReload: true},
+        RegenCaller.precomputeEpoch
+      );
+      // Not through regen, which would cache the states and register their epochs in the validator monitor
+      while (state.epoch < forkEpoch) {
+        await nextEventLoop();
+        if (this.izarForkBalancesRoot !== rootHex) return;
+        state = state.processSlots(computeStartSlotAtEpoch(state.epoch + 1), {dontTransferCache: true});
+      }
+      this.forkChoice.setIzarForkBalances(rootHex, getJustifiedBalances(state));
+      this.logger.verbose("Prepared justified balances for the Izar fork", {
+        epoch,
+        root: rootHex,
+        durationMs: Date.now() - startMs,
+      });
+      if (this.clock.currentSlot >= forkSlot) {
+        this.recomputeForkChoiceHead(ForkchoiceCaller.izarForkBalances);
+      }
+    } catch (e) {
+      // Retried in the next slot
+      if (this.izarForkBalancesRoot === rootHex) this.izarForkBalancesRoot = null;
+      this.logger.warn("Failed to prepare justified balances for the Izar fork", {epoch, root: rootHex}, e as Error);
+    }
   }
 
   private async persistSszObject(prefix: string, bytes: Uint8Array, rootHex: RootHex, logStr?: string): Promise<void> {
@@ -1974,6 +2127,7 @@ export class BeaconChain implements IBeaconChain {
 
     this.attestationPool.prune(slot);
     this.aggregatedAttestationPool.prune(slot);
+    this.izarAttestationPool.prune(slot);
     this.proposerTracker.prune(slot);
     this.singleAttestationPool.prune(this.proposerTracker);
     this.syncCommitteeMessagePool.prune(slot);
@@ -2070,13 +2224,7 @@ export class BeaconChain implements IBeaconChain {
 
   private onForkChoiceJustified(this: BeaconChain, cp: CheckpointWithHex): void {
     this.logger.verbose("Fork choice justified", {epoch: cp.epoch, root: cp.rootHex});
-  }
-
-  private onCheckpoint(this: BeaconChain, _checkpoint: phase0.Checkpoint, state: IBeaconStateView): void {
-    // Defer to not block other checkpoint event handlers, which can cause lightclient update delays
-    callInNextEventLoop(() => {
-      this.shufflingCache.processState(state);
-    });
+    void this.prepareIzarForkBalances();
   }
 
   private async onForkChoiceFinalized(this: BeaconChain, cp: CheckpointWithHex): Promise<void> {
@@ -2194,7 +2342,11 @@ export class BeaconChain implements IBeaconChain {
 
     // Update custody requirement based on finalized state
     let effectiveBalances: number[];
-    const effectiveBalanceIncrements = this.checkpointBalancesCache.get(finalizedCheckpoint);
+    // From Izar the cached balances are zero for all validators outside the core
+    const isIzar = isForkPostIzar(this.config.getForkName(computeStartSlotAtEpoch(finalizedCheckpoint.epoch)));
+    const effectiveBalanceIncrements = isIzar
+      ? undefined
+      : this.checkpointBalancesCache.get(finalizedCheckpoint)?.balances;
     if (effectiveBalanceIncrements) {
       effectiveBalances = validatorIndices.map(
         (index) => (effectiveBalanceIncrements[index] ?? 0) * EFFECTIVE_BALANCE_INCREMENT
@@ -2232,8 +2384,9 @@ export class BeaconChain implements IBeaconChain {
       this.custodyConfig.updateTargetCustodyGroupCount(targetCustodyGroupCount);
       this.executionEngine.setCustodyColumns(this.custodyConfig.sampledColumns);
       // Block inputs keep the custody columns they were created with, inputs may already exist for the
-      // current slot and for the next slot if it is within gossip clock disparity
-      const nextSlot = this.clock.currentSlotWithGossipDisparity + 1;
+      // current slot and for the next slot if it is within gossip clock disparity.
+      // Validators may attach before genesis, when the clock slot is negative
+      const nextSlot = Math.max(this.clock.currentSlotWithGossipDisparity + 1, 0);
       const custodyUpdateSlot = isForkPostFulu(this.config.getForkName(nextSlot)) ? nextSlot : 0;
       this.custodyUpdateSlot = custodyUpdateSlot;
 
@@ -2281,7 +2434,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  async getBlockRewards(block: BeaconBlock | BlindedBeaconBlock): Promise<rewards.BlockRewards> {
+  async getBlockRewards(block: BeaconBlock<ForkAll> | BlindedBeaconBlock): Promise<rewards.BlockRewards> {
     let preState = this.regen.getPreStateSync(block);
 
     if (preState === null) {
@@ -2292,7 +2445,7 @@ export class BeaconChain implements IBeaconChain {
 
     const proposerRewards = this.regen.getStateSync(toRootHex(block.stateRoot))?.proposerRewards ?? undefined;
 
-    return preState.computeBlockRewards(block, proposerRewards);
+    return preState.computeBlockRewards(block as BeaconBlock | BlindedBeaconBlock, proposerRewards);
   }
 
   async getAttestationsRewards(
@@ -2322,9 +2475,12 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async getSyncCommitteeRewards(
-    block: BeaconBlock | BlindedBeaconBlock,
+    block: BeaconBlock<ForkAll> | BlindedBeaconBlock,
     validatorIds?: (ValidatorIndex | string)[]
   ): Promise<rewards.SyncCommitteeRewards> {
+    if (isForkPostIzar(this.config.getForkName(block.slot))) {
+      throw Error("Izar has no sync committee");
+    }
     let preState = this.regen.getPreStateSync(block);
 
     if (preState === null) {
@@ -2336,6 +2492,6 @@ export class BeaconChain implements IBeaconChain {
       throw new Error("Sync committee rewards are not supported before Altair");
     }
 
-    return preState.computeSyncCommitteeRewards(block, validatorIds ?? []);
+    return preState.computeSyncCommitteeRewards(block as BeaconBlock | BlindedBeaconBlock, validatorIds ?? []);
   }
 }

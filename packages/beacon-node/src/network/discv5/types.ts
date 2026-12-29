@@ -50,8 +50,8 @@ export interface Discv5WorkerData {
 export type Discv5WorkerApi = {
   /** The current host ENR */
   enr(): Promise<SignableENRData>;
-  /** Set a key-value of the current host ENR */
-  setEnrValue(key: string, value: Uint8Array): Promise<void>;
+  /** Set a key-value of the current host ENR, or delete the key if `value` is null */
+  setEnrValue(key: string, value: Uint8Array | null): Promise<void>;
 
   /** Return the ENRs currently in the kad table */
   kadValues(): Promise<ENRData[]>;

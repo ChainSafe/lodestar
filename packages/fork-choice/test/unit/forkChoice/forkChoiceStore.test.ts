@@ -8,9 +8,25 @@ describe("ForkChoiceStore", () => {
   const root = "0x0000000000000000000000000000000000000000000000000000000000000000";
   const nextRoot = "0x1111111111111111111111111111111111111111111111111111111111111111";
   const checkpoint = {epoch: 0, root: fromHexString(root)};
-  const justifiedBalances = new Uint16Array([32]);
+  const justifiedBalances = {balances: new Uint16Array([32])};
   const justifiedBalancesGetter = () => justifiedBalances;
   const stateGetter = () => null;
+
+  it("keeps the core of the anchor state with its balances", () => {
+    const core = new Uint32Array([0]);
+    const store = new ForkChoiceStore(
+      genesisSlot,
+      checkpoint,
+      checkpoint,
+      null,
+      {...justifiedBalances, core},
+      justifiedBalancesGetter,
+      stateGetter
+    );
+
+    expect(store.justified.core).toBe(core);
+    expect(store.unrealizedJustified.core).toBe(core);
+  });
 
   describe("notifyFastConfirmation", () => {
     it("invokes onFastConfirmation when callback is provided", () => {

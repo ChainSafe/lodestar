@@ -239,6 +239,13 @@
     DOMAIN_DEPOSIT: DomainType = "0x03000000"
     </spec>
 
+- name: DOMAIN_ORBIT#izar
+  sources: []
+  spec: |
+    <spec constant_var="DOMAIN_ORBIT" fork="izar" hash="43f17a52">
+    DOMAIN_ORBIT: DomainType = "0x12000000"
+    </spec>
+
 - name: DOMAIN_PROPOSER_PREFERENCES#gloas
   sources:
     - file: packages/params/src/index.ts
@@ -392,6 +399,27 @@
     JUSTIFICATION_BITS_LENGTH: Uint64 = 4
     </spec>
 
+- name: LEGACY_DEPOSIT_PUBKEY_DOMAIN#izar
+  sources: []
+  spec: |
+    <spec constant_var="LEGACY_DEPOSIT_PUBKEY_DOMAIN" fork="izar" hash="36262e8b">
+    LEGACY_DEPOSIT_PUBKEY_DOMAIN: Bytes1 = "0x02"
+    </spec>
+
+- name: LEGACY_VRF_ROOT_DOMAIN#izar
+  sources: []
+  spec: |
+    <spec constant_var="LEGACY_VRF_ROOT_DOMAIN" fork="izar" hash="a3745fe0">
+    LEGACY_VRF_ROOT_DOMAIN: Bytes1 = "0x01"
+    </spec>
+
+- name: LEGACY_XMSS_PUBKEY_DOMAIN#izar
+  sources: []
+  spec: |
+    <spec constant_var="LEGACY_XMSS_PUBKEY_DOMAIN" fork="izar" hash="0a008f52">
+    LEGACY_XMSS_PUBKEY_DOMAIN: Bytes1 = "0x00"
+    </spec>
+
 - name: MAX_CONCURRENT_REQUESTS#phase0
   sources:
     - file: packages/params/src/index.ts
@@ -433,6 +461,13 @@
   spec: |
     <spec constant_var="PARTICIPATION_FLAG_WEIGHTS" fork="altair" hash="0068cac2">
     PARTICIPATION_FLAG_WEIGHTS = [TIMELY_SOURCE_WEIGHT, TIMELY_TARGET_WEIGHT, TIMELY_HEAD_WEIGHT]
+    </spec>
+
+- name: PARTICIPATION_FLAG_WEIGHTS_IZAR#izar
+  sources: []
+  spec: |
+    <spec constant_var="PARTICIPATION_FLAG_WEIGHTS_IZAR" fork="izar" hash="5f27f8a9">
+    PARTICIPATION_FLAG_WEIGHTS_IZAR = [TIMELY_SOURCE_WEIGHT_IZAR, TIMELY_TARGET_WEIGHT, TIMELY_HEAD_WEIGHT_IZAR]
     </spec>
 
 - name: PAYLOAD_BUILDER_VERSION#gloas
@@ -593,6 +628,13 @@
     TIMELY_HEAD_WEIGHT: Uint64 = 14
     </spec>
 
+- name: TIMELY_HEAD_WEIGHT_IZAR#izar
+  sources: []
+  spec: |
+    <spec constant_var="TIMELY_HEAD_WEIGHT_IZAR" fork="izar" hash="ae4e8c03">
+    TIMELY_HEAD_WEIGHT_IZAR: Uint64 = 15
+    </spec>
+
 - name: TIMELY_SOURCE_FLAG_INDEX#altair
   sources:
     - file: packages/params/src/index.ts
@@ -609,6 +651,13 @@
   spec: |
     <spec constant_var="TIMELY_SOURCE_WEIGHT" fork="altair" hash="0fa0a586">
     TIMELY_SOURCE_WEIGHT: Uint64 = 14
+    </spec>
+
+- name: TIMELY_SOURCE_WEIGHT_IZAR#izar
+  sources: []
+  spec: |
+    <spec constant_var="TIMELY_SOURCE_WEIGHT_IZAR" fork="izar" hash="cc5a756f">
+    TIMELY_SOURCE_WEIGHT_IZAR: Uint64 = 15
     </spec>
 
 - name: TIMELY_TARGET_FLAG_INDEX#altair
@@ -677,6 +726,34 @@
     VERSIONED_HASH_VERSION_KZG: Bytes1 = "0x01"
     </spec>
 
+- name: VRF_LEAF_DOMAIN#izar
+  sources: []
+  spec: |
+    <spec constant_var="VRF_LEAF_DOMAIN" fork="izar" hash="3b80501d">
+    VRF_LEAF_DOMAIN = b"VRF_LEAF"
+    </spec>
+
+- name: VRF_SECRET_BATCH_SIZE#izar
+  sources: []
+  spec: |
+    <spec constant_var="VRF_SECRET_BATCH_SIZE" fork="izar" hash="63ddaa37">
+    VRF_SECRET_BATCH_SIZE: Uint64 = 2**10
+    </spec>
+
+- name: VRF_SECRET_DOMAIN#izar
+  sources: []
+  spec: |
+    <spec constant_var="VRF_SECRET_DOMAIN" fork="izar" hash="b3e2c8fe">
+    VRF_SECRET_DOMAIN = b"VRF_SECRET"
+    </spec>
+
+- name: VRF_TREE_DEPTH#izar
+  sources: []
+  spec: |
+    <spec constant_var="VRF_TREE_DEPTH" fork="izar" hash="929796c2">
+    VRF_TREE_DEPTH: Uint64 = 32
+    </spec>
+
 - name: WEIGHT_DENOMINATOR#altair
   sources:
     - file: packages/params/src/index.ts
@@ -693,4 +770,25 @@
   spec: |
     <spec constant_var="WITHDRAWAL_REQUEST_TYPE" fork="electra" hash="8f2dd062">
     WITHDRAWAL_REQUEST_TYPE: Bytes1 = "0x01"
+    </spec>
+
+- name: XMSS_DEPOSIT_PREFIX#izar
+  sources: []
+  spec: |
+    <spec constant_var="XMSS_DEPOSIT_PREFIX" fork="izar" hash="8b6354d5">
+    XMSS_DEPOSIT_PREFIX: Bytes8 =
+    </spec>
+
+- name: XMSS_KEY_LEAVES#izar
+  sources: []
+  spec: |
+    <spec constant_var="XMSS_KEY_LEAVES" fork="izar" hash="ee2cf823">
+    XMSS_KEY_LEAVES: Uint64 = 2**32
+    </spec>
+
+- name: XMSS_SIGNATURE_SIZE#izar
+  sources: []
+  spec: |
+    <spec constant_var="XMSS_SIGNATURE_SIZE" fork="izar" hash="85e3da2d">
+    XMSS_SIGNATURE_SIZE: Uint64 = 2264
     </spec>

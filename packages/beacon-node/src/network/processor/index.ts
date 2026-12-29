@@ -1,6 +1,6 @@
 import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {routes} from "@lodestar/api";
-import {ForkSeq, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
+import {ForkSeq, NUMBER_OF_COLUMNS, isForkPostElectra, isForkPostGloas} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {RootHex, Slot, SlotRootHex} from "@lodestar/types";
 import {Logger, MapDef, mapValues, sleep} from "@lodestar/utils";
@@ -8,6 +8,8 @@ import {BlockInputSource} from "../../chain/blocks/blockInput/types.js";
 import {ChainEvent} from "../../chain/emitter.js";
 import {GossipErrorCode} from "../../chain/errors/gossipValidation.js";
 import {IBeaconChain} from "../../chain/interface.js";
+import type {ClGossipAttempt} from "../../chain/pq/telemetry/cl.js";
+import {getVoteFromSingleAttestationSerialized} from "../../chain/pq/telemetry/votes.js";
 import {IBeaconDb} from "../../db/interface.js";
 import {Metrics} from "../../metrics/metrics.js";
 import {ClockEvent} from "../../util/clock.js";
@@ -21,6 +23,7 @@ import {
   getParentBlockRootFromSignedExecutionPayloadBidSerialized,
   getParentRootFromSignedBeaconBlockSerialized,
   getPayloadPresentFromPayloadAttestationMessageSerialized,
+  getSlotFromBeaconAttestationSerialized,
 } from "../../util/sszBytes.js";
 import {INetworkCore} from "../core/index.js";
 import {NetworkEvent, NetworkEventBus} from "../events.js";
@@ -35,6 +38,7 @@ import {MAX_PEERS_PER_ROOT} from "./constants.js";
 import {createExtractBlockSlotRootFns} from "./extractSlotRootFns.js";
 import {GossipHandlerOpts, ValidatorFnsModules, getGossipHandlers} from "./gossipHandlers.js";
 import {createGossipQueues} from "./gossipQueues/index.js";
+import {MINIMUM_WAIT_TIME_MS} from "./gossipQueues/indexed.js";
 import {
   ValidatorFnModules,
   getGossipValidatorBatchFn,
@@ -142,6 +146,11 @@ const executeGossipWorkOrderObj: Record<GossipType, WorkOpts> = {
 };
 const executeGossipWorkOrder = Object.keys(executeGossipWorkOrderObj) as (keyof typeof executeGossipWorkOrderObj)[];
 
+/** The topics of the objects the `cl` telemetry family measures */
+function isClObjectTopic(type: GossipType): boolean {
+  return type === GossipType.beacon_block || type === GossipType.execution_payload;
+}
+
 // TODO: Arbitrary constant, check metrics
 const MAX_JOBS_SUBMITTED_PER_TICK = 128;
 
@@ -229,6 +238,7 @@ type SearchUnknownRootTarget =
  *
  * - When work is submitted
  * - When downstream workers become available
+ * - When attestations are left in the queue and no work is submitted for MINIMUM_WAIT_TIME_MS
  *
  * ### PendingGossipsubMessage beacon_attestation example
  *
@@ -276,6 +286,7 @@ export class NetworkProcessor {
   private bufferedRootsBySlot = new MapDef<Slot, Set<RootHex>>(() => new Set());
   /** peer -> clock slot when it was Fatal'ed */
   private readonly fatalPeers = new Map<PeerIdStr, Slot>();
+  private attestationQueueTimer: NodeJS.Timeout | undefined;
 
   constructor(
     modules: NetworkProcessorModules,
@@ -345,12 +356,22 @@ export class NetworkProcessor {
     this.chain.emitter.off(routes.events.EventType.block, this.onBlockProcessed);
     this.chain.emitter.off(routes.events.EventType.executionPayload, this.onPayloadEnvelopeProcessed);
     this.chain.clock.off(ClockEvent.slot, this.onClockSlot);
-    this.dropAllJobs();
+    this.dropAllJobs(true);
   }
 
-  dropAllJobs(): void {
+  /** `stopping` when the processor stops, which cancels the queued work */
+  dropAllJobs(stopping = false): void {
     this.jobGeneration = Symbol();
+    clearTimeout(this.attestationQueueTimer);
+    this.attestationQueueTimer = undefined;
     for (const topic of executeGossipWorkOrder) {
+      if (this.chain.clTelemetry !== null && isClObjectTopic(topic)) {
+        for (const message of this.gossipQueues[topic].getAll()) {
+          const attempt = this.clAttempt(message);
+          if (stopping) attempt?.onCancelled();
+          else attempt?.onDropped();
+        }
+      }
       this.gossipQueues[topic].clear();
     }
     this.awaitingMessagesByBlockRoot.clear();
@@ -447,10 +468,44 @@ export class NetworkProcessor {
     this.fatalPeers.set(peer, this.chain.clock.currentSlot);
   };
 
+  /** The telemetry attempt of a block or an envelope */
+  private clAttempt(message: PendingGossipsubMessage): ClGossipAttempt | undefined {
+    return isClObjectTopic(message.topic.type) ? this.chain.clTelemetry?.attempt(message.msg.data) : undefined;
+  }
+
   private onPendingGossipsubMessage = (message: PendingGossipsubMessage): void => {
     const topicType = message.topic.type;
+    const {fork} = message.topic.boundary;
+    // The `cl` profile covers the blocks of the split-envelope model only, from gloas on
+    if (isClObjectTopic(topicType) && isForkPostGloas(fork)) {
+      this.chain.clTelemetry?.received(
+        topicType === GossipType.beacon_block ? "beacon_block" : "execution_payload_envelope",
+        message.msg.topic,
+        message.msgId,
+        message.msg.data,
+        message.telemetryReceived
+      );
+    }
+    const telemetry = this.chain.attestationTelemetry;
+    if (message.topic.type === GossipType.beacon_attestation && telemetry && isForkPostElectra(fork)) {
+      const {subnet} = message.topic;
+      const slot = getSlotFromBeaconAttestationSerialized(fork, message.msg.data);
+      if (slot === null) {
+        telemetry.countReceiptLoss();
+      } else {
+        telemetry.voteReceived(
+          message.msg.topic,
+          message.msgId,
+          slot,
+          subnet,
+          () => getVoteFromSingleAttestationSerialized(fork, message.msg.data),
+          message.telemetryReceived
+        );
+      }
+    }
     if (this.fatalPeers.has(message.propagationSource)) {
       this.metrics?.networkProcessor.gossipValidationError.inc({topic: topicType, error: GossipErrorCode.FATAL_PEER});
+      this.clAttempt(message)?.onGated("ignored", "other");
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
       return;
     }
@@ -464,7 +519,7 @@ export class NetworkProcessor {
 
     // 1st extract round: make sure slot is in range and if block root is not available
     // proactively search for it + queue the message
-    const slotRoot = extractBlockSlotRootFn(message.msg.data, message.topic.boundary.fork);
+    const slotRoot = extractBlockSlotRootFn(message.msg.data, fork);
     if (slotRoot === null) {
       // DOS protection: null means malformed bytes or slot >= 2^32, neither is forwarded by honest peers.
       const {propagationSource, clientAgent, clientVersion} = message;
@@ -484,6 +539,7 @@ export class NetworkProcessor {
         propagationSource,
         acceptance: TopicValidatorResult.Reject,
       });
+      this.clAttempt(message)?.onGated("rejected", "invalid");
       return;
     }
 
@@ -491,7 +547,6 @@ export class NetworkProcessor {
     // DOS protection: avoid processing messages that are too old
     const {slot, root} = slotRoot;
     const clockSlot = this.chain.clock.currentSlot;
-    const {fork} = message.topic.boundary;
     let earliestPermissableSlot = clockSlot - DEFAULT_EARLIEST_PERMISSIBLE_SLOT_DISTANCE;
     if (ForkSeq[fork] >= ForkSeq.deneb && topicType === GossipType.beacon_attestation) {
       // post deneb, the attestations could be in current or previous epoch
@@ -503,9 +558,13 @@ export class NetworkProcessor {
         topic: topicType,
         error: GossipErrorCode.PAST_SLOT,
       });
+      this.clAttempt(message)?.onGated("ignored", "other");
       return;
     }
 
+    // For a block this is its gossip [IGNORE] rule of a future slot, an acceptance rule its validation times
+    const blockAttempt = topicType === GossipType.beacon_block ? this.clAttempt(message) : undefined;
+    const futureSlotCheck = blockAttempt?.startInlineCheck();
     // DOS protection: drop far-future messages before allocating any unknown-root tracking entry.
     // Bound each topic to what its gossip validator accepts; only execution_payload_bid accepts the next slot.
     const latestPermissableSlot =
@@ -516,6 +575,11 @@ export class NetworkProcessor {
         topic: topicType,
         error: GossipErrorCode.FUTURE_SLOT,
       });
+      if (blockAttempt !== undefined) {
+        blockAttempt.onIgnoredInline(futureSlotCheck);
+      } else {
+        this.clAttempt(message)?.onGated("ignored", "other");
+      }
       return;
     }
 
@@ -690,10 +754,12 @@ export class NetworkProcessor {
     // global message-count cap - cheapest check first
     if (this.awaitingBlockMessageCount > MAX_QUEUED_UNKNOWN_BLOCK_GOSSIP_OBJECTS) {
       metric?.reject.inc({reason: ReprocessRejectReason.reached_limit, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "queue_full");
       return;
     }
     if (slot <= this.chain.clock.currentSlot - MAX_UNKNOWN_ROOTS_SLOT_CACHE_SIZE) {
       metric?.reject.inc({reason: ReprocessRejectReason.expired, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "other");
       return;
     }
     // per-(root, topic) message cap: e.g. <= NUMBER_OF_COLUMNS columns per root
@@ -703,16 +769,19 @@ export class NetworkProcessor {
       (this.awaitingMessagesByBlockRoot.get(root)?.get(topicType)?.size ?? 0) >= perRootCap
     ) {
       metric?.reject.inc({reason: ReprocessRejectReason.reached_topic_limit, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "queue_full");
       return;
     }
     if (!this.tryReserveBufferedRoot(slot, root)) {
       metric?.reject.inc({reason: ReprocessRejectReason.reached_root_limit, topic: topicType});
+      this.clAttempt(message)?.onGated("dropped", "queue_full");
       return;
     }
 
     metric?.queue.inc({topic: topicType});
     this.awaitingMessagesByBlockRoot.getOrDefault(root).getOrDefault(topicType).add(message);
     this.awaitingBlockMessageCount++;
+    this.clAttempt(message)?.onHeld();
   }
 
   /** Payload counterpart of maybeAwaitBlock */
@@ -759,7 +828,9 @@ export class NetworkProcessor {
   tryReserveBufferedRoot(slot: Slot, root: RootHex): boolean {
     const roots = this.bufferedRootsBySlot.get(slot);
     if (roots?.has(root)) return true;
-    if ((roots?.size ?? 0) >= MAX_BUFFERED_ROOTS_PER_SLOT) return false;
+    // an imported block root cannot be chosen by peers, it skips the budget but is still tracked so its messages expire
+    const overBudget = (roots?.size ?? 0) >= MAX_BUFFERED_ROOTS_PER_SLOT;
+    if (overBudget && !this.chain.forkChoice.hasBlockHexUnsafe(root)) return false;
     this.bufferedRootsBySlot.getOrDefault(slot).add(root);
     return true;
   }
@@ -773,7 +844,14 @@ export class NetworkProcessor {
     peerId: PeerIdStr | undefined,
     search: SearchUnknownRootTarget
   ): void {
-    if (this.tooManySearchedRoots(slotRoot.slot, slotRoot.root)) return;
+    // The budget bounds roots chosen by peers, which an imported block root is not. A flood of random roots in the slot
+    // must not stop a PTC vote from triggering the lookup of the imported block's missing payload
+    if (
+      !this.chain.forkChoice.hasBlockHexUnsafe(slotRoot.root) &&
+      this.tooManySearchedRoots(slotRoot.slot, slotRoot.root)
+    ) {
+      return;
+    }
     switch (search.target) {
       case SearchTarget.Block:
         this.searchUnknownBlock(slotRoot, BlockInputSource.network_processor, peerId);
@@ -787,7 +865,11 @@ export class NetworkProcessor {
   private pushPendingGossipsubMessageToQueue(message: PendingGossipsubMessage): void {
     const topicType = message.topic.type;
     message.queueAddedMs = Date.now();
+    const clAttempt = this.clAttempt(message);
+    clAttempt?.onSubmitted();
     const droppedCount = this.gossipQueues[topicType].add(message);
+    // The FIFO queues of blocks and envelopes drop the newest message when full, which is this one
+    clAttempt?.onQueued(droppedCount === 0 ? null : "queue_full");
     if (droppedCount) {
       // No need to report the dropped job to gossip. It will be eventually pruned from the mcache
       this.metrics?.gossipValidationQueue.droppedJobs.inc({topic: message.topic.type}, droppedCount);
@@ -829,6 +911,7 @@ export class NetworkProcessor {
           nowSec - message.seenTimestampSec
         );
         this.metrics?.awaitingBlockGossipMessages.resolve.inc({topic: topicType});
+        if (isClObjectTopic(topicType)) this.chain.clTelemetry?.retry(message.msg.data);
         this.pushPendingGossipsubMessageToQueue(message);
         count++;
         // don't want to block the event loop, worse case it'd wait for 16_084 / 1024 * 50ms = 800ms which is not a big deal
@@ -1009,6 +1092,15 @@ export class NetworkProcessor {
     if (jobsSubmitted > 0) {
       this.metrics?.networkProcessor.jobsSubmitted.observe(jobsSubmitted);
     }
+
+    // The queue holds back keys with few attestations for MINIMUM_WAIT_TIME_MS, look again once that is over instead of
+    // relying on another message. Each call restarts the timer to not split batches while messages keep coming in.
+    // While bls or regen are busy this is one check per MINIMUM_WAIT_TIME_MS. A timer can fire up to 1ms early, the queue
+    // would then hold the key back once more.
+    if (this.gossipQueues.beacon_attestation.length > 0) {
+      this.attestationQueueTimer =
+        this.attestationQueueTimer?.refresh() ?? setTimeout(() => this.executeWork(), MINIMUM_WAIT_TIME_MS + 1);
+    }
   }
 
   private async processPendingGossipsubMessage(
@@ -1036,6 +1128,7 @@ export class NetworkProcessor {
           topic: messageOrArray.topic.type,
           error: GossipErrorCode.FATAL_PEER,
         });
+        this.clAttempt(messageOrArray)?.onDropped();
         return;
       }
     }

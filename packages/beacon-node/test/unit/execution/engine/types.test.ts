@@ -273,14 +273,15 @@ describe("execution / engine / types", () => {
           {
             sourceAddress: new Uint8Array(20).fill(0x11),
             validatorPubkey: new Uint8Array(48).fill(0x22),
-            pqData: new Uint8Array(72).fill(0x33),
+            pqData: new Uint8Array(80).fill(0x33),
+            sweepThreshold: 32,
           },
         ],
         builderPqRegistrations: [
           {
             sourceAddress: new Uint8Array(20).fill(0x44),
             builderPubkey: new Uint8Array(48).fill(0x55),
-            pqData: new Uint8Array(36).fill(0x66),
+            pqData: new Uint8Array(40).fill(0x66),
           },
         ],
       };
@@ -293,6 +294,11 @@ describe("execution / engine / types", () => {
 
       expect(() => deserializeExecutionRequests(ForkName.gloas, serialized)).toThrow();
       expect(() => deserializeExecutionRequests(ForkName.heze, [...serialized, "0x0700"])).toThrow();
+    });
+
+    it("should reject voluntary exit and sweep threshold requests post-izar", () => {
+      expect(() => deserializeExecutionRequests(ForkName.izar, ["0x0700"])).toThrow();
+      expect(() => deserializeExecutionRequests(ForkName.izar, ["0x0800"])).toThrow();
     });
 
     it("should include empty PQ registration fields when deserializing post-heze without PQ requests", () => {

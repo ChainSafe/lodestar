@@ -2,7 +2,7 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {ChainForkConfig} from "@lodestar/config";
 import {Repository} from "@lodestar/db";
-import {ForkPostGloas, ForkSeq, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {ForkAll, ForkPostGloas, ForkSeq, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
@@ -312,7 +312,7 @@ export function getLodestarApi({
     },
 
     async getAttesterSlashingsFromBlocks({signedBlocks}) {
-      const attestations = new Map<Epoch, Attestation[]>();
+      const attestations = new Map<Epoch, Attestation<ForkAll>[]>();
 
       for (const block of signedBlocks) {
         const attestationsOfABlock = block.message.body.attestations;
@@ -330,6 +330,9 @@ export function getLodestarApi({
       const indexedAttestations: IndexedAttestation[] = [];
       // Assume all blocks are from the same fork
       const forkSeq = config.getForkSeq(signedBlocks[0].message.slot);
+      if (forkSeq >= ForkSeq.izar) {
+        throw new ApiError(400, "Attester slashings are not crafted from Izar blocks");
+      }
 
       for (const [epoch, attestationsPerEpoch] of attestations) {
         const slot = computeStartSlotAtEpoch(epoch);
@@ -337,7 +340,7 @@ export function getLodestarApi({
         const stateView = state instanceof Uint8Array ? chain.getHeadState().loadOtherState(state) : state;
         const shuffling = stateView.getShufflingAtEpoch(epoch);
         for (const attestation of attestationsPerEpoch) {
-          indexedAttestations.push(getIndexedAttestation(shuffling, forkSeq, attestation));
+          indexedAttestations.push(getIndexedAttestation(shuffling, forkSeq, attestation as Attestation));
         }
       }
 

@@ -62,6 +62,10 @@ const baseChainConfig: ChainConfig = {
       MAX_BLOBS_PER_BLOCK: 15,
     },
   ],
+
+  // Gas Limit Scheduling
+  // ---------------------------------------------------------------
+  GAS_LIMIT_SCHEDULE: [],
 };
 
 // values.env GENESIS_INTERVAL

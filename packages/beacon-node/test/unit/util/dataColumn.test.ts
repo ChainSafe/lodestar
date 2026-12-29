@@ -159,6 +159,8 @@ describe("data column sidecars", () => {
       DENEB_FORK_EPOCH: 0,
       ELECTRA_FORK_EPOCH: 0,
       FULU_FORK_EPOCH: Infinity,
+      GLOAS_FORK_EPOCH: Infinity,
+      GAS_LIMIT_SCHEDULE: [],
     });
     const genesisValidatorsRoot = Buffer.alloc(32, 0xaa);
     const config = createBeaconConfig(chainConfig, genesisValidatorsRoot);
@@ -247,6 +249,8 @@ describe("data column sidecars", () => {
       DENEB_FORK_EPOCH: 0,
       ELECTRA_FORK_EPOCH: 0,
       FULU_FORK_EPOCH: Infinity,
+      GLOAS_FORK_EPOCH: Infinity,
+      GAS_LIMIT_SCHEDULE: [],
     });
     const genesisValidatorsRoot = Buffer.alloc(32, 0xaa);
     const config = createBeaconConfig(chainConfig, genesisValidatorsRoot);

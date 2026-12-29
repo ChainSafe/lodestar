@@ -1,4 +1,4 @@
-import {ForkSeq, MIN_ATTESTATION_INCLUSION_DELAY, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkAll, ForkSeq, MIN_ATTESTATION_INCLUSION_DELAY, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   AttesterSlashing,
   IndexedAttestation,
@@ -46,7 +46,7 @@ export function getIntersectingIndices(indices1: ValidatorIndex[], indices2: Val
   return indices;
 }
 
-export function getAttesterSlashableIndices(attesterSlashing: AttesterSlashing): ValidatorIndex[] {
+export function getAttesterSlashableIndices(attesterSlashing: AttesterSlashing<ForkAll>): ValidatorIndex[] {
   return getIntersectingIndices(
     attesterSlashing.attestation1.attestingIndices,
     attesterSlashing.attestation2.attestingIndices

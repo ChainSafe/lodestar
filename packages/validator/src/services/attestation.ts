@@ -1,7 +1,7 @@
 import {ApiClient} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkName, isForkPostElectra, isForkPostGloas} from "@lodestar/params";
-import {IClock, computeEpochAtSlot} from "@lodestar/state-transition";
+import {ForkName, isForkPostElectra, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
+import {IClock, computeEpochAtSlot, isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import {SignedAggregateAndProof, SingleAttestation, Slot, phase0, ssz} from "@lodestar/types";
 import {prettyBytes, sleep, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -47,6 +47,7 @@ export class AttestationService {
     private readonly opts?: AttestationServiceOpts
   ) {
     this.dutiesService = new AttestationDutiesService(
+      config,
       logger,
       api,
       clock,
@@ -69,8 +70,10 @@ export class AttestationService {
 
   private runAttestationTasks = async (slot: Slot, signal: AbortSignal): Promise<void> => {
     // Fetch info first so a potential delay is absorbed by the sleep() below
-    const duties = this.dutiesService.getDutiesAtSlot(slot);
-    if (duties.length === 0) {
+    let duties = this.dutiesService.getDutiesAtSlot(slot);
+    // Duties of the Izar upgrade epoch are polled once it starts and change with the last block before it
+    const isIzarUpgradeEpochSlot = isIzarUpgradeEpoch(this.config, computeEpochAtSlot(slot));
+    if (duties.length === 0 && !isIzarUpgradeEpochSlot) {
       return;
     }
     const fork = this.config.getForkName(slot);
@@ -83,6 +86,12 @@ export class AttestationService {
       sleep(attestationDueMs - this.clock.msFromSlot(slot), signal),
       this.emitter.waitForBlockSlot(slot),
     ]);
+    if (isIzarUpgradeEpochSlot) {
+      duties = this.dutiesService.getDutiesAtSlot(slot);
+      if (duties.length === 0) {
+        return;
+      }
+    }
     this.metrics?.attesterStepCallProduceAttestation.observe(this.clock.secFromSlot(slot) - attestationDueMs / 1000);
 
     // Beacon node's endpoint produceAttestationData return data is not dependent on committeeIndex.
@@ -93,6 +102,11 @@ export class AttestationService {
 
       // Step 1. Mutate, and sign `Attestation` for each validator. Then publish all `Attestations` in one go
       await this.signAndPublishAttestations(fork, slot, attestationNoCommittee, duties);
+
+      // Attestations are not aggregated from Izar on
+      if (isForkPostIzar(fork)) {
+        return;
+      }
 
       // Step 2. after all attestations are submitted, make an aggregate.
       // First, wait until the `aggregation_production_instant` (AGGREGATE_DUE_BPS of the way through the slot)

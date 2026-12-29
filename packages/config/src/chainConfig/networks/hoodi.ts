@@ -41,6 +41,8 @@ export const hoodiChainConfig: ChainConfig = {
   // Gloas
   GLOAS_FORK_VERSION: b("0x80000910"),
   GLOAS_FORK_EPOCH: 143616,
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: 148672, // January 7, 2027, 06:30:48am UTC
 
   // Time parameters
   // ---------------------------------------------------------------

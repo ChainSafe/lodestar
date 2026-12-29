@@ -123,9 +123,11 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
             errdefer pre_state_all_forks.deinit();
 
             var f = try pre_state_all_forks.fork();
-            const fork_epoch = try f.get("epoch");
             var fixture_config = try loadSpecTestConfig(allocator, dir);
             defer fixture_config.deinit();
+            // A fixture can place its fork after the epoch of a state already at the fork, as the
+            // Izar parent payload vectors do for a full parent from before the upgrade
+            const fork_epoch = if (comptime fork == .izar) fixture_config.overrides.IZAR_FORK_EPOCH orelse try f.get("epoch") else try f.get("epoch");
             return try TestCachedBeaconState.initFromStateWithConfig(allocator, pool, pre_state_all_forks, fork, fork_epoch, fixture_config.overrides);
         }
 
@@ -169,6 +171,23 @@ fn loadSpecTestConfig(allocator: Allocator, dir: std.Io.Dir) !SpecTestConfig {
     return parseSpecTestConfig(allocator, contents);
 }
 
+/// EIP-8560 is enforced on block import, so the native `ChainConfig` does not hold its activation epoch.
+pub fn loadAttesterSlashingsDisabledEpoch(allocator: Allocator, dir: std.Io.Dir) !Epoch {
+    const contents = dir.readFileAlloc(std.testing.io, "config.yaml", allocator, .limited(1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => return std.math.maxInt(Epoch),
+        else => return err,
+    };
+    defer allocator.free(contents);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var document = yaml.Yaml{ .source = contents };
+    try document.load(arena.allocator());
+    if (document.docs.items.len != 1) return error.InvalidSpecConfig;
+    const map = try document.docs.items[0].asMap();
+    const value = map.get("ATTESTER_SLASHINGS_DISABLED_EPOCH") orelse return std.math.maxInt(Epoch);
+    return std.fmt.parseInt(Epoch, try value.asScalar(), 0);
+}
+
 /// Parse scalars as text: converting 0x00000001 to a number would lose fork-version bytes.
 /// Config files also contain networking fields absent from ChainConfig; only known fields
 /// override native configuration, and malformed values of every known field are errors.
@@ -183,7 +202,9 @@ fn parseSpecTestConfig(allocator: Allocator, contents: []const u8) !SpecTestConf
     var overrides: ChainConfig.OptionalChainConfig = .{};
     const info = @typeInfo(ChainConfig).@"struct";
     inline for (info.field_names, info.field_types) |field_name, Field| {
-        if (map.get(field_name)) |value| {
+        // The consensus specs name the fork after Heze `PQ`
+        const spec_alias = if (comptime std.mem.startsWith(u8, field_name, "IZAR_")) "PQ_" ++ field_name["IZAR_".len..] else field_name;
+        if (map.get(field_name) orelse map.get(spec_alias)) |value| {
             if (comptime std.mem.eql(u8, field_name, "BLOB_SCHEDULE")) {
                 const entries = try value.asList();
                 if (entries.len > 1024) return error.InvalidBlobSchedule;

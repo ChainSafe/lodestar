@@ -18,11 +18,9 @@ import {
 import {InputType} from "@lodestar/spec-test-util";
 import {
   BeaconStateAllForks,
-  BeaconStateView,
   DataAvailabilityStatus,
   IBeaconStateViewGloas,
   computeEpochAtSlot,
-  createCachedBeaconState,
   isExecutionStateType,
   isGloasStateType,
 } from "@lodestar/state-transition";
@@ -66,6 +64,7 @@ import {ClockStopped} from "../../mocks/clock.js";
 import {getMockedBeaconDb} from "../../mocks/mockedBeaconDb.js";
 import {ethereumConsensusSpecsTests} from "../specTestVersioning.js";
 import {defaultSkipOpts, specTestIterator} from "../utils/specTestIterator.js";
+import {createAnchorStateView} from "../utils/stateTransition.js";
 import {RunnerType, TestRunnerFn} from "../utils/types.js";
 
 // bls_setting=2 vectors carry placeholder deposit signatures; mocks the built lib module that epoch processing imports
@@ -123,15 +122,7 @@ const fastConfirmationTest =
         });
 
         const beaconConfig = createBeaconConfig(config, anchorState.genesisValidatorsRoot);
-        pubkeyCache.syncPubkeys(anchorState.validators.getAllReadonlyValues());
-        const cachedState = createCachedBeaconState(
-          anchorState,
-          {
-            config: beaconConfig,
-            pubkeyCache,
-          },
-          {skipSyncPubkeys: true}
-        );
+        const anchorStateView = createAnchorStateView(fork, anchorState, beaconConfig);
 
         const chain = new BeaconChain(
           {
@@ -166,9 +157,9 @@ const fastConfirmationTest =
             clock,
             metrics: null,
             validatorMonitor: null,
-            anchorState: new BeaconStateView(cachedState),
+            anchorState: anchorStateView,
             isAnchorStateFinalized: true,
-            earliestAvailableSlot: cachedState.slot,
+            earliestAvailableSlot: anchorStateView.slot,
             executionEngine,
             executionBuilder: undefined,
           }
@@ -204,6 +195,7 @@ const fastConfirmationTest =
               }
               const attHeadBlockEpoch = computeEpochAtSlot(attHeadBlock.slot);
               const decisionRoot = getShufflingDependentRoot(
+                chain.config,
                 chain.forkChoice,
                 attEpoch,
                 attHeadBlockEpoch,
@@ -397,7 +389,8 @@ const fastConfirmationTest =
                     blockState as IBeaconStateViewGloas,
                     envelope,
                     blockState.latestBlockHeader.proposerIndex,
-                    chain.bls
+                    chain.bls,
+                    chain.pubkeyCache
                   );
                   if (!sigValid) throw Error("Invalid execution payload envelope signature");
                 }

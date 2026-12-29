@@ -1,4 +1,5 @@
-import {DataAvailabilityStatus, EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
+import {ForkAll} from "@lodestar/params";
+import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {AttesterSlashing, BeaconBlock, Epoch, IndexedAttestation, Root, RootHex, Slot} from "@lodestar/types";
 import {
   BlockExecutionStatus,
@@ -12,7 +13,7 @@ import {
 } from "../protoArray/interface.js";
 import {IFastConfirmationSpecStore} from "./fastConfirmation/types.js";
 import {UpdateAndGetHeadOpt} from "./forkChoice.js";
-import {CheckpointWithHex} from "./store.js";
+import {CheckpointWithHex, JustifiedBalances} from "./store.js";
 
 export type CheckpointHex = {
   epoch: Epoch;
@@ -24,9 +25,8 @@ export type CheckpointsWithHex = {
   finalizedCheckpoint: CheckpointWithHex;
 };
 
-export type CheckpointWithBalance = {
+export type CheckpointWithBalance = JustifiedBalances & {
   checkpoint: CheckpointWithHex;
-  balances: EffectiveBalanceIncrements;
 };
 
 export type CheckpointWithTotalBalance = CheckpointWithBalance & {
@@ -136,6 +136,8 @@ export interface IForkChoice {
   getAllNodes(): ProtoNode[];
   getFinalizedCheckpoint(): CheckpointWithHex;
   getJustifiedCheckpoint(): CheckpointWithHex;
+  /** Total active balance of the justified state in increments, the unit of committee weights */
+  getJustifiedTotalBalanceIncrements(): number;
   getUnrealizedJustifiedCheckpoint(): CheckpointWithHex;
   getUnrealizedFinalizedCheckpoint(): CheckpointWithHex;
   getProposerBoostRoot(): RootHex;
@@ -160,7 +162,7 @@ export interface IForkChoice {
    * `executionStatus` is ignored for a gloas block, it inherits the status of the parent variant it builds on.
    */
   onBlock(
-    block: BeaconBlock,
+    block: BeaconBlock<ForkAll>,
     state: IBeaconStateView,
     receiveDelayMs: number,
     importDelayMs: number,
@@ -186,7 +188,7 @@ export interface IForkChoice {
    * The supplied `attestation` **must** pass the `in_valid_indexed_attestation` function as it
    * will not be run here.
    */
-  onAttestation(attestation: IndexedAttestation, attDataRoot: string, forceImport?: boolean): void;
+  onAttestation(attestation: IndexedAttestation<ForkAll>, attDataRoot: string, forceImport?: boolean): void;
   /**
    * Register attester slashing in order not to consider their votes in `getHead`
    *
@@ -194,7 +196,7 @@ export interface IForkChoice {
    *
    * https://github.com/ethereum/consensus-specs/blob/v1.2.0-rc.3/specs/phase0/fork-choice.md#on_attester_slashing
    */
-  onAttesterSlashing(slashing: AttesterSlashing): void;
+  onAttesterSlashing(slashing: AttesterSlashing<ForkAll>): void;
   /**
    * Process PTC (Payload Timeliness Committee) messages from a block
    * Updates the PTC votes for the attested beacon block
@@ -235,6 +237,11 @@ export interface IForkChoice {
    * Call `onTick` for all slots between `fcStore.getCurrentSlot()` and the provided `currentSlot`.
    */
   updateTime(currentSlot: Slot): void;
+  /**
+   * Set the balances of a justified block advanced to the Izar fork. From the fork on they replace those of its
+   * checkpoint from before the fork. Set during Izar, the head is stale until it is recomputed.
+   */
+  setIzarForkBalances(justifiedRoot: RootHex, forkBalances: JustifiedBalances): void;
 
   /**
    * Returns current time slot.

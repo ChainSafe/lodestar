@@ -1,5 +1,5 @@
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
+import {PAYLOAD_BUILDER_VERSION, XMSS_DEPOSIT_PREFIX_LENGTH, isForkPostIzar} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   createSingleSignatureSetFromComponents,
@@ -15,6 +15,7 @@ import {getShufflingDependentRoot} from "../../util/dependentRoot.js";
 import {ExecutionPayloadBidError, ExecutionPayloadBidErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
 import {RegenCaller} from "../regen/index.js";
+import {verifyXmssSignatureSet} from "../xmss.js";
 
 /**
  * Check whether a bid builds on one of the paths compatible with the local head branch.
@@ -164,14 +165,25 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // [IGNORE] Non-spec: the builder is not banned by the builder circuit breaker.
+  if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
+    // Also counts a bid a builder publishes through the beacon API of this node, which runs this validation
+    chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BUILDER_BANNED,
+      builderIndex: bid.builderIndex,
+      slot: bid.slot,
+    });
+  }
+
   // [IGNORE] this bid is the highest value bid seen for the tuple
   // `(bid.slot, bid.parent_block_hash, bid.parent_block_root)`.
-  const bestBid = chain.executionPayloadBidPool.getBestBid(bid.slot, bidParentBlockHash, bidParentBlockRoot);
-  if (bestBid !== null && bid.value <= bestBid.signedBid.message.value) {
+  const highestValue = chain.seenExecutionPayloadBids.getHighestValue(bid.slot, bidParentBlockHash, bidParentBlockRoot);
+  if (highestValue !== undefined && bid.value <= highestValue) {
     throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
       code: ExecutionPayloadBidErrorCode.BID_TOO_LOW,
       bidValue: bid.value,
-      currentHighestBid: bestBid.signedBid.message.value,
+      currentHighestBid: highestValue,
     });
   }
 
@@ -209,7 +221,13 @@ async function validateExecutionPayloadBid(
   // letting a raw `ForkChoiceError` escape the `GossipActionError` contract.
   const dependentRootHex = (() => {
     try {
-      return getShufflingDependentRoot(chain.forkChoice, bidEpoch, computeEpochAtSlot(parentBlock.slot), parentBlock);
+      return getShufflingDependentRoot(
+        chain.config,
+        chain.forkChoice,
+        bidEpoch,
+        computeEpochAtSlot(parentBlock.slot),
+        parentBlock
+      );
     } catch {
       return null;
     }
@@ -350,6 +368,23 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // [IGNORE] The builder can also cover the payment of a full parent older than the previous epoch.
+  // Its payment entry was evicted, so the state does not count it until the parent payload is applied.
+  const parentBid = state.latestExecutionPayloadBid;
+  if (
+    byteArrayEquals(bid.parentBlockHash, parentBid.blockHash) &&
+    bid.builderIndex === parentBid.builderIndex &&
+    computeEpochAtSlot(parentBlock.slot) < bidEpoch - 1 &&
+    !state.canBuilderCoverBid(bid.builderIndex, bid.value + parentBid.value)
+  ) {
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BID_TOO_HIGH_WITH_PARENT_PAYMENT,
+      bidValue: bid.value,
+      parentBidValue: parentBid.value,
+      builderBalance: builder.balance,
+    });
+  }
+
   // [REJECT] `bid.prev_randao` is the correct RANDAO mix -- i.e. validate that
   // `bid.prev_randao == get_randao_mix(parent_state, get_current_epoch(parent_state))`.
   const randaoMix = state.getRandaoMix(computeEpochAtSlot(state.slot));
@@ -361,6 +396,8 @@ async function validateExecutionPayloadBid(
       expectedPrevRandao: toHex(randaoMix),
     });
   }
+
+  const isIzarBid = isForkPostIzar(state.forkName);
 
   // [IGNORE] The parent's payload does not try to exit the builder
   if (byteArrayEquals(bid.parentBlockHash, state.latestExecutionPayloadBid.blockHash)) {
@@ -375,8 +412,11 @@ async function validateExecutionPayloadBid(
     if (
       requests.builderExits.some(
         (request) =>
-          byteArrayEquals(request.pubkey, builder.pubkey) &&
-          byteArrayEquals(request.sourceAddress, builder.executionAddress)
+          // a request names the leanXMSS key of a builder behind a zero prefix
+          byteArrayEquals(
+            isIzarBid ? request.pubkey.subarray(XMSS_DEPOSIT_PREFIX_LENGTH) : request.pubkey,
+            builder.pubkey
+          ) && byteArrayEquals(request.sourceAddress, builder.executionAddress)
       )
     ) {
       throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
@@ -394,7 +434,11 @@ async function validateExecutionPayloadBid(
     signedExecutionPayloadBid.signature
   );
 
-  if (!(await chain.bls.verifySignatureSets([signatureSet]))) {
+  // Izar builders sign with leanXMSS keys
+  const isValid = isIzarBid
+    ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
+    : await chain.bls.verifySignatureSets([signatureSet]);
+  if (!isValid) {
     throw new ExecutionPayloadBidError(GossipAction.REJECT, {
       code: ExecutionPayloadBidErrorCode.INVALID_SIGNATURE,
       builderIndex: bid.builderIndex,
@@ -418,8 +462,40 @@ async function validateExecutionPayloadBid(
     });
   }
 
+  // Repeat the ban check, the builder may have been banned during the awaited signature verification.
+  if (chain.builderCircuitBreaker.isBuilderBanned(bid.builderIndex, bid.slot)) {
+    chain.metrics?.builderCircuitBreaker.filteredBids.inc({source: "gossip"});
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BUILDER_BANNED,
+      builderIndex: bid.builderIndex,
+      slot: bid.slot,
+    });
+  }
+
+  // Repeat the highest value check, a concurrent bid for the same tuple may have raised it during the awaited
+  // signature verification. Checking and recording it without an await in between keeps the two atomic.
+  const latestHighestValue = chain.seenExecutionPayloadBids.getHighestValue(
+    bid.slot,
+    bidParentBlockHash,
+    bidParentBlockRoot
+  );
+  if (latestHighestValue !== undefined && bid.value <= latestHighestValue) {
+    throw new ExecutionPayloadBidError(GossipAction.IGNORE, {
+      code: ExecutionPayloadBidErrorCode.BID_TOO_LOW,
+      bidValue: bid.value,
+      currentHighestBid: latestHighestValue,
+    });
+  }
+
   // Valid
-  chain.seenExecutionPayloadBids.add(bid.slot, bid.builderIndex, bidParentBlockHash, bidParentBlockRoot, bidLimit);
+  chain.seenExecutionPayloadBids.add(
+    bid.slot,
+    bid.builderIndex,
+    bidParentBlockHash,
+    bidParentBlockRoot,
+    bidLimit,
+    bid.value
+  );
 
   return {proposerIndex: proposerPreferences.message.validatorIndex};
 }

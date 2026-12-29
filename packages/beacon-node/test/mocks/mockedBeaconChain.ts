@@ -87,6 +87,7 @@ vi.mock("@lodestar/fork-choice", async (importActual) => {
       hasBlockHexUnsafe: vi.fn(),
       getBlockSummariesAtSlot: vi.fn(),
       notifyPtcMessages: vi.fn(),
+      onAttestation: vi.fn(),
       getPtcQuorum: vi.fn(),
       shouldBuildOnFull: vi.fn(),
       getCanonicalPayloadCounts: vi.fn(),
@@ -164,7 +165,10 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       executionBuilder: {},
       builderCircuitBreaker: {
         isActive: vi.fn(),
+        isCurrentlyActive: vi.fn().mockReturnValue(false),
         update: vi.fn(),
+        isBuilderBanned: vi.fn().mockReturnValue(false),
+        updateBans: vi.fn(),
       },
       executionPayloadBidPool: {
         add: vi.fn(),
@@ -181,6 +185,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       },
       builderApiClient: {
         bidDeadline: DEFAULT_BUILDER_BID_DEADLINE_MS,
+        openBidStreams: vi.fn(),
         getExecutionPayloadBids: vi.fn().mockResolvedValue([]),
         submitBuilderPreferences: vi.fn(),
         submitSignedBeaconBlock: vi.fn(),
@@ -209,7 +214,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       seenPayloadEnvelope: vi.fn(),
       seenExecutionPayloadBids: new SeenExecutionPayloadBids(),
       getParentExecutionRequests: vi.fn(),
-      shufflingCache: new ShufflingCache(),
+      shufflingCache: new ShufflingCache(config),
       pubkeyCache,
       produceCommonBlockBody: vi.fn(),
       getProposerHead: vi.fn(),
@@ -218,6 +223,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       getCanonicalBlockAtSlot: vi.fn(),
       getBlockByRoot: vi.fn(),
       recomputeForkChoiceHead: vi.fn(),
+      prepareIzarForkBalances: vi.fn(),
       predictProposerHead: vi.fn(),
       getHeadStateAtCurrentEpoch: vi.fn(),
       getHeadStateAtEpoch: vi.fn(),

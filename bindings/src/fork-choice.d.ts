@@ -65,12 +65,18 @@ export interface AnchorSummary extends BlockSummary {
   stateSlot?: number;
 }
 
-export interface AttestationData {
-  slot: number;
-  index: number;
+export interface SlashingCheckpoint {
+  epoch: bigint;
+  root: Uint8Array;
+}
+
+/** Attestation data of a slashing. Its slot, index and epochs are unbounded `uint64` values */
+export interface SlashingAttestationData {
+  slot: bigint;
+  index: bigint;
   beaconBlockRoot: Uint8Array;
-  source: Checkpoint;
-  target: Checkpoint;
+  source: SlashingCheckpoint;
+  target: SlashingCheckpoint;
 }
 
 /** A state's validators as the fast confirmation rule reads them */
@@ -79,7 +85,7 @@ export interface BalanceSource {
   effectiveBalanceIncrements: Uint16Array;
   /** One entry per validator, with inactive and slashed validators zeroed */
   zeroInactiveIncrements: Uint16Array;
-  /** Validators active in the state's current epoch */
+  /** Validators active in the state's current epoch, from Izar only its core */
   activeIndices: Uint32Array;
 }
 
@@ -92,8 +98,11 @@ export interface StateProvider {
   justifiedBalances(epoch: number, root: Uint8Array): Uint16Array;
   /** Members of every beacon committee of `slot` in the state of block `root` */
   slotCommitteeMembers(root: Uint8Array, slot: number): Uint32Array;
-  /** Effective balance increments of the state of block `root`. `is_head_weak` reads it for equivocators zeroed in `justifiedBalances` */
-  stateBalanceIncrements?(root: Uint8Array): Uint16Array;
+  /**
+   * Effective balance increments of the state of block `root`. `is_head_weak` reads it for equivocators zeroed in
+   * `justifiedBalances`. From Izar, zero for validators outside the core of the justified checkpoint
+   */
+  stateBalanceIncrements?(root: Uint8Array, justifiedEpoch: number, justifiedRoot: Uint8Array): Uint16Array;
   /** Fast confirmation: the checkpoint state. Providing it turns the rule on */
   checkpointBalanceSource?(epoch: number, root: Uint8Array): BalanceSource;
   /** Fast confirmation: the state of block `root`, advanced to the start of `epoch` when older */
@@ -146,8 +155,8 @@ export declare class ForkChoice {
    *   (spec `get_forkchoice_store`), at the first epoch starting at or after `anchor.stateSlot`.
    * - With them, the anchor is not finalized and the store starts from the anchor's checkpoints.
    *   Its unrealized checkpoints must then equal its realized ones.
-   * - Ancestors run oldest first from the finalized block to the anchor: at most seven, with
-   *   distinct non-zero roots and ascending slots.
+   * - Ancestors run oldest first from the finalized block to the anchor: at most
+   *   `6 * SLOTS_PER_EPOCH + 2`, with distinct non-zero roots and ascending slots.
    * - They must include the justified and finalized checkpoint blocks, unless the anchor is that block.
    * - They should also include the checkpoint blocks of the anchor's epoch and the previous epoch;
    *   otherwise the head cannot be computed once the chain justifies a block the store lacks.
@@ -179,6 +188,8 @@ export declare class ForkChoice {
   timeAtSlotMs(slot: number): number;
   /** Spec `on_tick`. Time does not run backwards: an earlier time is ignored */
   onTick(timeMs: number): void;
+  /** Ask the provider for the justified balances again, after it replaced them */
+  reloadJustifiedBalances(): void;
 
   /** Spec `on_block` from a block summary. Returns the block's index */
   onBlock(block: BlockSummary): number;
@@ -194,9 +205,9 @@ export declare class ForkChoice {
   ): void;
   /** Spec `on_attester_slashing` for attestations the caller verified; both index lists sorted ascending */
   onAttesterSlashing(
-    data1: AttestationData,
+    data1: SlashingAttestationData,
     indices1: Uint32Array,
-    data2: AttestationData,
+    data2: SlashingAttestationData,
     indices2: Uint32Array
   ): void;
   /** Spec `notify_ptc_messages` for one resolved payload attestation. `positions` are the PTC positions that voted */
@@ -244,6 +255,8 @@ export declare class ForkChoice {
 
   /** Spec `on_fast_confirmation`. Call once per slot, after the tick that applies the past slots' votes */
   onFastConfirmation(): void;
+  /** Sets the confirmed root to the finalized root, keeping the observed checkpoints */
+  resetConfirmedRoot(): void;
   fastConfirmationStore(): FastConfirmationStore;
 
   checkpoints(): {

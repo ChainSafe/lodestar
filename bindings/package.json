@@ -50,6 +50,14 @@
     "./execution-block-hash": {
       "types": "./src/execution-block-hash.d.ts",
       "import": "./src/execution-block-hash.js"
+    },
+    "./xmss": {
+      "types": "./src/xmss.d.ts",
+      "import": "./src/xmss.js"
+    },
+    "./vrf": {
+      "types": "./src/vrf.d.ts",
+      "import": "./src/vrf.js"
     }
   },
   "scripts": {
@@ -98,7 +106,7 @@
     }
   },
   "dependencies": {
-    "@chainsafe/zapi": "5.0.0"
+    "@chainsafe/zapi": "5.1.0"
   },
   "devDependencies": {
     "@chainsafe/benchmark": "2.1.0",

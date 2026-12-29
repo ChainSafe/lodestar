@@ -85,6 +85,11 @@ export async function devHandler(args: IDevArgs & GlobalArgs): Promise<void> {
     // - monitoring
     // - keymanager server
     // The beacon handler exits the process once the beacon node is closed
-    await validatorHandler(args, {exitOnShutdown: false});
+    // The telemetry selectors are the beacon node's, a validator client in the same process would reject the CL
+    // families and run a second telemetry session
+    await validatorHandler(
+      {...args, telemetryEvents: undefined, telemetryDeploymentRef: undefined},
+      {exitOnShutdown: false}
+    );
   }
 }

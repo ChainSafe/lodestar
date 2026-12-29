@@ -9,6 +9,7 @@ const preset = @import("preset").preset;
 const c = @import("constants");
 const ForkTypes = @import("fork_types").ForkTypes;
 const validator_chunks = @import("../utils/validator_chunks.zig");
+const hasTargetUnslashedBalances = @import("../utils/target_unslashed_balance.zig").hasTargetUnslashedBalances;
 
 /// Same to https://github.com/ethereum/eth2.0-specs/blob/v1.1.0-alpha.5/specs/altair/beacon-chain.md#has_flag
 const TIMELY_TARGET = 1 << c.TIMELY_TARGET_FLAG_INDEX;
@@ -26,22 +27,18 @@ inline fn updatedEffectiveBalance(
     effective_balance_increment: u16,
 ) ?u64 {
     const effective_balance = @as(u64, effective_balance_increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
+    // from electra, effectiveBalanceLimit is per validator
     const effective_balance_limit: u64 = if (comptime fork.lt(.electra))
         preset.MAX_EFFECTIVE_BALANCE
-    else blk: {
-        // from electra, effectiveBalanceLimit is per validator
-        if (cache.isCompoundingValidator(i)) {
-            break :blk preset.MAX_EFFECTIVE_BALANCE_ELECTRA;
-        } else {
-            break :blk preset.MIN_ACTIVATION_BALANCE;
-        }
-    };
+    else
+        cache.getEffectiveBalanceLimit(i);
 
     if (
     // too big
     effective_balance > balance + DOWNWARD_THRESHOLD or
-        // too small. Check effective_balance < MAX_EFFECTIVE_BALANCE to prevent unnecessary updates
-        (effective_balance < effective_balance_limit and effective_balance + UPWARD_THRESHOLD < balance))
+        // too small. Check effective_balance != limit to prevent unnecessary updates. From Izar a sweep threshold
+        // request can lower the limit below the effective balance, which then drops to the limit
+        (effective_balance != effective_balance_limit and effective_balance + UPWARD_THRESHOLD < balance))
     {
         return @min(balance - (balance % preset.EFFECTIVE_BALANCE_INCREMENT), effective_balance_limit);
     }
@@ -120,7 +117,7 @@ pub fn processEffectiveBalanceUpdates(
     };
     var previous_epoch_participation: *ForkTypes(if (fork.gte(.altair)) fork else .altair).BeaconState.getFieldType("previous_epoch_participation").TreeView = undefined;
     var current_epoch_participation: *ForkTypes(if (fork.gte(.altair)) fork else .altair).BeaconState.getFieldType("current_epoch_participation").TreeView = undefined;
-    if (comptime fork.gte(.altair)) {
+    if (comptime hasTargetUnslashedBalances(fork)) {
         previous_epoch_participation = try state.previousEpochParticipation();
         current_epoch_participation = try state.currentEpochParticipation();
     }
@@ -155,7 +152,7 @@ pub fn processEffectiveBalanceUpdates(
 
             // TODO: describe issue. Compute progressive target balances
             // Must update target balances for consistency, see comments below
-            if (comptime fork.gte(.altair)) {
+            if (comptime hasTargetUnslashedBalances(fork)) {
                 const slashed = try validator.get("slashed");
                 if (!slashed) {
                     if ((try previous_epoch_participation.get(i)) & TIMELY_TARGET == TIMELY_TARGET) {
@@ -176,6 +173,17 @@ pub fn processEffectiveBalanceUpdates(
             effective_balance_increments[i] = new_effective_balance_increment;
             num_update += 1;
         }
+    }
+
+    // From Izar the total active balance is the stake of the attesting set, and the base reward
+    // follows the stake of all active validators
+    if (comptime fork.gte(.izar)) {
+        const izar = cache.izar orelse return error.MissingAttestingSets;
+        cache.next_epoch_total_active_stake_by_increment = @max(1, next_epoch_total_active_balance_by_increment);
+        var attesting_total: u64 = 0;
+        var members = izar.attesting_next.iterator(.{});
+        while (members.next()) |i| attesting_total += effective_balance_increments[i];
+        next_epoch_total_active_balance_by_increment = attesting_total;
     }
 
     cache.next_epoch_total_active_balance_by_increment = next_epoch_total_active_balance_by_increment;

@@ -156,7 +156,6 @@ fn ProcessOperationsBench(comptime fork: ForkSeq, comptime opts: BenchOpts) type
                 BenchState.cloned_cached_state.state.castToFork(fork),
                 &BenchState.cloned_cached_state.proposer_rewards,
                 &BenchState.cloned_cached_state.slashings_cache,
-                &BenchState.cloned_cached_state.pq_registration_positions,
                 .full,
                 self.body,
                 .{ .verify_signature = opts.verify_signature },
@@ -395,14 +394,13 @@ fn ProcessBlockSegmentedBench(comptime fork: ForkSeq) type {
                 state,
                 &BenchState.cloned_cached_state.proposer_rewards,
                 &BenchState.cloned_cached_state.slashings_cache,
-                &BenchState.cloned_cached_state.pq_registration_positions,
                 .full,
                 self.body,
                 .{ .verify_signature = true },
             ) catch unreachable;
             recordSegment(.operations, @as(u64, @intCast(time.since(io, ops_start).nanoseconds)));
 
-            if (comptime fork.gte(.altair)) {
+            if (comptime fork.gte(.altair) and fork.lt(.izar)) {
                 const sync_start = time.start(io);
                 state_transition.processSyncAggregate(
                     fork,
@@ -580,7 +578,7 @@ fn runBenchmark(
     try bench.addParam("operations", &ProcessOperationsBench(fork, .{ .verify_signature = true }){ .body = body, .io = io }, .{ .hooks = hooks });
     try bench.addParam("operations_no_sig", &ProcessOperationsBench(fork, .{ .verify_signature = false }){ .body = body, .io = io }, .{ .hooks = hooks });
 
-    if (comptime fork.gte(.altair)) {
+    if (comptime fork.gte(.altair) and fork.lt(.izar)) {
         try bench.addParam("sync_aggregate", &ProcessSyncAggregateBench(fork, .{ .verify_signature = true }){ .body = body, .io = io }, .{ .hooks = hooks });
         try bench.addParam("sync_aggregate_no_sig", &ProcessSyncAggregateBench(fork, .{ .verify_signature = false }){ .body = body, .io = io }, .{ .hooks = hooks });
     }

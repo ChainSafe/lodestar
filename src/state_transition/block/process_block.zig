@@ -34,9 +34,11 @@ const processParentExecutionPayload = @import("process_parent_execution_payload.
 const isParentBlockFull = @import("../utils/gloas.zig").isParentBlockFull;
 const gloas_withdrawals = @import("process_withdrawals_gloas.zig");
 const processExecutionPayloadBid = @import("process_execution_payload_bid.zig").processExecutionPayloadBid;
+const AttestationSignatureStats = @import("process_attestation_altair.zig").AttestationSignatureStats;
 
 pub const ProcessBlockOpts = struct {
     diagnostics: ?*Diagnostics = null,
+    attestation_signature_stats: ?*AttestationSignatureStats = null,
     verify_signature: bool = true,
     parent_slot: ?u64 = null,
 };
@@ -59,6 +61,7 @@ pub fn processBlock(
 ) !void {
     const diag = opts.diagnostics;
     if (diag) |d| d.* = .{};
+    if (opts.attestation_signature_stats) |s| s.* = .{};
     var step: []const u8 = "processParentExecutionPayload";
     errdefer Diagnostics.fallback(
         diag,
@@ -159,7 +162,7 @@ pub fn processBlock(
             try gloas_withdrawals.processWithdrawals(fork, state, &result, diag);
         }
         step = "processExecutionPayloadBid";
-        try processExecutionPayloadBid(fork, allocator, config, epoch_cache, state, &body.inner.signed_execution_payload_bid, opts.verify_signature, diag);
+        try processExecutionPayloadBid(fork, config, epoch_cache, state, &body.inner.signed_execution_payload_bid, opts.verify_signature, diag);
     }
 
     timer = time.start(io);
@@ -178,12 +181,13 @@ pub fn processBlock(
     );
     timer = time.start(io);
     step = "processOperations";
-    try processOperations(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, pq_registration_positions, block_type, body, operation_opts);
+    try processOperations(fork, allocator, io, config, epoch_cache, state, proposer_rewards, slashings_cache, block_type, body, operation_opts);
     try metrics.state_transition.process_block_step.observe(
         .{ .step = .processOperations },
         time.durationSeconds(time.since(io, timer)),
     );
-    if (comptime fork.gte(.altair)) {
+    // Izar removes the sync committees
+    if (comptime fork.gte(.altair) and fork.lt(.izar)) {
         timer = time.start(io);
         step = "processSyncAggregate";
         try processSyncAggregate(

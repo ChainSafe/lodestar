@@ -1,6 +1,6 @@
 import {ApiClient} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkName, isForkPostAltair} from "@lodestar/params";
+import {ForkName, isForkPostAltair, isForkPostIzar} from "@lodestar/params";
 import {IClock} from "@lodestar/state-transition";
 import {CommitteeIndex, Root, Slot, altair} from "@lodestar/types";
 import {sleep} from "@lodestar/utils";
@@ -62,8 +62,8 @@ export class SyncCommitteeService {
     const fork = this.config.getForkName(slot);
 
     try {
-      // Before altair fork no need to check duties
-      if (!isForkPostAltair(fork)) {
+      // Sync committees exist from Altair until Izar
+      if (!isForkPostAltair(fork) || isForkPostIzar(fork)) {
         return;
       }
 

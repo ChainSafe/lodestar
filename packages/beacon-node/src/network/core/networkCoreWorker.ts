@@ -89,6 +89,16 @@ if (networkCoreWorkerMetrics) {
   });
 }
 
+// Wired before the core starts, so events of its initialization, like the first attestation
+// subnet subscriptions, reach the main thread: the port queues them until it listens
+wireEventsOnWorkerThread<NetworkEventData>(
+  NetworkWorkerThreadEventType.networkEvent,
+  events,
+  parentPort,
+  networkCoreWorkerMetrics,
+  networkEventDirection
+);
+
 const core = await NetworkCore.init({
   opts: workerData.opts,
   config,
@@ -111,13 +121,6 @@ const core = await NetworkCore.init({
   initialCustodyGroupCount: workerData.initialCustodyGroupCount,
 });
 
-wireEventsOnWorkerThread<NetworkEventData>(
-  NetworkWorkerThreadEventType.networkEvent,
-  events,
-  parentPort,
-  networkCoreWorkerMetrics,
-  networkEventDirection
-);
 wireEventsOnWorkerThread<ReqRespBridgeEventData>(
   NetworkWorkerThreadEventType.reqRespBridgeEvents,
   reqRespBridgeEventBus,
@@ -146,6 +149,7 @@ const libp2pWorkerApi: NetworkWorkerApi = {
 
   // sendReqRespRequest - handled via events with AsyncIterableBridgeHandler
   publishGossip: (topic, data, opts) => core.publishGossip(topic, data, opts),
+  publishGossipObserved: (topic, data, opts) => core.publishGossipObserved(topic, data, opts),
   publishGossipPartition: (topic, majorityData, minorityData, minorityBps) =>
     core.publishGossipPartition(topic, majorityData, minorityData, minorityBps),
   publishGossipToPeers: (topic, dataList, peerIds) => core.publishGossipToPeers(topic, dataList, peerIds),

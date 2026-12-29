@@ -1,12 +1,13 @@
 import {getClient} from "@lodestar/api";
 import {createBeaconConfig} from "@lodestar/config";
 import {SecretKey} from "@lodestar/native/blst";
-import {DOMAIN_BLS_TO_EXECUTION_CHANGE, ForkName} from "@lodestar/params";
-import {computeSigningRoot} from "@lodestar/state-transition";
+import {DOMAIN_BLS_TO_EXECUTION_CHANGE, ForkName, isForkPostIzar} from "@lodestar/params";
+import {computeSigningRoot, getCurrentSlot} from "@lodestar/state-transition";
 import {capella, ssz} from "@lodestar/types";
 import {CliCommand, fromHex} from "@lodestar/utils";
 import {getBeaconConfigFromArgs} from "../../config/index.js";
 import {GlobalArgs} from "../../options/index.js";
+import {YargsError} from "../../util/index.js";
 import {IValidatorCliArgs} from "./options.js";
 
 type BlsToExecutionChangeArgs = {
@@ -54,8 +55,11 @@ like to choose for BLS To Execution Change.",
     // submitting the signed message
     const {config: chainForkConfig} = getBeaconConfigFromArgs(args);
     const client = getClient({urls: args.beaconNodes}, {config: chainForkConfig});
-    const {genesisValidatorsRoot} = (await client.beacon.getGenesis()).value();
+    const {genesisValidatorsRoot, genesisTime} = (await client.beacon.getGenesis()).value();
     const config = createBeaconConfig(chainForkConfig, genesisValidatorsRoot);
+    if (isForkPostIzar(config.getForkName(getCurrentSlot(config, genesisTime)))) {
+      throw new YargsError("BLS to execution changes do not exist from Izar on");
+    }
 
     const validators = (await client.beacon.postStateValidators({stateId: "head", validatorIds: [publicKey]})).value();
     const validator = validators[0];

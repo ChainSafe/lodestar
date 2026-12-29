@@ -18,6 +18,7 @@ const AnySignedBeaconBlock = @import("fork_types").AnySignedBeaconBlock;
 const EpochCache = @import("./cache/epoch_cache.zig").EpochCache;
 const verifyProposerSignature = @import("./signature_sets/proposer.zig").verifyProposerSignature;
 pub const processBlock = @import("./block/process_block.zig").processBlock;
+const AttestationSignatureStats = @import("./block/process_attestation_altair.zig").AttestationSignatureStats;
 const EpochTransitionCache = @import("cache/epoch_transition_cache.zig").EpochTransitionCache;
 const processEpoch = @import("epoch/process_epoch.zig").processEpoch;
 const computeEpochAtSlot = @import("utils/epoch.zig").computeEpochAtSlot;
@@ -109,7 +110,6 @@ pub fn processSlots(
                         config,
                         epoch_cache,
                         state.castToFork(f),
-                        &cached_state.pq_registration_positions,
                         &epoch_transition_cache,
                         diag,
                     );
@@ -119,6 +119,7 @@ pub fn processSlots(
                 monitor.registerValidatorStatuses(
                     epoch_transition_cache.current_epoch,
                     epoch_transition_cache.flags,
+                    if (epoch_transition_cache.izar != null) epoch_transition_cache.is_active_prev_epoch else null,
                     if (epoch_transition_cache.balances) |balances| balances.items else null,
                 );
             }
@@ -133,6 +134,8 @@ pub fn processSlots(
             // state.commit
 
             const state_epoch = computeEpochAtSlot(next_slot);
+            const pre_upgrade_fork = state.forkSeq();
+            const upgrade_timer = time.start(io);
 
             if (state_epoch == config.chain.ALTAIR_FORK_EPOCH) {
                 step = "upgradeStateToAltair";
@@ -188,8 +191,11 @@ pub fn processSlots(
             if (state_epoch == config.chain.IZAR_FORK_EPOCH) {
                 step = "upgradeStateToIzar";
                 const heze_state = try state.tryCastToFork(.heze);
-                const upgraded = try upgradeStateToIzar(config, heze_state);
+                const upgraded = try upgradeStateToIzar(allocator, io, config, epoch_cache, &cached_state.pq_registration_positions, heze_state, diag);
                 state.* = .{ .izar = upgraded.inner };
+            }
+            if (state.forkSeq() != pre_upgrade_fork) {
+                metrics.state_transition.fork_upgrade.observe(.{ .fork = state.forkSeq() }, time.durationSeconds(time.since(io, upgrade_timer))) catch {};
             }
 
             step = "finalProcessEpoch";
@@ -214,6 +220,7 @@ pub fn processSlots(
 
 pub const TransitionOpts = struct {
     diagnostics: ?*Diagnostics = null,
+    attestation_signature_stats: ?*AttestationSignatureStats = null,
     verify_state_root: bool = true,
     verify_proposer: bool = true,
     /// NOTE: verifying BLS signatures is expensive - make sure to turn this off for tests.
@@ -243,6 +250,7 @@ pub fn stateTransition(
 ) !*CachedBeaconState {
     const diag = opts.diagnostics;
     if (diag) |d| d.* = .{};
+    if (opts.attestation_signature_stats) |s| s.* = .{};
 
     const block = signed_block.beaconBlock();
     const block_slot = block.slot();
@@ -322,7 +330,11 @@ pub fn stateTransition(
                             bt,
                             block.castToFork(bt, f),
                             opts.block_external_data,
-                            .{ .verify_signature = opts.verify_signatures, .diagnostics = opts.diagnostics },
+                            .{
+                                .verify_signature = opts.verify_signatures,
+                                .diagnostics = opts.diagnostics,
+                                .attestation_signature_stats = opts.attestation_signature_stats,
+                            },
                         );
                     }
                 },
