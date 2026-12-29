@@ -1,6 +1,6 @@
 const p = @import("proof");
 const fc = @import("fork_choice");
-const tree = @import("gloas_tree.zig");
+const tree = @import("tree.zig");
 const choice = tree.choose;
 const Tree = tree.Tree;
 const Node = tree.Node;
@@ -10,7 +10,7 @@ const half = PTC_SIZE / 2;
 /// Slot of the block whose payload is decided.
 const slot = tree.t + 1;
 
-const prefix = "fork_choice.gloas_payload_decision.";
+const prefix = "fork_choice.gloas.payload_decision.";
 
 pub const properties = .{
     p.property(

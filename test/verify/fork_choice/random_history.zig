@@ -2,8 +2,8 @@
 //!
 //! - After every event, `Rules` checks one spec rule at a time against `Record`, which holds only
 //!   what was sent to the store: blocks, votes, slashings, engine verdicts and prunes. Which viable
-//!   head wins and whether the boost applies are not recomputed here. The Owi properties next to
-//!   this file cover them.
+//!   head wins and whether the boost applies are not recomputed here. The Owi properties in
+//!   `gloas/` cover them.
 //! - `checkAllocationFailures` runs every event once per allocation it makes, failing that
 //!   allocation and all later ones, and the same for resizes. It compares the store with one that
 //!   never failed, right after the event and again at the next epoch start.

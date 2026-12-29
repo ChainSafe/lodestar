@@ -1,13 +1,13 @@
 const std = @import("std");
 const p = @import("proof");
 const fc = @import("fork_choice");
-const tree = @import("gloas_tree.zig");
+const tree = @import("tree.zig");
 const Tree = tree.Tree;
 const SPE = tree.SPE;
 const t = tree.t;
 const chain = tree.config.chain;
 
-const prefix = "fork_choice.gloas_boost.";
+const prefix = "fork_choice.gloas.boost.";
 const max_increments = tree.preset.MAX_EFFECTIVE_BALANCE_ELECTRA / tree.unit;
 const attestation_due_ms = slotComponentMs(chain.ATTESTATION_DUE_BPS_GLOAS);
 const ptc_due_ms = slotComponentMs(chain.PAYLOAD_ATTESTATION_DUE_BPS);
@@ -140,7 +140,7 @@ fn expectBoost(comptime label: []const u8, tr: *const Tree, expected: ?u8) void 
 }
 
 /// A justified state with inactive or slashed validators, and committees that depend on the block
-/// whose state they are read from. `gloas_tree.zig` has neither.
+/// whose state they are read from. `tree.zig` has neither.
 const Registry = struct {
     var excluded: [tree.validator_count]bool = @splat(false);
     /// The native binding passes excluded validators as zero balances instead of marking them.

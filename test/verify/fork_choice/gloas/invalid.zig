@@ -1,6 +1,6 @@
 const std = @import("std");
 const p = @import("proof");
-const tree = @import("gloas_tree.zig");
+const tree = @import("tree.zig");
 const choose = tree.choose;
 
 const Tree = tree.Tree;
@@ -9,7 +9,7 @@ const Root = tree.Root;
 const InvalidJudged = @import("fork_choice").store.InvalidJudged;
 const VerdictResult = @import("fork_choice").store.VerdictResult;
 
-const prefix = "fork_choice.gloas_invalid.";
+const prefix = "fork_choice.gloas.invalid.";
 /// The tree of `branches`.
 const branches_domain = "Gloas, anchor block 0 justified and finalized, chain 0-1-2-3-4 with block 2 on block 1's empty node and the others on full nodes, " ++
     "side branches 5 on block 1's full node and 6 on block 3's empty node, every payload delivered and not validated; ";

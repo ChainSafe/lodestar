@@ -1,7 +1,7 @@
 const std = @import("std");
 const p = @import("proof");
 const fc = @import("fork_choice");
-const tree = @import("gloas_tree.zig");
+const tree = @import("tree.zig");
 const choice = tree.choose;
 const Tree = tree.Tree;
 const Node = tree.Node;
@@ -9,7 +9,7 @@ const Checkpoint = tree.Checkpoint;
 const PayloadStatus = fc.store.PayloadStatus;
 const SPE = tree.SPE;
 const first_epoch = tree.anchor_slot / SPE;
-const prefix = "fork_choice.gloas_filter.";
+const prefix = "fork_choice.gloas.filter.";
 
 const later_calls_domain = "The tree of the prune property. An applied and a queued vote on a dropped block and an applied vote on a kept leaf. After the prune the three validators vote for kept leaves, at their old slots or at later ones, and a block on either kept leaf arrives. ";
 

@@ -1,7 +1,7 @@
 const std = @import("std");
 const p = @import("proof");
 const fc = @import("fork_choice");
-const tree = @import("gloas_tree.zig");
+const tree = @import("tree.zig");
 
 const ExecutionStatus = tree.ExecutionStatus;
 const Node = tree.Node;
@@ -18,7 +18,7 @@ fn choose(comptime name: []const u8, comptime count: u32) u8 {
     return @intCast(tree.choose(name, count));
 }
 
-const prefix = "fork_choice.gloas_valid.";
+const prefix = "fork_choice.gloas.valid.";
 const on_any_node = "each block builds on the empty or full node of any older block";
 
 const fixed_branches = "Gloas anchor and 3 fixed blocks, two of them on separate branches above the first, all payloads delivered";

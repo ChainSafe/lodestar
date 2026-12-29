@@ -8,7 +8,7 @@
 const std = @import("std");
 const p = @import("proof");
 const fc = @import("fork_choice");
-const tree = @import("gloas_tree.zig");
+const tree = @import("tree.zig");
 const Tree = tree.Tree;
 const Node = tree.Node;
 const Verdict = fc.store.VerdictResult;
@@ -21,7 +21,7 @@ fn pick(comptime name: []const u8, comptime count: u32) u8 {
     return @intCast(tree.choose(name, count));
 }
 
-const prefix = "fork_choice.gloas_justified.";
+const prefix = "fork_choice.gloas.justified.";
 const import_rule = "Spec optimistic sync, \"How to optimistically import payloads\". ";
 const range_rule = "Spec optimistic sync, \"How to apply latestValidHash\". ";
 const departs = "Lodestar, departs from spec optimistic sync, ";

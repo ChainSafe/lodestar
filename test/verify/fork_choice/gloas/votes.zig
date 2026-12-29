@@ -1,7 +1,7 @@
 const std = @import("std");
 const p = @import("proof");
 const fc = @import("fork_choice");
-const tree = @import("gloas_tree.zig");
+const tree = @import("tree.zig");
 const choose = tree.choose;
 
 const Tree = tree.Tree;
@@ -14,7 +14,7 @@ const unit = tree.unit;
 const max_increments = tree.preset.MAX_EFFECTIVE_BALANCE_ELECTRA / unit;
 const half_increments = max_increments / 2;
 
-const prefix = "fork_choice.gloas_votes.";
+const prefix = "fork_choice.gloas.votes.";
 const small_tree = "Gloas, block 1 on the anchor, block 2 on block 1's full node, block 3 on its empty node, all older than the previous slot, no proposer boost, ";
 const siblings = "Gloas, sibling blocks 1 and 2 on the anchor with block 1's payload delivered, both older than the previous slot, no proposer boost, ";
 

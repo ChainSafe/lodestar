@@ -1,5 +1,5 @@
 const p = @import("proof");
-const tree = @import("gloas_tree.zig");
+const tree = @import("tree.zig");
 
 fn choice(comptime name: []const u8, comptime last: u8) u8 {
     return @intCast(tree.choose(name, @as(u32, last) + 1));
@@ -8,7 +8,7 @@ const Tree = tree.Tree;
 const Node = tree.Node;
 const t = tree.t;
 
-const prefix = "fork_choice.gloas_invalid_head.";
+const prefix = "fork_choice.gloas.invalid_head.";
 const invalid_domain = "The engine reports INVALID for one payload with a null latest valid hash. ";
 const head_domain_end = "No proposer boost. All blocks viable and older than the previous slot.";
 
