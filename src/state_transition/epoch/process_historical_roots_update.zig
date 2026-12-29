@@ -19,7 +19,7 @@ pub fn processHistoricalRootsUpdate(
         var root: Root = undefined;
         // HistoricalBatchRoots = Non-spec'ed helper type to allow efficient hashing in epoch transition.
         // This type is like a 'Header' of HistoricalBatch where its fields are hashed.
-        try types.phase0.HistoricalBatchRoots.hashTreeRoot(&.{
+        try types.phase0.HistoricalBatchRoots.value.hashTreeRoot(&.{
             .block_roots = block_roots.*,
             .state_roots = state_roots.*,
         }, &root);

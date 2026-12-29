@@ -1,5 +1,5 @@
 //! Execution block hash of a consensus `ExecutionPayload`: keccak256 of the
-//! RLP-encoded execution block header, bellatrix through heze.
+//! RLP-encoded execution block header, bellatrix through izar.
 //!
 //! Inputs are SSZ serializations, read in place at the field offsets of the
 //! consensus types. The header field order follows `class Header` in
@@ -8,6 +8,7 @@
 //! Nothing here allocates. Transactions are hashed in place.
 
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const ForkSeq = @import("config").ForkSeq;
 const ForkTypes = @import("fork_types").ForkTypes;
 const Withdrawal = @import("consensus_types").capella.Withdrawal;
@@ -103,25 +104,20 @@ pub fn computeBlockHash(
     if (payload.len < layout.fixed_end) return error.InvalidPayload;
 
     // Variable fields in serialization order, each ending where the next begins
-    var bounds: [5]usize = undefined;
-    var bounds_len: usize = 0;
-    bounds[bounds_len] = readU32(payload, layout.extra_data);
-    bounds_len += 1;
-    bounds[bounds_len] = readU32(payload, layout.transactions);
-    bounds_len += 1;
+    var offsets: BoundedArray(usize, 5) = .{};
+    offsets.appendAssumeCapacity(readU32(payload, layout.extra_data));
+    offsets.appendAssumeCapacity(readU32(payload, layout.transactions));
     if (fork.gte(.capella)) {
-        bounds[bounds_len] = readU32(payload, layout.withdrawals.?);
-        bounds_len += 1;
+        offsets.appendAssumeCapacity(readU32(payload, layout.withdrawals.?));
     }
     if (fork.gte(.gloas)) {
-        bounds[bounds_len] = readU32(payload, layout.block_access_list.?);
-        bounds_len += 1;
+        offsets.appendAssumeCapacity(readU32(payload, layout.block_access_list.?));
     }
-    bounds[bounds_len] = payload.len;
-    bounds_len += 1;
+    offsets.appendAssumeCapacity(payload.len);
 
+    const bounds = offsets.constSlice();
     if (bounds[0] != layout.fixed_end) return error.InvalidPayload;
-    for (bounds[0 .. bounds_len - 1], bounds[1..bounds_len]) |start, end| {
+    for (bounds[0 .. bounds.len - 1], bounds[1..]) |start, end| {
         if (start > end) return error.InvalidPayload;
     }
 

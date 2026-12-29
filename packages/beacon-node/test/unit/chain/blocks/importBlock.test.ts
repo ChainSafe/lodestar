@@ -43,13 +43,13 @@ describe("chain / blocks / importBlock", () => {
     const chain = {
       config,
       forkChoice,
+      checkpointBalancesCache: {processState: vi.fn()},
       logger: getMockedLogger(),
       clock: {secFromSlot: vi.fn().mockReturnValue(0), msFromSlot: vi.fn().mockReturnValue(0)},
       unfinalizedBlockWrites: {
         waitForSpace: vi.fn().mockResolvedValue(undefined),
         push: vi.fn().mockResolvedValue(undefined),
       },
-      checkpointBalancesCache: {processState: vi.fn()},
     } as unknown as BeaconChain;
 
     const fullyVerifiedBlock: FullyVerifiedBlock = {

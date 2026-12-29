@@ -33,6 +33,10 @@ describe("NativeForkChoice / onBlock payload errors", () => {
     isExecutionEnabled: () => true,
     currentJustifiedCheckpoint: genesisCheckpoint,
     finalizedCheckpoint: genesisCheckpoint,
+    computeUnrealizedCheckpoints: () => ({
+      justifiedCheckpoint: genesisCheckpoint,
+      finalizedCheckpoint: genesisCheckpoint,
+    }),
     getBlockRootAtSlot: () => genesisRoot,
     validatorCount: VALIDATOR_COUNT,
   } as unknown as IBeaconStateView;

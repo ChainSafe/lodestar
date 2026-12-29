@@ -16,7 +16,6 @@ const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
 const c = @import("constants");
 const RootCache = @import("../cache/root_cache.zig").RootCache;
 const validateAttestation = @import("./process_attestation_phase0.zig").validateAttestation;
-const MAX_AGGREGATION_BITS = @import("./process_attestation_phase0.zig").MAX_AGGREGATION_BITS;
 const getAttestationWithIndicesSignatureSet = @import("../signature_sets/indexed_attestation.zig").getAttestationWithIndicesSignatureSet;
 const validateAggregatedSignatureSet = @import("../utils/signature_sets.zig").validateAggregatedSignatureSet;
 const getBeaconProposer = @import("../cache/get_beacon_proposer.zig").getBeaconProposer;
@@ -74,10 +73,8 @@ pub fn processAttestationsAltair(
     for (attestations) |*attestation| {
         max_bit_len = @max(max_bit_len, attestation.aggregation_bits.bit_len);
     }
-    // Gloas aggregation bits have no SSZ limit; validateAttestation rejects longer ones before use.
-    const buffer_len = @min(max_bit_len, MAX_AGGREGATION_BITS);
 
-    const attesting_indices_buffer = try allocator.alloc(ValidatorIndex, buffer_len);
+    const attesting_indices_buffer = try allocator.alloc(ValidatorIndex, max_bit_len);
     defer allocator.free(attesting_indices_buffer);
 
     var current_participation = try (try state.currentEpochParticipation()).editor();
@@ -178,7 +175,7 @@ pub fn processAttestationsAltair(
         for (payment_weight, 0..) |weight, i| {
             if (weight == 0) continue;
             var payment: ForkTypes(fork).BuilderPendingPayment.Type = undefined;
-            try payments.getValue(undefined, i, &payment);
+            try payments.getValue(i, &payment);
             if (payment.withdrawal.amount > 0) {
                 payment.weight += weight * preset.EFFECTIVE_BALANCE_INCREMENT;
                 try payments.setValue(i, &payment);

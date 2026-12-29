@@ -21,7 +21,7 @@ export const testData: GenericServerTestCases<Endpoints> = {
   },
   getForkSchedule: {
     args: undefined,
-    res: {data: [ssz.phase0.Fork.defaultValue()]},
+    res: {data: [ssz.phase0.Fork.defaultValue(), {...ssz.phase0.Fork.defaultValue(), epoch: Infinity}]},
   },
   getSpec: {
     args: undefined,

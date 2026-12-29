@@ -1,9 +1,9 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {SerializedList} from "@chainsafe/ssz";
-import {createChainForkConfig} from "@lodestar/config";
+import {createChainForkConfig, defaultChainConfig} from "@lodestar/config";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {ForkName} from "@lodestar/params";
-import {gloas, ssz} from "@lodestar/types";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {DataColumnSidecar, SignedBeaconBlock, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {BlockInputColumns} from "../../../src/chain/blocks/blockInput/index.js";
 import {BlockInputSource} from "../../../src/chain/blocks/blockInput/types.js";
@@ -69,6 +69,7 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
     const out = [];
     try {
       for await (const {slot, envelopeBytes} of reconstructExecutionPayloadEnvelopesByRange(
+        config,
         db,
         executionEngine,
         logger,
@@ -117,7 +118,10 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
     }
     // all three slots fit in one batch → a single EL round-trip with all three hashes
     expect(getPayloadBodiesByHashV2).toHaveBeenCalledTimes(1);
-    expect(getPayloadBodiesByHashV2).toHaveBeenCalledWith(fulls.map((f) => toRootHex(f.message.payload.blockHash)));
+    expect(getPayloadBodiesByHashV2).toHaveBeenCalledWith(
+      fulls.map((f) => toRootHex(f.message.payload.blockHash)),
+      ForkName.gloas
+    );
   });
 
   it("chunks EL fetches at MAX_BODIES_PER_REQUEST (32), not one per slot", async () => {
@@ -225,6 +229,7 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
     let err: unknown = null;
     try {
       for await (const {slot} of reconstructExecutionPayloadEnvelopesByRange(
+        config,
         db,
         executionEngine,
         logger,
@@ -261,7 +266,9 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
     getPayloadBodiesByHashV2.mockResolvedValue([
       {...bodyOf(full), transactions: SerializedList.fromArray([Uint8Array.from([0xff])])},
     ]);
-    const [result] = await reconstructExecutionPayloadEnvelopes(executionEngine, null, [toSignedHeaderEnvelope(full)]);
+    const [result] = await reconstructExecutionPayloadEnvelopes(config, executionEngine, null, [
+      toSignedHeaderEnvelope(full),
+    ]);
     if (!isRebuildMiss(result) || result.reason !== "mismatch") throw Error("expected a mismatch miss");
     expect(result.slot).toBe(10);
     expect(result.error.type.code).toBe(EnvelopeReconstructionErrorCode.BODY_ROOT_MISMATCH);
@@ -270,14 +277,127 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
   it("reports an unavailable miss carrying BODY_UNAVAILABLE on the batch getter path when the EL cannot serve the bodies", async () => {
     const full = await seed(10);
     getPayloadBodiesByHashV2.mockResolvedValue([null]);
-    const [result] = await reconstructExecutionPayloadEnvelopes(executionEngine, null, [toSignedHeaderEnvelope(full)]);
+    const [result] = await reconstructExecutionPayloadEnvelopes(config, executionEngine, null, [
+      toSignedHeaderEnvelope(full),
+    ]);
     if (!isRebuildMiss(result) || result.reason !== "unavailable") throw Error("expected an unavailable miss");
     expect(result.slot).toBe(10);
     expect(result.error.type.code).toBe(EnvelopeReconstructionErrorCode.BODY_UNAVAILABLE);
   });
+
+  it("requests the bodies of each fork separately and keeps the input order", async () => {
+    const hezeConfig = createChainForkConfig({GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 1});
+    const slots = [SLOTS_PER_EPOCH - 1, SLOTS_PER_EPOCH, SLOTS_PER_EPOCH - 2, SLOTS_PER_EPOCH + 1];
+    const fulls = slots.map((slot) => generateSignedExecutionPayloadEnvelope(slot));
+    const hashOf = (full: gloas.SignedExecutionPayloadEnvelope): string => toRootHex(full.message.payload.blockHash);
+    elServes(fulls);
+
+    const rebuilt = await reconstructExecutionPayloadEnvelopes(
+      hezeConfig,
+      executionEngine,
+      null,
+      fulls.map((full) => toSignedHeaderEnvelope(full))
+    );
+
+    expect(getPayloadBodiesByHashV2.mock.calls).toEqual([
+      [[hashOf(fulls[0]), hashOf(fulls[2])], ForkName.gloas],
+      [[hashOf(fulls[1]), hashOf(fulls[3])], ForkName.heze],
+    ]);
+    for (const [i, result] of rebuilt.entries()) {
+      if (isRebuildMiss(result)) throw Error(`unexpected miss at slot ${slots[i]}`);
+      expect(ssz.gloas.SignedExecutionPayloadEnvelope.equals(result, fulls[i])).toBe(true);
+    }
+  });
 });
 
 describe("getDataColumnSidecarsFromExecution", () => {
+  const config = createChainForkConfig({
+    ...defaultChainConfig,
+    ALTAIR_FORK_EPOCH: 0,
+    BELLATRIX_FORK_EPOCH: 0,
+    CAPELLA_FORK_EPOCH: 0,
+    DENEB_FORK_EPOCH: 0,
+    ELECTRA_FORK_EPOCH: 0,
+    FULU_FORK_EPOCH: 0,
+  });
+  const cell = (blob: number, column: number): Uint8Array => new Uint8Array(2048).fill(blob * 100 + column);
+  const proof = (blob: number, column: number): Uint8Array => new Uint8Array(48).fill(blob * 100 + column);
+
+  function createBlockInput(): BlockInputColumns {
+    const block = ssz.fulu.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    block.message.body.blobKzgCommitments = [new Uint8Array(48), new Uint8Array(48).fill(1)];
+    return BlockInputColumns.createFromBlock({
+      block: block as SignedBeaconBlock<typeof ForkName.fulu>,
+      blockRootHex: toRootHex(ssz.fulu.BeaconBlock.hashTreeRoot(block.message)),
+      forkName: ForkName.fulu,
+      daOutOfRange: false,
+      seenTimestampSec: 0,
+      source: BlockInputSource.gossip,
+      sampledColumns: [70, 3],
+      custodyColumns: [70, 3],
+    });
+  }
+
+  function cellsOf(columns: number[], missing?: {blob: number; column: number}) {
+    return [0, 1].map((blob) => ({
+      cells: columns.map((column) => (missing?.blob === blob && missing.column === column ? null : cell(blob, column))),
+      proofs: columns.map((column) =>
+        missing?.blob === blob && missing.column === column ? null : proof(blob, column)
+      ),
+    }));
+  }
+
+  it("builds the missing sampled columns from getBlobsV4 cells", async () => {
+    const getBlobs = vi.fn();
+    const getBlobsV4 = vi.fn(async (_hashes: Uint8Array[], columns: number[]) => cellsOf(columns));
+    const executionEngine = {getBlobs, getBlobsV4, supportsGetBlobsV4: () => true} as unknown as IExecutionEngine;
+    const emitter = new ChainEventEmitter();
+    const published: DataColumnSidecar[] = [];
+    emitter.on(ChainEvent.publishDataColumns, (sidecars) => published.push(...sidecars));
+    const input = createBlockInput();
+
+    const result = await getDataColumnSidecarsFromExecution(
+      config,
+      executionEngine,
+      emitter,
+      new SeenDataColumnSidecars(),
+      input,
+      null
+    );
+
+    expect(result).toBe(DataColumnEngineResult.SuccessResolved);
+    expect(getBlobs).not.toHaveBeenCalled();
+    expect(getBlobsV4).toHaveBeenCalledWith(input.getVersionedHashes(), [3, 70]);
+    expect(published.map((sidecar) => sidecar.index)).toEqual([3, 70]);
+    expect(input.hasAllData()).toBe(true);
+    for (const column of [3, 70]) {
+      const sidecar = input.getColumn(column);
+      expect(sidecar?.column).toEqual([cell(0, column), cell(1, column)]);
+      expect(sidecar?.kzgProofs).toEqual([proof(0, column), proof(1, column)]);
+    }
+  });
+
+  it("treats a missing cell as a miss", async () => {
+    const getBlobsV4 = vi.fn(async (_hashes: Uint8Array[], columns: number[]) =>
+      cellsOf(columns, {blob: 1, column: 70})
+    );
+    const executionEngine = {getBlobsV4, supportsGetBlobsV4: () => true} as unknown as IExecutionEngine;
+    const input = createBlockInput();
+
+    const result = await getDataColumnSidecarsFromExecution(
+      config,
+      executionEngine,
+      new ChainEventEmitter(),
+      new SeenDataColumnSidecars(),
+      input,
+      null
+    );
+
+    expect(result).toBe(DataColumnEngineResult.NullResponse);
+    expect(input.hasColumn(3)).toBe(false);
+  });
+
   it("records the columns of a fulu block for the repeat proposal check", async () => {
     const {block, blobs, columnSidecars, rootHex} = generateBlockWithColumnSidecars({
       forkName: ForkName.fulu,
@@ -305,7 +425,7 @@ describe("getDataColumnSidecarsFromExecution", () => {
 
     const result = await getDataColumnSidecarsFromExecution(
       columnsConfig,
-      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      {getBlobs: async () => blobsAndProofs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
       new ChainEventEmitter(),
       seenDataColumnSidecars,
       input,
@@ -356,7 +476,7 @@ describe("getDataColumnSidecarsFromExecution", () => {
 
     const result = await getDataColumnSidecarsFromExecution(
       columnsConfig,
-      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      {getBlobs: async () => blobsAndProofs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
       emitter,
       seenDataColumnSidecars,
       input,
@@ -403,7 +523,7 @@ describe("getDataColumnSidecarsFromExecution", () => {
 
     const result = await getDataColumnSidecarsFromExecution(
       columnsConfig,
-      {getBlobs: async () => blobsAndProofs} as unknown as Pick<IExecutionEngine, "getBlobs">,
+      {getBlobs: async () => blobsAndProofs, supportsGetBlobsV4: () => false} as unknown as IExecutionEngine,
       emitter,
       seenDataColumnSidecars,
       input,

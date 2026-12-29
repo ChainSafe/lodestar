@@ -5,7 +5,7 @@ import {
   getExecutionPayloadEnvelopeSignatureSet,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {gloas, ssz} from "@lodestar/types";
+import {SignedExecutionPayloadEnvelope, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {computeExecutionBlockHash} from "../../execution/engine/blockHash.js";
 import {
@@ -20,22 +20,23 @@ import {PayloadEnvelopeInput} from "../seenCache/seenPayloadEnvelopeInput.js";
 
 export async function validateApiExecutionPayloadEnvelope(
   chain: IBeaconChain,
-  executionPayloadEnvelope: gloas.SignedExecutionPayloadEnvelope
+  executionPayloadEnvelope: SignedExecutionPayloadEnvelope
 ): Promise<void> {
   return validateExecutionPayloadEnvelope(chain, executionPayloadEnvelope);
 }
 
 export async function validateGossipExecutionPayloadEnvelope(
   chain: IBeaconChain,
-  executionPayloadEnvelope: gloas.SignedExecutionPayloadEnvelope
+  executionPayloadEnvelope: SignedExecutionPayloadEnvelope
 ): Promise<void> {
   return validateExecutionPayloadEnvelope(chain, executionPayloadEnvelope);
 }
 
 /**
  * Applies the transaction count check to the serialized envelope so that an oversized envelope is dropped
- * before it is deserialized. Defers to validateGossipExecutionPayloadEnvelope if the data is malformed
- * or the block is not known.
+ * before it is deserialized. Ignores the envelope if the payload input of its block is no longer cached,
+ * as validateGossipExecutionPayloadEnvelope would after deserializing it. Defers to
+ * validateGossipExecutionPayloadEnvelope if the data is malformed or the block is not known.
  */
 export function validateGossipExecutionPayloadEnvelopeSerialized(
   chain: IBeaconChain,
@@ -49,9 +50,16 @@ export function validateGossipExecutionPayloadEnvelopeSerialized(
   }
 
   const block = chain.forkChoice.getBlockHexDefaultStatus(blockRootHex);
-  const payloadInput = chain.seenPayloadEnvelopeInputCache.get(blockRootHex);
-  if (!block || !payloadInput) {
+  if (!block) {
     return;
+  }
+
+  const payloadInput = chain.seenPayloadEnvelopeInputCache.get(blockRootHex);
+  if (!payloadInput) {
+    throw new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
+      code: ExecutionPayloadEnvelopeErrorCode.PAYLOAD_ENVELOPE_INPUT_MISSING,
+      blockRoot: blockRootHex,
+    });
   }
 
   const maxTransactionCount = getMaxTransactionCount(chain, block, payloadInput);
@@ -68,7 +76,7 @@ export function validateGossipExecutionPayloadEnvelopeSerialized(
 
 async function validateExecutionPayloadEnvelope(
   chain: IBeaconChain,
-  executionPayloadEnvelope: gloas.SignedExecutionPayloadEnvelope
+  executionPayloadEnvelope: SignedExecutionPayloadEnvelope
 ): Promise<void> {
   const envelope = executionPayloadEnvelope.message;
   const {payload} = envelope;
@@ -189,7 +197,8 @@ async function validateExecutionPayloadEnvelope(
   }
 
   // [REJECT] `hash_tree_root(envelope.execution_requests) == bid.execution_requests_root`
-  const requestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(envelope.executionRequests);
+  const requestsType = chain.config.getPostGloasForkTypes(payload.slotNumber).ExecutionRequests;
+  const requestsRoot = requestsType.hashTreeRoot(envelope.executionRequests);
   if (!byteArrayEquals(requestsRoot, bid.executionRequestsRoot)) {
     throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
       code: ExecutionPayloadEnvelopeErrorCode.EXECUTION_REQUESTS_ROOT_MISMATCH,

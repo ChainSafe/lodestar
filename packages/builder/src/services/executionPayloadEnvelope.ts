@@ -1,5 +1,6 @@
-import type {BuilderIndex, RootHex, Slot, deneb, gloas} from "@lodestar/types";
-import {ssz} from "@lodestar/types";
+import {ForkName, ForkPostGloas} from "@lodestar/params";
+import type {BuilderIndex, ExecutionPayloadEnvelope, RootHex, Slot, deneb, gloas} from "@lodestar/types";
+import {ssz, sszTypesFor} from "@lodestar/types";
 import {LodestarError, byteArrayEquals, fromHex, toRootHex} from "@lodestar/utils";
 import type {StoredPayload} from "./payloadStore.js";
 
@@ -8,10 +9,11 @@ export type ExecutionPayloadEnvelopeInput = {
   builderIndex: BuilderIndex;
   selectedBid: gloas.ExecutionPayloadBid;
   storedPayload: StoredPayload;
+  fork?: ForkPostGloas;
 };
 
 export type ExecutionPayloadEnvelopeContents = {
-  envelope: gloas.ExecutionPayloadEnvelope;
+  envelope: ExecutionPayloadEnvelope;
   kzgProofs: deneb.KZGProofs;
   blobs: deneb.Blobs;
 };
@@ -67,6 +69,7 @@ export function createExecutionPayloadEnvelopeContents({
   builderIndex,
   selectedBid,
   storedPayload,
+  fork = ForkName.gloas,
 }: ExecutionPayloadEnvelopeInput): ExecutionPayloadEnvelopeContents {
   if (builderIndex !== selectedBid.builderIndex) {
     throw new ExecutionPayloadEnvelopeError({
@@ -133,7 +136,7 @@ export function createExecutionPayloadEnvelopeContents({
     throw new ExecutionPayloadEnvelopeError({code: ExecutionPayloadEnvelopeErrorCode.BLOB_KZG_COMMITMENTS_MISMATCH});
   }
 
-  const executionRequestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(payload.executionRequests);
+  const executionRequestsRoot = sszTypesFor(fork).ExecutionRequests.hashTreeRoot(payload.executionRequests);
   if (!byteArrayEquals(executionRequestsRoot, selectedBid.executionRequestsRoot)) {
     throw new ExecutionPayloadEnvelopeError({
       code: ExecutionPayloadEnvelopeErrorCode.EXECUTION_REQUESTS_ROOT_MISMATCH,

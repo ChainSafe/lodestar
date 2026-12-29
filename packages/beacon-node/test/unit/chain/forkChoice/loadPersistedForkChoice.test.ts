@@ -126,6 +126,7 @@ describe("loadPersistedForkChoice", () => {
       justified: {checkpoint: checkpointA, balances},
       unrealizedJustified: {checkpoint: checkpointA, balances},
       finalized: checkpointA,
+      finalizedBlockDependentRoots: null,
       unrealizedFinalized: checkpointA,
       equivocatingIndices: [],
       nodes: [

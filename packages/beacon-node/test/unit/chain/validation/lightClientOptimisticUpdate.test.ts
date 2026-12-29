@@ -9,7 +9,6 @@ import {validateLightClientOptimisticUpdate} from "../../../../src/chain/validat
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 
 describe("Light Client Optimistic Update validation", () => {
-  const afterEachCallbacks: (() => Promise<void> | void)[] = [];
   const config = createChainForkConfig({
     ...defaultChainConfig,
     ALTAIR_FORK_EPOCH: 1,
@@ -22,122 +21,80 @@ describe("Light Client Optimistic Update validation", () => {
     vi.setSystemTime(0);
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.clearAllTimers();
-    while (afterEachCallbacks.length > 0) {
-      const callback = afterEachCallbacks.pop();
-      if (callback) await callback();
-    }
   });
 
   function mockChain(): RequiredSelective<IBeaconChain, "lightClientServer"> {
     const chain = getMockedBeaconChain({config});
-    vi.spyOn(chain.lightClientServer, "getOptimisticUpdate");
+    // newer than all previously forwarded optimistic updates
+    vi.spyOn(chain.lightClientServer, "isOptimisticUpdateNewerThanForwarded").mockReturnValue(true);
+    // not received too early
+    vi.spyOn(chain.clock, "msFromSlot").mockReturnValue(config.getSyncMessageDueMs(ForkName.altair) + 1000);
     return chain;
   }
 
-  it("should return invalid - optimistic update already forwarded", async () => {
-    const lightclientOptimisticUpdate: altair.LightClientOptimisticUpdate =
-      ssz.altair.LightClientOptimisticUpdate.defaultValue();
+  function optimisticUpdate(attestedSlot: number): altair.LightClientOptimisticUpdate {
+    const update = ssz.altair.LightClientOptimisticUpdate.defaultValue();
+    update.attestedHeader.beacon.slot = attestedSlot;
+    update.signatureSlot = attestedSlot + 1;
+    return update;
+  }
 
-    lightclientOptimisticUpdate.attestedHeader.beacon.slot = 2;
-
+  it("should return invalid - optimistic update already forwarded", () => {
+    const gossipedUpdate = optimisticUpdate(2);
     const chain = mockChain();
-    vi.spyOn(chain.lightClientServer, "getOptimisticUpdate").mockImplementation(() => {
-      const defaultValue = ssz.altair.LightClientOptimisticUpdate.defaultValue();
-      // make the local slot higher than gossiped
-      defaultValue.attestedHeader.beacon.slot = lightclientOptimisticUpdate.attestedHeader.beacon.slot + 1;
-      return defaultValue;
-    });
+    vi.spyOn(chain.lightClientServer, "isOptimisticUpdateNewerThanForwarded").mockReturnValue(false);
+    vi.spyOn(chain.lightClientServer, "getOptimisticUpdate").mockReturnValue(gossipedUpdate);
 
-    expect(() => {
-      validateLightClientOptimisticUpdate(config, chain, lightclientOptimisticUpdate);
-    }).toThrow(LightClientErrorCode.OPTIMISTIC_UPDATE_ALREADY_FORWARDED);
+    expect(() => validateLightClientOptimisticUpdate(config, chain, gossipedUpdate)).toThrow(
+      LightClientErrorCode.OPTIMISTIC_UPDATE_ALREADY_FORWARDED
+    );
+    expect(chain.lightClientServer.onOptimisticUpdateForwarded).not.toHaveBeenCalled();
   });
 
-  it("should return invalid - optimistic update received too early", async () => {
-    const lightclientOptimisticUpdate: altair.LightClientOptimisticUpdate =
-      ssz.altair.LightClientOptimisticUpdate.defaultValue();
-    lightclientOptimisticUpdate.attestedHeader.beacon.slot = 2;
-    lightclientOptimisticUpdate.signatureSlot = 4;
-
+  it("should return invalid - optimistic update received too early", () => {
+    const gossipedUpdate = optimisticUpdate(2);
     const chain = mockChain();
-    const defaultValue = ssz.altair.LightClientOptimisticUpdate.defaultValue();
-    defaultValue.attestedHeader.beacon.slot = 1;
-    vi.spyOn(chain.lightClientServer, "getOptimisticUpdate").mockReturnValue(defaultValue);
-
-    // make update too early
+    vi.spyOn(chain.lightClientServer, "getOptimisticUpdate").mockReturnValue(gossipedUpdate);
     vi.spyOn(chain.clock, "msFromSlot").mockReturnValue(0);
 
-    expect(() => {
-      validateLightClientOptimisticUpdate(config, chain, lightclientOptimisticUpdate);
-    }).toThrow(LightClientErrorCode.OPTIMISTIC_UPDATE_RECEIVED_TOO_EARLY);
+    expect(() => validateLightClientOptimisticUpdate(config, chain, gossipedUpdate)).toThrow(
+      LightClientErrorCode.OPTIMISTIC_UPDATE_RECEIVED_TOO_EARLY
+    );
   });
 
-  it("should return invalid - optimistic update not matching local", async () => {
-    const lightclientOptimisticUpdate: altair.LightClientOptimisticUpdate =
-      ssz.altair.LightClientOptimisticUpdate.defaultValue();
-    lightclientOptimisticUpdate.attestedHeader.beacon.slot = 42;
-
+  it("should return invalid - optimistic update not matching local", () => {
+    const gossipedUpdate = optimisticUpdate(42);
     const chain = mockChain();
+    vi.spyOn(chain.lightClientServer, "getOptimisticUpdate").mockReturnValue(optimisticUpdate(1));
 
-    // make update not too early
-    vi.spyOn(chain.clock, "msFromSlot").mockReturnValue(config.getSyncMessageDueMs(ForkName.altair) + 1000);
-
-    // make lightclientserver return another update with different value from gossiped
-    chain.lightClientServer.getOptimisticUpdate = () => {
-      const defaultValue = ssz.altair.LightClientOptimisticUpdate.defaultValue();
-      defaultValue.attestedHeader.beacon.slot = 1;
-      return defaultValue;
-    };
-
-    expect(() => {
-      validateLightClientOptimisticUpdate(config, chain, lightclientOptimisticUpdate);
-    }).toThrow(LightClientErrorCode.OPTIMISTIC_UPDATE_NOT_MATCHING_LOCAL);
+    expect(() => validateLightClientOptimisticUpdate(config, chain, gossipedUpdate)).toThrow(
+      LightClientErrorCode.OPTIMISTIC_UPDATE_NOT_MATCHING_LOCAL
+    );
+    expect(chain.lightClientServer.onOptimisticUpdateForwarded).not.toHaveBeenCalled();
   });
 
-  it("should return invalid - not matching local when no local optimistic update yet", async () => {
-    const lightclientOptimisticUpdate: altair.LightClientOptimisticUpdate =
-      ssz.altair.LightClientOptimisticUpdate.defaultValue();
-    lightclientOptimisticUpdate.attestedHeader.beacon.slot = 42;
-
+  it("should return invalid - not matching local when no local optimistic update yet", () => {
+    const gossipedUpdate = optimisticUpdate(42);
     const chain = mockChain();
-    chain.lightClientServer.getOptimisticUpdate = () => ssz.altair.LightClientOptimisticUpdate.defaultValue();
+    vi.spyOn(chain.lightClientServer, "getOptimisticUpdate").mockReturnValue(null);
 
-    // make update not too early
-    vi.spyOn(chain.clock, "msFromSlot").mockReturnValue(config.getSyncMessageDueMs(ForkName.altair) + 1000);
-
-    // chain getOptimisticUpdate not mocked.
-    // localOptimisticUpdate will be null
-    // latestForwardedOptimisticSlot will be -1
-    expect(() => {
-      validateLightClientOptimisticUpdate(config, chain, lightclientOptimisticUpdate);
-    }).toThrow(LightClientErrorCode.OPTIMISTIC_UPDATE_NOT_MATCHING_LOCAL);
+    expect(() => validateLightClientOptimisticUpdate(config, chain, gossipedUpdate)).toThrow(
+      LightClientErrorCode.OPTIMISTIC_UPDATE_NOT_MATCHING_LOCAL
+    );
   });
 
-  it("should not throw for valid update", async () => {
-    const lightclientOptimisticUpdate: altair.LightClientOptimisticUpdate =
-      ssz.altair.LightClientOptimisticUpdate.defaultValue();
+  it("should accept an update equal to the local one and record it as forwarded", () => {
+    const gossipedUpdate = optimisticUpdate(64);
     const chain = mockChain();
+    // A separate but equal instance, as the gossiped update is deserialized from the network
+    vi.spyOn(chain.lightClientServer, "getOptimisticUpdate").mockReturnValue(
+      ssz.altair.LightClientOptimisticUpdate.clone(gossipedUpdate)
+    );
 
-    // satisfy:
-    // No other optimistic_update with a lower or equal attested_header.beacon.slot was already forwarded on the network
-    lightclientOptimisticUpdate.attestedHeader.beacon.slot = 2;
-
-    // satisfy:
-    // [IGNORE] The optimistic_update is received after the block at `signature_slot` was given enough time to propagate
-    // through the network -- i.e. validate that `get_sync_message_due_ms(epoch)` milliseconds
-    // (with a `MAXIMUM_GOSSIP_CLOCK_DISPARITY` allowance) has transpired since the start of `signature_slot`.
-    vi.spyOn(chain.clock, "msFromSlot").mockReturnValue(config.getSyncMessageDueMs(ForkName.altair) + 1000);
-
-    // satisfy:
-    // [IGNORE] The received optimistic_update matches the locally computed one exactly
-    chain.lightClientServer.getOptimisticUpdate = () => {
-      return lightclientOptimisticUpdate;
-    };
-
-    expect(() => {
-      validateLightClientOptimisticUpdate(config, chain, lightclientOptimisticUpdate);
-    }).not.toThrow("Expected validateLightclientOptimisticUpdate not to throw");
+    expect(() => validateLightClientOptimisticUpdate(config, chain, gossipedUpdate)).not.toThrow();
+    expect(chain.lightClientServer.isOptimisticUpdateNewerThanForwarded).toHaveBeenCalledWith(gossipedUpdate);
+    expect(chain.lightClientServer.onOptimisticUpdateForwarded).toHaveBeenCalledWith(gossipedUpdate);
   });
 });

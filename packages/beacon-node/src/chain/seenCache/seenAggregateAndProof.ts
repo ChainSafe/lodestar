@@ -55,10 +55,8 @@ export class SeenAggregatedAttestations {
     attDataRoot: RootHex,
     aggregationBits: BitArray
   ): boolean {
-    const seenAggregationInfoArr = this.aggregateRootsByEpoch
-      .getOrDefault(targetEpoch)
-      .getOrDefault(committeeIndex)
-      .getOrDefault(attDataRoot);
+    const seenAggregationInfoArr =
+      this.aggregateRootsByEpoch.get(targetEpoch)?.get(committeeIndex)?.get(attDataRoot) ?? [];
     this.metrics?.seenCache.aggregatedAttestations.isKnownCalls.inc();
 
     for (let i = 0; i < seenAggregationInfoArr.length; i++) {

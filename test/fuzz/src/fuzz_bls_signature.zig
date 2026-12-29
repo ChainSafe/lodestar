@@ -1,6 +1,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const bls = @import("bls");
+pub const panic = @import("panic.zig").panic;
 
 const Signature = bls.Signature;
 

@@ -968,7 +968,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Rate of engine_getBlobsV2 requests sent and responses received (req/s)",
+      "description": "Requests and complete responses per second. A complete V2 response contains every requested blob. A complete V4 response contains every requested cell.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1004,7 +1004,6 @@
               "mode": "off"
             }
           },
-          "decimals": 0,
           "mappings": [],
           "unit": "ops"
         },
@@ -1044,7 +1043,7 @@
           "format": "time_series",
           "interval": "",
           "intervalFactor": 1,
-          "legendFormat": "requests",
+          "legendFormat": "v2 requests",
           "range": true,
           "refId": "A"
         },
@@ -1054,16 +1053,47 @@
             "uid": "${DS_PROMETHEUS}"
           },
           "editorMode": "code",
+          "exemplar": false,
           "expr": "rate(beacon_engine_getBlobsV2_responses_total[$rate_interval])",
           "hide": false,
           "instant": false,
           "interval": "",
-          "legendFormat": "responses",
+          "legendFormat": "v2 complete responses",
           "range": true,
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "exemplar": false,
+          "expr": "rate(beacon_engine_getBlobsV4_requests_total[$rate_interval])",
+          "format": "time_series",
+          "interval": "",
+          "intervalFactor": 1,
+          "legendFormat": "v4 requests",
+          "range": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "exemplar": false,
+          "expr": "rate(beacon_engine_getBlobsV4_responses_total[$rate_interval])",
+          "hide": false,
+          "instant": false,
+          "interval": "",
+          "legendFormat": "v4 complete responses",
+          "range": true,
+          "refId": "D"
         }
       ],
-      "title": "engine_getBlobsV2 requests & responses",
+      "title": "engine_getBlobs requests & responses",
       "type": "timeseries"
     },
     {
@@ -1071,7 +1101,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Duration of engine_getBlobsV2 requests",
+      "description": "Duration of engine_getBlobsV2 and engine_getBlobsV4 requests",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1124,7 +1154,7 @@
           "calcs": [],
           "displayMode": "list",
           "placement": "bottom",
-          "showLegend": false
+          "showLegend": true
         },
         "tooltip": {
           "hideZeros": false,
@@ -1142,12 +1172,24 @@
           "editorMode": "code",
           "expr": "histogram_quantile(0.99, rate(beacon_engine_getBlobsV2_request_duration_seconds_bucket[$rate_interval]))",
           "interval": "",
-          "legendFormat": "p99",
+          "legendFormat": "v2 p99",
           "range": true,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, rate(beacon_engine_getBlobsV4_request_duration_seconds_bucket[$rate_interval]))",
+          "interval": "",
+          "legendFormat": "v4 p99",
+          "range": true,
+          "refId": "B"
         }
       ],
-      "title": "Duration of engine_getBlobsV2 requests (p99)",
+      "title": "Duration of engine_getBlobs requests (p99)",
       "type": "timeseries"
     },
     {
@@ -1155,7 +1197,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Percentage of engine_getBlobsV2 requests that did not receive a successful (not null) response",
+      "description": "Percentage of engine_getBlobsV2 and engine_getBlobsV4 requests that did not receive a complete response",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1210,7 +1252,7 @@
           "calcs": [],
           "displayMode": "list",
           "placement": "bottom",
-          "showLegend": false
+          "showLegend": true
         },
         "tooltip": {
           "hideZeros": false,
@@ -1227,16 +1269,31 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "(rate(beacon_engine_getBlobsV2_requests_total[$rate_interval])-rate(beacon_engine_getBlobsV2_responses_total[$rate_interval])) / clamp_min(rate(beacon_engine_getBlobsV2_requests_total[$rate_interval]), 1)* 100",
+          "expr": "100 * clamp_min(1 - rate(beacon_engine_getBlobsV2_responses_total[$rate_interval]) / (rate(beacon_engine_getBlobsV2_requests_total[$rate_interval]) > 0), 0)",
           "format": "time_series",
           "interval": "",
           "intervalFactor": 1,
+          "legendFormat": "v2 unsuccessful %",
           "range": true,
-          "refId": "A",
-          "legendFormat": "unsuccessful %"
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_PROMETHEUS}"
+          },
+          "editorMode": "code",
+          "exemplar": false,
+          "expr": "100 * clamp_min(1 - rate(beacon_engine_getBlobsV4_responses_total[$rate_interval]) / (rate(beacon_engine_getBlobsV4_requests_total[$rate_interval]) > 0), 0)",
+          "format": "time_series",
+          "interval": "",
+          "intervalFactor": 1,
+          "legendFormat": "v4 unsuccessful %",
+          "range": true,
+          "refId": "B"
         }
       ],
-      "title": "Unsuccessful engine_getBlobsV2 requests rate (%)",
+      "title": "Unsuccessful engine_getBlobs requests (%)",
       "type": "timeseries"
     },
     {

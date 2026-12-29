@@ -60,9 +60,41 @@ const SCHEMA_VALIDATION_ERROR_CODE = errorCodes.FST_ERR_VALIDATION().code;
 /**
  * Cap for array query params, set to the largest array any beacon-API query can carry:
  * a full data-column custody set (`getDebugDataColumnSidecars` `indices`). `qs` turns
- * longer arrays into an object, which then fails schema validation.
+ * longer arrays into an object, see `normalizeArrayQueryParams`.
  */
 const QUERY_STRING_ARRAY_LIMIT = NUMBER_OF_COLUMNS;
+
+type QuerystringSchema = {properties?: Record<string, {type?: unknown}>};
+
+function tooManyItemsError(key: string, count: number): ApiError {
+  return new ApiError(400, `${key} has ${count} items, must NOT have more than ${QUERY_STRING_ARRAY_LIMIT}`);
+}
+
+/**
+ * Normalizes array query params before schema validation:
+ * - `qs` turns a list longer than `arrayLimit` into an object with index keys, which schema validation would only
+ *   report as "must be array", see https://github.com/ChainSafe/lodestar/issues/11218
+ * - `qs` splits on literal commas before decoding, so a percent-encoded comma (`%2C`, as sent by proxies that
+ *   re-encode the query) remains inside a value. Split those in array params only, scalars may contain a comma.
+ *   See https://github.com/ChainSafe/lodestar/issues/11205
+ */
+export function normalizeArrayQueryParams(query: Record<string, unknown>, schema: QuerystringSchema): void {
+  for (const [key, def] of Object.entries(schema.properties ?? {})) {
+    const value = query[key];
+    if (def.type !== "array" || value === undefined) continue;
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+      const count = Object.keys(value).length;
+      if (count > QUERY_STRING_ARRAY_LIMIT) throw tooManyItemsError(key, count);
+      continue;
+    }
+    const values = Array.isArray(value) ? value : [value];
+    if (values.some((v) => typeof v === "string" && v.includes(","))) {
+      const split = values.flatMap((v) => (typeof v === "string" ? v.split(",") : [v]));
+      if (split.length > QUERY_STRING_ARRAY_LIMIT) throw tooManyItemsError(key, split.length);
+      query[key] = split;
+    }
+  }
+}
 
 /**
  * REST API powered by `fastify` server.
@@ -157,6 +189,13 @@ export class RestApiServer {
       const operationId = getOperationId(req);
       this.logger.debug(`Req ${req.id} ${req.ip} ${operationId}`);
       metrics?.requests.inc({operationId});
+    });
+
+    server.addHook("preValidation", async (req, _res) => {
+      const schema = req.routeOptions.schema?.querystring as QuerystringSchema | undefined;
+      if (schema && req.query && typeof req.query === "object") {
+        normalizeArrayQueryParams(req.query as Record<string, unknown>, schema);
+      }
     });
 
     server.addHook("preHandler", async (req, _res) => {

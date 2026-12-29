@@ -44,6 +44,10 @@ const baseChainConfig: ChainConfig = {
   GLOAS_FORK_EPOCH: 0,
   // Heze
   HEZE_FORK_VERSION: b("0x9000101b"),
+  HEZE_FORK_EPOCH: Infinity,
+  // Izar
+  IZAR_FORK_VERSION: b("0xa000101b"),
+  IZAR_FORK_EPOCH: Infinity,
 
   // Deposit contract
   // ---------------------------------------------------------------
@@ -62,6 +66,10 @@ const baseChainConfig: ChainConfig = {
       MAX_BLOBS_PER_BLOCK: 15,
     },
   ],
+
+  // Gas Limit Scheduling
+  // ---------------------------------------------------------------
+  GAS_LIMIT_SCHEDULE: [],
 };
 
 // values.env GENESIS_INTERVAL

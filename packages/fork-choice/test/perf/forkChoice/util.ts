@@ -104,6 +104,7 @@ export function initializeForkChoice(opts: Opts): ForkChoice {
       },
       balances,
     },
+    finalizedBlockDependentRoots: null,
     finalizedCheckpoint: {
       epoch: genesisEpoch,
       root: fromHexString(genesisRoot),

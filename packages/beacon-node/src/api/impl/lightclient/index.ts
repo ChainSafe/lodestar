@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
-import {MAX_REQUEST_LIGHT_CLIENT_COMMITTEE_HASHES, MAX_REQUEST_LIGHT_CLIENT_UPDATES} from "@lodestar/params";
+import {MAX_REQUEST_LIGHT_CLIENT_UPDATES} from "@lodestar/params";
 import type {LightClientUpdate} from "@lodestar/types";
 import {fromHex} from "@lodestar/utils";
 import {LightClientServerError, LightClientServerErrorCode} from "../../../chain/errors/lightClientError.js";
@@ -66,16 +66,6 @@ export function getLightclientApi({
 
       const bootstrapProof = await chain.lightClientServer.getBootstrap(fromHex(blockRoot));
       return {data: bootstrapProof, meta: {version: config.getForkName(bootstrapProof.header.beacon.slot)}};
-    },
-
-    async getLightClientCommitteeRoot({startPeriod, count}) {
-      const lightClientServer = chain.lightClientServer;
-      assertLightClientServer(lightClientServer);
-
-      const maxAllowedCount = Math.min(MAX_REQUEST_LIGHT_CLIENT_COMMITTEE_HASHES, count);
-      const periods = Array.from({length: maxAllowedCount}, (_ignored, i) => i + startPeriod);
-      const committeeHashes = await Promise.all(periods.map((period) => lightClientServer.getCommitteeRoot(period)));
-      return {data: committeeHashes};
     },
   };
 }

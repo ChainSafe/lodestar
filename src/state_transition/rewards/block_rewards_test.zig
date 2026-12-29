@@ -29,7 +29,7 @@ test "computeBlockRewards - totals and attestation reward" {
 
     var signed_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &signed_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &signed_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &signed_block);
     const fork_block = BeaconBlock(.full, .electra){ .inner = signed_block.message };
 
     try clearParticipation(&test_state);
@@ -63,7 +63,7 @@ test "computeBlockRewards - reuses cached proposer rewards" {
 
     var signed_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &signed_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &signed_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &signed_block);
     const fork_block = BeaconBlock(.full, .electra){ .inner = signed_block.message };
 
     const cached = ProposerRewards{ .attestations = 111, .sync_aggregate = 222 };
@@ -98,7 +98,7 @@ test "computeBlockRewards - slashing rewards" {
 
     var signed_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &signed_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &signed_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &signed_block);
 
     var proposer_slashing = types.phase0.ProposerSlashing.default_value;
     proposer_slashing.signed_header_1.message.proposer_index = 3;
@@ -145,7 +145,7 @@ test "computeBlockRewardsAny - dispatches to the block's fork" {
 
     var signed_block = types.electra.SignedBeaconBlock.default_value;
     try generateElectraBlock(allocator, test_state.cached_state, &signed_block);
-    defer types.electra.SignedBeaconBlock.deinit(allocator, &signed_block);
+    defer types.electra.SignedBeaconBlock.value.deinit(allocator, &signed_block);
 
     const any_signed = AnySignedBeaconBlock{ .full_electra = &signed_block };
     const cached = ProposerRewards{ .attestations = 5, .sync_aggregate = 7 };

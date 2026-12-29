@@ -33,7 +33,9 @@ import {
   getBlockRootFromAttestationSerialized,
   getBlockRootFromPayloadAttestationMessageSerialized,
   getBlockRootFromSignedAggregateAndProofSerialized,
+  getBlockRootFromSignedContributionAndProofSerialized,
   getBlockRootFromSingleAttestationSerialized,
+  getBlockRootFromSyncCommitteeMessageSerialized,
   getCommitteeBitsFromSignedAggregateAndProofElectra,
   getCommitteeIndexFromSingleAttestationSerialized,
   getDataIndexFromSignedAggregateAndProofSerialized,
@@ -53,8 +55,10 @@ import {
   getSlotFromPayloadAttestationMessageSerialized,
   getSlotFromSignedAggregateAndProofSerialized,
   getSlotFromSignedBeaconBlockSerialized,
+  getSlotFromSignedContributionAndProofSerialized,
   getSlotFromSignedExecutionPayloadBidSerialized,
   getSlotFromSingleAttestationSerialized,
+  getSlotFromSyncCommitteeMessageSerialized,
   getTransactionCountFromExecutionPayloadEnvelopeSerialized,
 } from "../../../src/util/sszBytes.js";
 import {generateRandomBlob} from "../../utils/kzg.js";
@@ -753,6 +757,72 @@ describe("PayloadAttestationMessage SSZ serialized picking", () => {
   it("getPayloadPresentFromPayloadAttestationMessageSerialized - invalid data", () => {
     for (const size of [0, 20, 47]) {
       expect(getPayloadPresentFromPayloadAttestationMessageSerialized(Buffer.alloc(size))).toBeNull();
+    }
+  });
+});
+
+describe("SyncCommitteeMessage SSZ serialized picking", () => {
+  const testCases = [
+    ssz.altair.SyncCommitteeMessage.defaultValue(),
+    {
+      ...ssz.altair.SyncCommitteeMessage.defaultValue(),
+      slot: 1_000_000,
+      beaconBlockRoot: fromHex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+      validatorIndex: 123_456,
+    },
+  ];
+
+  for (const [i, msg] of testCases.entries()) {
+    it(`syncCommitteeMessage ${i}`, () => {
+      const bytes = ssz.altair.SyncCommitteeMessage.serialize(msg);
+
+      expect(getSlotFromSyncCommitteeMessageSerialized(bytes)).toBe(msg.slot);
+      expect(getBlockRootFromSyncCommitteeMessageSerialized(bytes)).toBe(toRootHex(msg.beaconBlockRoot));
+    });
+  }
+
+  it("getSlotFromSyncCommitteeMessageSerialized - invalid data", () => {
+    for (const size of [0, 4, 7]) {
+      expect(getSlotFromSyncCommitteeMessageSerialized(Buffer.alloc(size)), `size ${size}`).toBeNull();
+    }
+  });
+
+  it("getBlockRootFromSyncCommitteeMessageSerialized - invalid data", () => {
+    for (const size of [0, 8, 39]) {
+      expect(getBlockRootFromSyncCommitteeMessageSerialized(Buffer.alloc(size)), `size ${size}`).toBeNull();
+    }
+  });
+});
+
+describe("SignedContributionAndProof SSZ serialized picking", () => {
+  const withValues = ssz.altair.SignedContributionAndProof.defaultValue();
+  withValues.message.aggregatorIndex = 654_321;
+  withValues.message.contribution.slot = 1_000_000;
+  withValues.message.contribution.beaconBlockRoot = fromHex(
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  );
+  withValues.message.contribution.subcommitteeIndex = 3;
+  const testCases = [ssz.altair.SignedContributionAndProof.defaultValue(), withValues];
+
+  for (const [i, signedContributionAndProof] of testCases.entries()) {
+    it(`signedContributionAndProof ${i}`, () => {
+      const bytes = ssz.altair.SignedContributionAndProof.serialize(signedContributionAndProof);
+      const {contribution} = signedContributionAndProof.message;
+
+      expect(getSlotFromSignedContributionAndProofSerialized(bytes)).toBe(contribution.slot);
+      expect(getBlockRootFromSignedContributionAndProofSerialized(bytes)).toBe(toRootHex(contribution.beaconBlockRoot));
+    });
+  }
+
+  it("getSlotFromSignedContributionAndProofSerialized - invalid data", () => {
+    for (const size of [0, 8, 15]) {
+      expect(getSlotFromSignedContributionAndProofSerialized(Buffer.alloc(size)), `size ${size}`).toBeNull();
+    }
+  });
+
+  it("getBlockRootFromSignedContributionAndProofSerialized - invalid data", () => {
+    for (const size of [0, 16, 47]) {
+      expect(getBlockRootFromSignedContributionAndProofSerialized(Buffer.alloc(size)), `size ${size}`).toBeNull();
     }
   });
 });

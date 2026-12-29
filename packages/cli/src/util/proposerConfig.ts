@@ -88,8 +88,9 @@ function parseProposerConfigSection(
     if (typeof gas_limit !== "string") {
       throw Error("(typeof gas_limit !== 'string') 2 ");
     }
-    if (Number.isNaN(Number(gas_limit))) {
-      throw Error("(Number.isNaN(Number(gas_limit)) 2");
+    const parsedGasLimit = /^\d+$/.test(gas_limit) ? Number(gas_limit) : Number.NaN;
+    if (!Number.isSafeInteger(parsedGasLimit) || parsedGasLimit <= 0) {
+      throw Error("gas_limit must be a positive integer");
     }
   }
   if (boost_factor !== undefined && typeof boost_factor !== "string") {

@@ -14,6 +14,7 @@ export interface IPeerRpcScoreStore {
   isCoolingDown(peer: PeerIdStr): boolean;
   dumpPeerScoreStats(): PeerScoreStats;
   applyAction(peer: PeerId, action: PeerAction, actionName: string): void;
+  /** Returns the remaining cooldown in minutes, rounded up, or NO_COOL_DOWN_APPLIED if no cooldown was requested. */
   applyReconnectionCoolDown(peer: PeerIdStr, reason: GoodByeReasonCode): number;
   update(): void;
   updateGossipsubScore(peerId: PeerIdStr, newScore: number, ignore: boolean): void;
@@ -51,6 +52,7 @@ export type PeerScoreStat = {
   ignoreNegativeGossipScore: boolean;
   score: number;
   lastUpdate: number;
+  reconnectionCoolDownUntil: number;
 };
 
 export enum PeerAction {

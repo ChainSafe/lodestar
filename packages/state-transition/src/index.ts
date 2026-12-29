@@ -55,6 +55,7 @@ export {
   type IBeaconStateViewFulu,
   type IBeaconStateViewGloas,
   type IBeaconStateViewHeze,
+  type IBeaconStateViewIzar,
   type IBeaconStateViewNative,
   isStatePostAltair,
   isStatePostBellatrix,
@@ -64,6 +65,7 @@ export {
   isStatePostFulu,
   isStatePostGloas,
   isStatePostHeze,
+  isStatePostIzar,
 } from "./stateView/interface.js";
 export {NativeBeaconStateView} from "./stateView/nativeBeaconStateView.js";
 export {createBeaconStateView, createBeaconStateViewForHistoricalRegen} from "./stateView/stateViewFactory.js";
@@ -80,6 +82,8 @@ export type {
   BeaconStateHeze,
   // Non-cached states
   BeaconStatePhase0,
+  BeaconStatePostElectra,
+  BeaconStatePostGloas,
   BeaconStatePreHeze,
   CachedBeaconStateAllForks,
   CachedBeaconStateAltair,
@@ -92,6 +96,8 @@ export type {
   CachedBeaconStateGloas,
   CachedBeaconStateHeze,
   CachedBeaconStatePhase0,
+  CachedBeaconStatePostElectra,
+  CachedBeaconStatePostGloas,
   CachedBeaconStatePreHeze,
 } from "./types.js";
 export * from "./util/index.js";

@@ -10,9 +10,11 @@ const ssz = @import("ssz");
 const pmt = @import("persistent_merkle_tree");
 const Node = pmt.Node;
 const ChunkedLeaf = pmt.ChunkedLeaf;
+pub const panic = @import("panic.zig").panic;
 
 const fuzz_buffer_size: u32 = 64 * 1024 * 1024;
-var fuzz_buf: [fuzz_buffer_size]u8 = undefined;
+// Allocated at init: Zig's C backend writes out every byte of a static buffer.
+var fuzz_buf: []u8 = &.{};
 
 const Capacity: usize = 1 << 20;
 // One past chunked_leaf 0 for the u64 list (4 items per chunk) so `push`
@@ -22,12 +24,14 @@ const ItemCount: usize = ChunkedLeaf.K * 4 + 1;
 const op_size: usize = 4;
 const selector_count: u8 = 4;
 
-pub export fn zig_fuzz_init() callconv(.c) void {}
+pub export fn zig_fuzz_init() callconv(.c) void {
+    fuzz_buf = std.heap.page_allocator.alloc(u8, fuzz_buffer_size) catch @panic("OOM");
+}
 
 pub export fn zig_fuzz_test(buf: [*]const u8, len: usize) callconv(.c) void {
     if (len < 1 + op_size) return;
 
-    var fba = std.heap.FixedBufferAllocator.init(&fuzz_buf);
+    var fba = std.heap.FixedBufferAllocator.init(fuzz_buf);
     const allocator = fba.allocator();
 
     const data = buf[1..len];

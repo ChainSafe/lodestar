@@ -30,6 +30,7 @@ describe("initBeaconState", () => {
     ELECTRA_FORK_EPOCH: 0,
     FULU_FORK_EPOCH: 0,
     GLOAS_FORK_EPOCH: Infinity,
+    GAS_LIMIT_SCHEDULE: [],
   });
   const secondsPerEpoch = (config.SLOT_DURATION_MS / 1000) * SLOTS_PER_EPOCH;
 

@@ -6,14 +6,18 @@ import {DataAvailabilityStatus, computeEpochAtSlot} from "@lodestar/state-transi
 import {RootHex, Slot} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {
+  CheckpointWithHex,
   EpochDifference,
   ExecutionStatus,
+  FinalizedBlockDependentRoots,
   ForkChoice,
   ForkChoiceStore,
   IForkChoiceStore,
   PayloadStatus,
   ProtoArray,
   ProtoBlock,
+  decodeForkChoiceSnapshot,
+  encodeForkChoiceSnapshot,
 } from "../../../src/index.js";
 import {getBlockRoot, getStateRoot} from "../../utils/index.js";
 
@@ -75,6 +79,7 @@ describe("Forkchoice", () => {
       },
       balances: new Uint16Array([32]),
     },
+    finalizedBlockDependentRoots: null,
     finalizedCheckpoint: {
       epoch: genesisEpoch,
       root: fromHexString(finalizedRoot),
@@ -185,6 +190,7 @@ describe("Forkchoice", () => {
       (genesisSlot + 1) as Slot,
       justifiedCheckpoint,
       finalizedCheckpoint,
+      null,
       new Uint16Array([32]),
       () => new Uint16Array([32]),
       () => null
@@ -289,6 +295,84 @@ describe("Forkchoice", () => {
       expect(forkchoice.getDependentRoot(block, epoch)).toBe(expectedDependentRoot);
     });
   }
+
+  describe("getDependentRoot below the finalized block", () => {
+    const toCheckpoint = (epoch: number, rootHex: RootHex): CheckpointWithHex => ({
+      epoch,
+      root: fromHexString(rootHex),
+      rootHex,
+    });
+
+    // Not on any walk in these tests
+    const otherRoot = getBlockRoot(999);
+
+    const getDependentRootAt = (forkchoice: ForkChoice, slot: Slot, epoch: EpochDifference): RootHex => {
+      const block = forkchoice.getBlockHexDefaultStatus(getBlockRoot(slot));
+      if (!block) throw Error(`No block at slot ${slot}`);
+      return forkchoice.getDependentRoot(block, epoch);
+    };
+
+    describe("finalized anchor at the first slot of its epoch", () => {
+      const anchorSlot = 64;
+      const headSlot = 70;
+      const anchorRoot = getBlockRoot(anchorSlot);
+
+      const initAnchorForkChoice = (record: FinalizedBlockDependentRoots | null): ForkChoice => {
+        protoArr = ProtoArray.initialize(getBlock(anchorSlot), anchorSlot);
+        for (let slot = anchorSlot + 1; slot <= headSlot; slot++) {
+          protoArr.onBlock(getBlock(slot), slot, null);
+        }
+        const checkpoint = toCheckpoint(computeEpochAtSlot(anchorSlot), anchorRoot);
+        const store: IForkChoiceStore = {
+          ...fcStore,
+          currentSlot: headSlot,
+          justified: {...fcStore.justified, checkpoint},
+          unrealizedJustified: {...fcStore.unrealizedJustified, checkpoint},
+          finalizedCheckpoint: checkpoint,
+          unrealizedFinalizedCheckpoint: checkpoint,
+          finalizedBlockDependentRoots: record,
+        };
+        return new ForkChoice(config, store, protoArr, validatorCount, null);
+      };
+
+      it("resolves previous from the record", () => {
+        const forkchoice = initAnchorForkChoice({
+          blockRoot: anchorRoot,
+          previous: getBlockRoot(31),
+          current: getBlockRoot(63),
+        });
+        expect(getDependentRootAt(forkchoice, headSlot, EpochDifference.previous)).toBe(getBlockRoot(31));
+        expect(getDependentRootAt(forkchoice, headSlot, EpochDifference.current)).toBe(getBlockRoot(63));
+      });
+
+      it("retains dependent roots below the finalized block across a snapshot", () => {
+        const forkchoice = initAnchorForkChoice({
+          blockRoot: anchorRoot,
+          previous: getBlockRoot(31),
+          current: getBlockRoot(63),
+        });
+        const snapshot = decodeForkChoiceSnapshot(encodeForkChoiceSnapshot(forkchoice.captureSnapshot()));
+        const store = ForkChoiceStore.fromSnapshot(snapshot, fcStore.justifiedBalancesGetter, fcStore.stateGetter);
+        const restored = ForkChoice.fromSnapshot(config, store, snapshot, null);
+        expect(getDependentRootAt(restored, headSlot, EpochDifference.previous)).toBe(getBlockRoot(31));
+        expect(getDependentRootAt(restored, headSlot, EpochDifference.current)).toBe(getBlockRoot(63));
+      });
+
+      it("throws without a record", () => {
+        const forkchoice = initAnchorForkChoice(null);
+        expect(() => getDependentRootAt(forkchoice, headSlot, EpochDifference.previous)).toThrow();
+      });
+
+      it("throws when the record is for another block", () => {
+        const forkchoice = initAnchorForkChoice({
+          blockRoot: otherRoot,
+          previous: getBlockRoot(31),
+          current: getBlockRoot(63),
+        });
+        expect(() => getDependentRootAt(forkchoice, headSlot, EpochDifference.previous)).toThrow();
+      });
+    });
+  });
 
   // TODO: more unit tests for other apis
 });

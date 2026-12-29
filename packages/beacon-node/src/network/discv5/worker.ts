@@ -3,7 +3,7 @@ import {privateKeyFromProtobuf} from "@libp2p/crypto/keys";
 import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {Multiaddr, multiaddr} from "@multiformats/multiaddr";
 import {Discv5, Discv5EventEmitter} from "@chainsafe/discv5";
-import {ENR, ENRData, SignableENR, SignableENRData} from "@chainsafe/enr";
+import {ENR, ENRData, NodeId, SignableENR, SignableENRData} from "@chainsafe/enr";
 import {Observable, Subject} from "@chainsafe/threads/observable";
 import {expose} from "@chainsafe/threads/worker";
 import {createBeaconConfig} from "@lodestar/config";
@@ -92,6 +92,14 @@ const module: Discv5WorkerApi = {
   },
   async kadValues(): Promise<ENRData[]> {
     return discv5.kadValues().map((enr: ENR) => enr.toObject());
+  },
+  async getKadValues(nodeIds: NodeId[]): Promise<ENRData[]> {
+    const enrs: ENRData[] = [];
+    for (const nodeId of nodeIds) {
+      const enr = discv5.getKadValue(nodeId);
+      if (enr) enrs.push(enr.toObject());
+    }
+    return enrs;
   },
   async discoverKadValues(): Promise<void> {
     discv5.kadValues().map(onDiscovered);

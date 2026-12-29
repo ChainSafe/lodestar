@@ -33,6 +33,24 @@ describe("ApiResponse", () => {
     expect(err?.message).toBe("submitBatch failed with status 400: Invalid request");
   });
 
+  // a route that returns data, as producePayloadAttestationData does when a block was seen for the slot
+  const dataDefinition = {operationId: "getData", resp: {}} as unknown as RouteDefinitionExtra<Endpoint>;
+
+  it("treats a 204 as empty even with a json Content-Type", async () => {
+    const res = new ApiResponse(dataDefinition, null, {status: 204, headers: {"content-type": "application/json"}});
+
+    expect(res.wireFormat()).toBeNull();
+    expect(await res.rawBody()).toEqual({});
+    expect(res.value()).toBeUndefined();
+  });
+
+  it("treats a 204 without Content-Type as empty", async () => {
+    const res = new ApiResponse(dataDefinition, null, {status: 204});
+
+    expect(res.wireFormat()).toBeNull();
+    expect(await res.rawBody()).toEqual({});
+  });
+
   it("falls back to the raw body for a non-json error", async () => {
     const err = (await errorResponse("Internal Server Error", 500)).error();
 

@@ -10,7 +10,7 @@ import {BlockError, BlockErrorCode, isBlockErrorAborted} from "../errors/index.j
 import {ExecutionInvalidSource, ForkchoiceCaller} from "../forkChoice/index.js";
 import {BlockProcessOpts} from "../options.js";
 import {IBlockInput} from "./blockInput/types.js";
-import {importBlock, importsBlockAttestations} from "./importBlock.js";
+import {importBlock, isRecentBlock} from "./importBlock.js";
 import {PayloadError, importExecutionPayload} from "./importExecutionPayload.js";
 import {PayloadEnvelopeInput} from "./payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {FullyVerifiedBlock, ImportBlockOpts, ProcessBlocksResult} from "./types.js";
@@ -75,6 +75,18 @@ export async function processBlocks(
     return emptyResult; // TODO: or throw?
   }
 
+  if (payloadEnvelopes !== null) {
+    // The ancestors of an unfinalized anchor are in fork choice without a state, their payloads can't be imported
+    payloadEnvelopes = new Map(payloadEnvelopes);
+    for (const {slot, blockRootHex} of payloadEnvelopes.values()) {
+      if (slot < this.anchorStateLatestBlockSlot) {
+        payloadEnvelopes.delete(slot);
+        // never validated, drop it from the shared cache so it is not served to peers
+        this.seenPayloadEnvelopeInputCache.remove(blockRootHex);
+      }
+    }
+  }
+
   try {
     const {relevantBlocks, parentSlots, parentBlock} = verifyBlocksSanityChecks(this, blocks, payloadEnvelopes, opts);
 
@@ -91,12 +103,12 @@ export async function processBlocks(
       parentBlock
     );
     // Orphaned payloads of recent blocks are still imported, a reorg of the child could make the payload canonical
-    // again and later blocks build on it. Older ones are skipped: without the block attestations the orphaned FULL
-    // variant has no descendants and ties at zero weight with the EMPTY variant carrying the chain, the payload
-    // status tiebreaker then picks FULL and parks the head there.
+    // again and later blocks build on it. Older ones are skipped: until votes for descendants of the EMPTY
+    // variant are imported, the orphaned FULL variant ties with it at zero weight, the payload status tiebreaker then
+    // picks FULL and parks the head there.
     const blockEpoch = computeEpochAtSlot(relevantBlocks[0].getBlock().message.slot);
-    const importsAttestations = importsBlockAttestations(opts, blockEpoch, this.clock.currentEpoch);
-    const skipped = orphanedPayloads != null && payloadEnvelopes !== null && !importsAttestations;
+    const isRecent = isRecentBlock(opts, blockEpoch, this.clock.currentEpoch);
+    const skipped = orphanedPayloads != null && payloadEnvelopes !== null && !isRecent;
     let payloadEnvelopesToImport = payloadEnvelopes;
     if (skipped) {
       payloadEnvelopesToImport = new Map(payloadEnvelopes);
@@ -226,8 +238,8 @@ export async function processBlocks(
  * carry the envelope but all their blocks are known, without importing it here every child building on the FULL
  * variant fails with PARENT_PAYLOAD_UNKNOWN and range sync never progresses. If our head already descends from the
  * block's EMPTY variant the chain did not build on the payload, importing it would only add a dead FULL leaf. As for
- * orphaned payloads in a segment this only applies while the block attestations are not imported, a recent payload
- * is imported anyway so a reorg building on it does not have to fetch it through unknown block sync.
+ * orphaned payloads in a segment this only applies to older blocks, a recent payload is imported anyway so a reorg
+ * building on it does not have to fetch it through unknown block sync.
  */
 async function importPayloadEnvelopesOfKnownBlocks(
   this: BeaconChain,
@@ -253,7 +265,7 @@ async function importPayloadEnvelopesOfKnownBlocks(
     }
     if (
       head.blockRoot !== blockRootHex &&
-      !importsBlockAttestations(opts, computeEpochAtSlot(slot), currentEpoch) &&
+      !isRecentBlock(opts, computeEpochAtSlot(slot), currentEpoch) &&
       this.forkChoice.isDescendant(blockRootHex, PayloadStatus.EMPTY, head.blockRoot, head.payloadStatus)
     ) {
       // never validated, see processBlocks()

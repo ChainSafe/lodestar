@@ -1,0 +1,545 @@
+import {EventEmitter} from "node:events";
+import {privateKeyFromRaw} from "@libp2p/crypto/keys";
+import type {Connection, PeerId} from "@libp2p/interface";
+import {multiaddr} from "@multiformats/multiaddr";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {type ENR, SignableENR} from "@chainsafe/enr";
+import {type BeaconConfig, createBeaconConfig, createChainForkConfig} from "@lodestar/config";
+import {config} from "@lodestar/config/default";
+import type {LoggerNode} from "@lodestar/logger/node";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {Status, ssz} from "@lodestar/types";
+import {defer} from "@lodestar/utils";
+import {getNodeApi} from "../../../../src/api/impl/node/index.js";
+import type {ApiModules} from "../../../../src/api/impl/types.js";
+import {defaultApiOptions} from "../../../../src/api/options.js";
+import {Libp2pEvent} from "../../../../src/constants/index.js";
+import {NetworkCore} from "../../../../src/network/core/networkCore.js";
+import type {Discv5Worker} from "../../../../src/network/discv5/index.js";
+import type {LodestarDiscv5Opts} from "../../../../src/network/discv5/types.js";
+import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
+import type {Eth2Gossipsub} from "../../../../src/network/gossip/gossipsub.js";
+import type {Libp2p} from "../../../../src/network/interface.js";
+import type {NetworkConfig} from "../../../../src/network/networkConfig.js";
+import {PeerDiscovery} from "../../../../src/network/peers/discover.js";
+import {type IReqRespBeaconNodePeerManager, PeerManager} from "../../../../src/network/peers/peerManager.js";
+import {PeersData} from "../../../../src/network/peers/peersData.js";
+import {PeerRpcScoreStore} from "../../../../src/network/peers/score/index.js";
+import {ReqRespMethod} from "../../../../src/network/reqresp/types.js";
+import {LocalStatusCache} from "../../../../src/network/statusCache.js";
+import {type SubnetsService, computeNodeId} from "../../../../src/network/subnets/index.js";
+import {Clock, type IClock} from "../../../../src/util/clock.js";
+import {ClockStopped} from "../../../mocks/clock.js";
+import {getMockedLogger} from "../../../mocks/loggerMock.js";
+
+vi.mock("../../../../src/network/processor/gossipHandlers.js", () => ({getGossipHandlers: vi.fn()}));
+
+const maxPeers = 10;
+const maxDiscoveredEnrs = 11;
+
+function createEnr(index: number): SignableENR {
+  const keyBytes = new Uint8Array(32);
+  new DataView(keyBytes.buffer).setUint32(28, index);
+  const enr = SignableENR.createFromPrivateKey(privateKeyFromRaw(keyBytes));
+  enr.setLocationMultiaddr(multiaddr("/ip4/127.0.0.1/tcp/9000"));
+  return enr;
+}
+
+function createConnection(peerId: PeerId): Connection {
+  return {
+    direction: "inbound",
+    status: "open",
+    remotePeer: peerId,
+    remoteAddr: multiaddr("/ip4/127.0.0.1/tcp/9000"),
+  } as Connection;
+}
+
+describe("network / peers / PeerManager ENRs", () => {
+  const managers: PeerManager[] = [];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(async () => {
+    for (const manager of managers.splice(0)) await manager.close();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  function setup(
+    preOpenEnr?: SignableENR,
+    {
+      beaconConfig = createBeaconConfig(config, new Uint8Array(32)),
+      clock = new ClockStopped(0),
+      status = ssz.phase0.Status.defaultValue(),
+    }: {beaconConfig?: BeaconConfig; clock?: IClock; status?: Status} = {}
+  ) {
+    const localEnr = createEnr(1000);
+    const libp2pEvents = new EventTarget();
+    const connectionEvents = new EventTarget();
+    const connections = new Map<string, {key: PeerId; value: Connection[]}>();
+    const libp2p = {
+      addEventListener: libp2pEvents.addEventListener.bind(libp2pEvents),
+      removeEventListener: libp2pEvents.removeEventListener.bind(libp2pEvents),
+      peerStore: {merge: vi.fn().mockResolvedValue(undefined)},
+      hangUp: vi.fn().mockResolvedValue(undefined),
+      services: {
+        components: {
+          events: connectionEvents,
+          transportManager: {getTransports: () => [{[Symbol.toStringTag]: "@libp2p/tcp"}]},
+          connectionManager: {getConnectionsMap: () => ({map: connections}), getDialQueue: () => []},
+        },
+      },
+    } as unknown as Libp2p;
+    const peersData = new PeersData();
+    const discv5 = Object.assign(new EventEmitter(), {
+      close: async () => {},
+      getKadValues: vi.fn<Discv5Worker["getKadValues"]>().mockResolvedValue([]),
+    });
+    const networkConfig = {
+      config: beaconConfig,
+      nodeId: computeNodeId(localEnr.peerId),
+      custodyConfig: {sampledSubnets: [] as number[]},
+    } as NetworkConfig;
+    const modules = {
+      privateKey: privateKeyFromRaw(localEnr.privateKey),
+      libp2p,
+      networkConfig,
+      clock,
+      peerRpcScores: new PeerRpcScoreStore(),
+      peersData,
+      metrics: null,
+      logger: getMockedLogger() as unknown as LoggerNode,
+    };
+    const discovery = new PeerDiscovery(
+      modules,
+      {
+        maxPeers,
+        discv5FirstQueryDelayMs: 0,
+        discv5: {bootEnrs: []} as unknown as LodestarDiscv5Opts,
+      },
+      discv5 as unknown as Discv5Worker
+    );
+    vi.spyOn(discovery, "discoverPeers").mockImplementation(() => {});
+    if (preOpenEnr) {
+      discv5.emit("discovered", preOpenEnr.toENR());
+      connections.set(preOpenEnr.peerId.toString(), {
+        key: preOpenEnr.peerId,
+        value: [createConnection(preOpenEnr.peerId)],
+      });
+    }
+    const subnetsService = {getActiveSubnets: () => []} as unknown as SubnetsService;
+    const events = new NetworkEventBus();
+    const manager = new PeerManager(
+      {
+        ...modules,
+        events,
+        reqResp: {
+          sendPing: vi.fn<IReqRespBeaconNodePeerManager["sendPing"]>(),
+          sendStatus: vi.fn<IReqRespBeaconNodePeerManager["sendStatus"]>(),
+          sendMetadata: vi.fn<IReqRespBeaconNodePeerManager["sendMetadata"]>(),
+          sendGoodbye: vi.fn<IReqRespBeaconNodePeerManager["sendGoodbye"]>(),
+        },
+        gossip: {scoreParams: {}, isDirectPeer: () => false, getScore: () => 0} as unknown as Eth2Gossipsub,
+        attnetsService: subnetsService,
+        syncnetsService: subnetsService,
+        statusCache: new LocalStatusCache(status),
+      },
+      {maxPeers, targetPeers: maxPeers, targetGroupPeers: 0, discv5: null},
+      discovery
+    );
+    managers.push(manager);
+    const networkCore = new NetworkCore({
+      ...modules,
+      config: networkConfig.config,
+      peerManager: manager,
+    } as unknown as ConstructorParameters<typeof NetworkCore>[0]);
+
+    function connect(peerId: PeerId): Connection {
+      const connection = createConnection(peerId);
+      const existing = connections.get(peerId.toString())?.value ?? [];
+      connections.set(peerId.toString(), {key: peerId, value: [...existing, connection]});
+      connectionEvents.dispatchEvent(new CustomEvent(Libp2pEvent.connectionOpen, {detail: connection}));
+      return connection;
+    }
+
+    function disconnect(connection: Connection): void {
+      connection.status = "closed";
+      connectionEvents.dispatchEvent(new CustomEvent(Libp2pEvent.connectionClose, {detail: connection}));
+    }
+
+    function discover(enr: SignableENR): Promise<void> {
+      const onDiscovered = discv5.listeners("discovered")[0] as (enr: ENR) => Promise<void>;
+      return onDiscovered(enr.toENR());
+    }
+
+    function churn(count = maxDiscoveredEnrs + 1): void {
+      for (let index = 2; index < count + 2; index++) void discover(createEnr(index));
+    }
+
+    return {
+      manager,
+      discovery,
+      peersData,
+      networkCore,
+      discv5,
+      logger: modules.logger,
+      peerRpcScores: modules.peerRpcScores,
+      events,
+      connect,
+      disconnect,
+      discover,
+      churn,
+    };
+  }
+
+  it("keeps a connected peer ENR in API responses after discovery cache eviction", async () => {
+    const {networkCore, discover, connect, churn} = setup();
+    const enr = createEnr(1);
+    const peerIdStr = enr.peerId.toString();
+    await discover(enr);
+    connect(enr.peerId);
+    expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBe(enr.encodeTxt());
+    churn();
+
+    expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBe(enr.encodeTxt());
+    expect((await networkCore.dumpPeers()).map((peer) => peer.enr)).toEqual([enr.encodeTxt()]);
+  });
+
+  it("refreshes discovery cache recency when a peer is rediscovered", async () => {
+    const {discovery, discover} = setup();
+    const enrs = Array.from({length: maxDiscoveredEnrs + 1}, (_, index) => createEnr(index + 1));
+    for (const enr of enrs.slice(0, maxDiscoveredEnrs)) await discover(enr);
+    await discover(enrs[0]);
+    await discover(enrs[maxDiscoveredEnrs]);
+
+    expect(discovery.getDiscoveredEnr(enrs[0].peerId.toString())).toEqual({
+      txt: enrs[0].encodeTxt(),
+      seq: enrs[0].seq,
+    });
+    expect(discovery.getDiscoveredEnr(enrs[1].peerId.toString())).toBeUndefined();
+    expect(discovery.getDiscoveredEnr(enrs[maxDiscoveredEnrs].peerId.toString())).toEqual({
+      txt: enrs[maxDiscoveredEnrs].encodeTxt(),
+      seq: enrs[maxDiscoveredEnrs].seq,
+    });
+  });
+
+  it.each([1n, 2n, 3n])("updates cached and connected ENRs only for an equal or higher seq (%s)", async (seq) => {
+    const {discovery, peersData, networkCore, connect, discover} = setup();
+    const stored = createEnr(1);
+    stored.seq = 2n;
+    const incoming = createEnr(1);
+    incoming.setLocationMultiaddr(multiaddr("/ip4/127.0.0.1/tcp/9001"));
+    incoming.seq = seq;
+    const peerIdStr = stored.peerId.toString();
+    await discover(stored);
+    connect(stored.peerId);
+    await discover(incoming);
+
+    const expected = seq >= stored.seq ? incoming : stored;
+    expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBe(expected.encodeTxt());
+    expect(discovery.getDiscoveredEnr(peerIdStr)).toEqual({txt: expected.encodeTxt(), seq: expected.seq});
+    expect(peersData.connectedPeers.get(peerIdStr)?.enr).toEqual({txt: expected.encodeTxt(), seq: expected.seq});
+  });
+
+  it("preserves a connected higher-seq ENR when a lower-seq ENR arrives after cache eviction", async () => {
+    const {discovery, peersData, networkCore, connect, discover, churn} = setup();
+    const stored = createEnr(1);
+    stored.seq = 2n;
+    const incoming = createEnr(1);
+    incoming.setLocationMultiaddr(multiaddr("/ip4/127.0.0.1/tcp/9001"));
+    incoming.seq = 1n;
+    const peerIdStr = stored.peerId.toString();
+    await discover(stored);
+    connect(stored.peerId);
+    churn();
+    expect(discovery.getDiscoveredEnr(peerIdStr)).toBeUndefined();
+    await discover(incoming);
+
+    expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBe(stored.encodeTxt());
+    expect(peersData.connectedPeers.get(peerIdStr)?.enr).toEqual({txt: stored.encodeTxt(), seq: stored.seq});
+    expect(discovery.getDiscoveredEnr(peerIdStr)).toEqual({txt: incoming.encodeTxt(), seq: incoming.seq});
+  });
+
+  it("fills an unknown inbound peer ENR when discovered after connection", async () => {
+    const {peersData, networkCore, connect, discover, churn} = setup();
+    const enr = createEnr(1);
+    const peerIdStr = enr.peerId.toString();
+    connect(enr.peerId);
+    expect(peersData.connectedPeers.get(peerIdStr)?.enr).toBeNull();
+    expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBeNull();
+
+    await discover(enr);
+    churn();
+    expect(peersData.connectedPeers.get(peerIdStr)?.enr).toEqual({txt: enr.encodeTxt(), seq: enr.seq});
+    expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBe(enr.encodeTxt());
+  });
+
+  it("retains the ENR across duplicate connections until the last connection closes", async () => {
+    const {peersData, connect, disconnect, discover, churn} = setup();
+    const enr = createEnr(1);
+    const peerIdStr = enr.peerId.toString();
+    await discover(enr);
+    const first = connect(enr.peerId);
+    churn();
+    const second = connect(enr.peerId);
+    expect(peersData.connectedPeers.get(peerIdStr)?.enr).toEqual({txt: enr.encodeTxt(), seq: enr.seq});
+
+    disconnect(first);
+    expect(peersData.connectedPeers.get(peerIdStr)?.enr).toEqual({txt: enr.encodeTxt(), seq: enr.seq});
+    disconnect(second);
+    expect(peersData.connectedPeers.has(peerIdStr)).toBe(false);
+
+    connect(enr.peerId);
+    expect(peersData.connectedPeers.get(peerIdStr)?.enr).toBeNull();
+  });
+
+  it("copies discovered ENRs when bootstrapping already open connections", () => {
+    const enr = createEnr(1);
+    const {discovery, peersData, churn} = setup(enr);
+    churn();
+
+    expect(discovery.getDiscoveredEnr(enr.peerId.toString())).toBeUndefined();
+    expect(peersData.connectedPeers.get(enr.peerId.toString())?.enr).toEqual({txt: enr.encodeTxt(), seq: enr.seq});
+  });
+
+  it("hydrates a missing ENR on the heartbeat and retains it after it leaves the routing table", async () => {
+    const {manager, networkCore, discv5, connect} = setup();
+    const enr = createEnr(1);
+    const peerIdStr = enr.peerId.toString();
+    connect(enr.peerId);
+    discv5.getKadValues.mockResolvedValueOnce([enr.toENR()]);
+    expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBeNull();
+    expect(discv5.getKadValues).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect((await networkCore.dumpPeer(peerIdStr))?.enr).toBe(enr.encodeTxt());
+    manager.onCommitteeSubscriptions();
+    expect((await networkCore.dumpPeers()).map((peer) => peer.enr)).toEqual([enr.encodeTxt()]);
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledWith([enr.nodeId]);
+  });
+
+  it("queries only peers missing an ENR and matches results by node id", async () => {
+    const {networkCore, peersData, discv5, discover, connect} = setup();
+    const known = createEnr(1);
+    const first = createEnr(2);
+    const second = createEnr(3);
+    const unrelated = createEnr(4);
+    await discover(known);
+    connect(known.peerId);
+    connect(first.peerId);
+    connect(second.peerId);
+    discv5.getKadValues.mockResolvedValueOnce([unrelated.toENR(), second.toENR()]);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledWith([first.nodeId, second.nodeId]);
+    expect((await networkCore.dumpPeer(known.peerId.toString()))?.enr).toBe(known.encodeTxt());
+    expect((await networkCore.dumpPeer(first.peerId.toString()))?.enr).toBeNull();
+    expect((await networkCore.dumpPeer(second.peerId.toString()))?.enr).toBe(second.encodeTxt());
+    expect(peersData.connectedPeers.has(unrelated.peerId.toString())).toBe(false);
+  });
+
+  it("skips a KAD ENR that fails to encode and fills the next valid peer on the heartbeat", async () => {
+    const {networkCore, peersData, discv5, logger, connect} = setup();
+    const invalid = createEnr(1).toENR();
+    const valid = createEnr(2).toENR();
+    const error = new Error("invalid ENR");
+    const encode = vi.spyOn(invalid, "encodeTxt").mockImplementation(() => {
+      throw error;
+    });
+    connect(invalid.peerId);
+    connect(valid.peerId);
+    discv5.getKadValues.mockResolvedValueOnce([invalid, valid]);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect((await networkCore.dumpPeer(valid.peerId.toString()))?.enr).toBe(valid.encodeTxt());
+    expect(peersData.connectedPeers.get(invalid.peerId.toString())?.enr).toBeNull();
+    expect(peersData.connectedPeers.get(valid.peerId.toString())?.enr).toEqual({
+      txt: valid.encodeTxt(),
+      seq: valid.seq,
+    });
+    expect(encode).toHaveBeenCalledOnce();
+    expect(logger.debug).toHaveBeenCalledWith("Could not encode peer ENR", {}, error);
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
+    expect(discv5.getKadValues).toHaveBeenCalledWith([invalid.nodeId, valid.nodeId]);
+  });
+
+  it("returns peer snapshots and counts without querying KAD", async () => {
+    const {networkCore, discv5, connect} = setup();
+    const enr = createEnr(1);
+    connect(enr.peerId);
+    discv5.getKadValues.mockResolvedValue([enr.toENR()]);
+    const api = getNodeApi(defaultApiOptions, {network: networkCore} as unknown as Pick<
+      ApiModules,
+      "network" | "sync" | "chain"
+    >);
+
+    expect((await networkCore.dumpPeer(enr.peerId.toString()))?.enr).toBeNull();
+    expect((await networkCore.dumpPeers()).map((peer) => peer.enr)).toEqual([null]);
+    expect(await api.getPeerCount()).toEqual({
+      data: {disconnected: 0, connecting: 0, connected: 1, disconnecting: 0},
+    });
+    expect(discv5.getKadValues).not.toHaveBeenCalled();
+  });
+
+  it("skips KAD when no connected peer is missing an ENR", async () => {
+    const {manager, discv5, discover, connect, disconnect} = setup();
+    manager.onCommitteeSubscriptions();
+    const enr = createEnr(1);
+    await discover(enr);
+    const connection = connect(enr.peerId);
+    manager.onCommitteeSubscriptions();
+    disconnect(connection);
+    manager.onCommitteeSubscriptions();
+    await Promise.resolve();
+
+    expect(discv5.getKadValues).not.toHaveBeenCalled();
+  });
+
+  it("preserves connected ENRs when KAD rejects and retries on the next heartbeat", async () => {
+    const {manager, networkCore, discv5, logger, discover, connect, churn} = setup();
+    const known = createEnr(1);
+    const missing = createEnr(50);
+    await discover(known);
+    connect(known.peerId);
+    connect(missing.peerId);
+    churn();
+    const error = new Error("discv5 stopped");
+    discv5.getKadValues.mockRejectedValueOnce(error);
+    manager.onCommitteeSubscriptions();
+    await Promise.resolve();
+
+    expect((await networkCore.dumpPeer(known.peerId.toString()))?.enr).toBe(known.encodeTxt());
+    expect((await networkCore.dumpPeer(missing.peerId.toString()))?.enr).toBeNull();
+    expect(logger.debug).toHaveBeenCalledWith("Could not update peer ENRs from discv5", {}, error);
+
+    discv5.getKadValues.mockResolvedValueOnce([missing.toENR()]);
+    manager.onCommitteeSubscriptions();
+    await Promise.resolve();
+    expect((await networkCore.dumpPeer(missing.peerId.toString()))?.enr).toBe(missing.encodeTxt());
+    expect(discv5.getKadValues).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not restore disconnected peer data when a pending KAD lookup resolves", async () => {
+    const {manager, networkCore, peersData, discv5, connect, disconnect} = setup();
+    const enr = createEnr(1);
+    const peerIdStr = enr.peerId.toString();
+    const connection = connect(enr.peerId);
+    const lookup = defer<Awaited<ReturnType<Discv5Worker["getKadValues"]>>>();
+    discv5.getKadValues.mockReturnValueOnce(lookup.promise);
+    manager.onCommitteeSubscriptions();
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
+
+    disconnect(connection);
+    lookup.resolve([enr.toENR()]);
+    await Promise.resolve();
+
+    expect(await networkCore.dumpPeer(peerIdStr)).toMatchObject({enr: null, state: "disconnected"});
+    expect(peersData.connectedPeers.has(peerIdStr)).toBe(false);
+  });
+
+  it("does not overwrite an ENR discovered while a KAD lookup is pending", async () => {
+    const {manager, peersData, discv5, connect, discover} = setup();
+    const enr = createEnr(1);
+    connect(enr.peerId);
+    const oldEnr = enr.toENR();
+    const lookup = defer<Awaited<ReturnType<Discv5Worker["getKadValues"]>>>();
+    discv5.getKadValues.mockReturnValueOnce(lookup.promise);
+    manager.onCommitteeSubscriptions();
+
+    enr.setLocationMultiaddr(multiaddr("/ip4/127.0.0.1/tcp/9001"));
+    await discover(enr);
+    lookup.resolve([oldEnr]);
+    await Promise.resolve();
+
+    expect(peersData.connectedPeers.get(enr.peerId.toString())?.enr).toEqual({txt: enr.encodeTxt(), seq: enr.seq});
+  });
+
+  it("coalesces pending KAD lookups and retries missing peers on a later heartbeat", async () => {
+    const {manager, peersData, discv5, connect} = setup();
+    const enr = createEnr(1);
+    connect(enr.peerId);
+    const lookup = defer<Awaited<ReturnType<Discv5Worker["getKadValues"]>>>();
+    discv5.getKadValues.mockReturnValueOnce(lookup.promise);
+    manager.onCommitteeSubscriptions();
+    manager.onCommitteeSubscriptions();
+    expect(discv5.getKadValues).toHaveBeenCalledOnce();
+
+    lookup.resolve([]);
+    await Promise.resolve();
+    discv5.getKadValues.mockResolvedValueOnce([enr.toENR()]);
+    manager.onCommitteeSubscriptions();
+    await Promise.resolve();
+
+    expect(peersData.connectedPeers.get(enr.peerId.toString())?.enr).toEqual({txt: enr.encodeTxt(), seq: enr.seq});
+    expect(discv5.getKadValues).toHaveBeenCalledTimes(2);
+  });
+
+  describe("status around a fork boundary", () => {
+    const gloasEpoch = 10;
+    const blobParametersEpoch = 20;
+    const chainConfig = createChainForkConfig({
+      ...config,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: gloasEpoch,
+      HEZE_FORK_EPOCH: Infinity,
+      BLOB_SCHEDULE: [{EPOCH: blobParametersEpoch, MAX_BLOBS_PER_BLOCK: 21}],
+    });
+    const beaconConfig = createBeaconConfig(chainConfig, new Uint8Array(32));
+    const otherNetworkConfig = createBeaconConfig(chainConfig, new Uint8Array(32).fill(1));
+
+    function getStatusAtEpoch(config: BeaconConfig, epoch: number): Status {
+      const forkDigest = config.forkBoundary2ForkDigest(config.getForkBoundaryAtEpoch(epoch));
+      return {...ssz.fulu.Status.defaultValue(), forkDigest};
+    }
+
+    for (const [name, epoch] of [
+      ["hard fork", gloasEpoch],
+      ["blob parameter only fork", blobParametersEpoch],
+    ] as const) {
+      const testCases = [
+        {id: "accepts the next digest just before the fork", ms: -400, theirs: epoch, relevant: true},
+        {id: "accepts the previous digest just after the fork", ms: 400, theirs: epoch - 1, relevant: true},
+        {id: "rejects the next digest long before the fork", ms: -1000, theirs: epoch, relevant: false},
+        {id: "rejects the previous digest long after the fork", ms: 1000, theirs: epoch - 1, relevant: false},
+        {id: "rejects another network", ms: -400, theirs: epoch, relevant: false, theirConfig: otherNetworkConfig},
+      ];
+
+      it.each(testCases)(`${name}: $id`, async ({ms, theirs, relevant, theirConfig}) => {
+        const forkTimeMs = epoch * SLOTS_PER_EPOCH * beaconConfig.SLOT_DURATION_MS;
+        vi.setSystemTime(forkTimeMs + ms);
+        const controller = new AbortController();
+        const {connect, events, peersData, peerRpcScores} = setup(undefined, {
+          beaconConfig,
+          clock: new Clock({config: beaconConfig, genesisTime: 0, signal: controller.signal}),
+          status: getStatusAtEpoch(beaconConfig, ms < 0 ? epoch - 1 : epoch),
+        });
+        const peer = createEnr(1).peerId;
+        const peerIdStr = peer.toString();
+        connect(peer);
+
+        events.emit(NetworkEvent.reqRespRequest, {
+          peer,
+          peerClient: "Unknown",
+          request: {method: ReqRespMethod.Status, body: getStatusAtEpoch(theirConfig ?? beaconConfig, theirs)},
+        });
+        // The cool-down of an irrelevant peer is applied after the goodbye and disconnect
+        await vi.advanceTimersByTimeAsync(0);
+        controller.abort();
+
+        expect(peersData.connectedPeers.get(peerIdStr)?.relevantStatus).toBe(relevant ? "relevant" : "irrelevant");
+        expect(peerRpcScores.isCoolingDown(peerIdStr)).toBe(!relevant);
+      });
+    }
+  });
+});

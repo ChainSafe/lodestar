@@ -15,7 +15,7 @@ const c = @import("constants");
 const preset = @import("preset").preset;
 const DOMAIN_DEPOSIT = c.DOMAIN_DEPOSIT;
 const ZERO_HASH = @import("constants").ZERO_HASH;
-const computeDomain = @import("../utils/domain.zig").computeDomain;
+const computeDomain = BeaconConfig.computeDomain;
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 const bls = @import("bls");
 const verify = @import("../utils/bls.zig").verify;
@@ -73,7 +73,7 @@ pub fn processDeposit(
     );
     // verify the merkle branch
     var deposit_data_root: Root = undefined;
-    try types.phase0.DepositData.hashTreeRoot(&deposit.data, &deposit_data_root);
+    try types.phase0.DepositData.value.hashTreeRoot(&deposit.data, &deposit_data_root);
 
     var eth1_data = try state.eth1Data();
     const deposit_root = try eth1_data.getFieldRoot("deposit_root");
@@ -116,8 +116,8 @@ pub fn applyDeposit(
     const amount = deposit.amount();
     const signature = deposit.signature();
 
-    const cached_index = epoch_cache.pubkey_cache.get(io, pubkey.*);
-    const is_new_validator = cached_index == null or cached_index.? >= try state.validatorsCount();
+    const cached_index = try epoch_cache.getValidatorIndex(io, state, pubkey);
+    const is_new_validator = cached_index == null;
 
     if (comptime fork.lt(.electra)) {
         if (is_new_validator) {
@@ -195,7 +195,10 @@ pub fn addValidatorToRegistry(
     // - Should have equal performance since it sets a value in a flat array
     try epoch_cache.effectiveBalanceIncrementsAppend(validator_index, effective_balance);
 
-    try epoch_cache.pubkey_cache.appendWithDiagnostics(io, pubkey.*, validator_index, diag);
+    // Since Electra the index can still differ between branches, see `addActivatedPubkeys`
+    if (comptime fork.lt(.electra)) {
+        try epoch_cache.pubkey_cache.appendWithDiagnostics(io, pubkey.*, validator_index, diag);
+    }
 
     // Only after altair:
     if (comptime fork.gte(.altair)) {
@@ -249,7 +252,7 @@ fn depositSigningRoot(
 
     // fork-agnostic domain since deposits are valid across forks
     var domain: Domain = undefined;
-    try computeDomain(DOMAIN_DEPOSIT, GENESIS_FORK_VERSION, ZERO_HASH, &domain);
+    computeDomain(DOMAIN_DEPOSIT, GENESIS_FORK_VERSION, ZERO_HASH, &domain);
     try computeSigningRoot(types.phase0.DepositMessage, &deposit_message, &domain, signing_root);
 }
 

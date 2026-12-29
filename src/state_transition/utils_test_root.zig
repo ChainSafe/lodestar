@@ -14,7 +14,6 @@ test "state_transition utils" {
     _ = @import("utils/capella.zig");
     _ = @import("utils/committee_indices.zig");
     _ = @import("utils/deposit.zig");
-    _ = @import("utils/domain.zig");
     _ = @import("utils/electra.zig");
     _ = @import("utils/epoch.zig");
     _ = @import("utils/epoch_shuffling.zig");

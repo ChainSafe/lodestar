@@ -27,7 +27,7 @@ pub fn processPtcWindow(
         owned_shuffling = try computeEpochShufflingForFork(fork, allocator, io, state, indices, next_epoch);
         break :blk owned_shuffling.?;
     };
-    const committees = try computePayloadTimelinessCommitteesForEpoch(fork, state, next_epoch, shuffling, epoch_cache.getEffectiveBalanceIncrements().items);
+    const committees = try computePayloadTimelinessCommitteesForEpoch(fork, io, state, next_epoch, shuffling, epoch_cache.getEffectiveBalanceIncrements().items);
     var window = try state.inner.get("ptc_window");
     for (0..ForkTypes(fork).PtcWindow.length - preset.SLOTS_PER_EPOCH) |i| {
         var old = try window.getReadonly(i + preset.SLOTS_PER_EPOCH);

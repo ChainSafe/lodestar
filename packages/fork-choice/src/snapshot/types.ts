@@ -1,5 +1,5 @@
 import {RootHex, Slot, ValidatorIndex} from "@lodestar/types";
-import {CheckpointWithHex, JustifiedBalances} from "../forkChoice/store.js";
+import {CheckpointWithHex, FinalizedBlockDependentRoots, JustifiedBalances} from "../forkChoice/store.js";
 import {ProtoBlock} from "../protoArray/interface.js";
 
 /**
@@ -12,6 +12,7 @@ export type ForkChoiceSnapshot = {
   justified: CheckpointWithBalances;
   unrealizedJustified: CheckpointWithBalances;
   finalized: CheckpointWithHex;
+  finalizedBlockDependentRoots: FinalizedBlockDependentRoots | null;
   unrealizedFinalized: CheckpointWithHex;
   equivocatingIndices: ValidatorIndex[];
   /** Proto-array nodes in insertion order, so every parent index points to an earlier node */

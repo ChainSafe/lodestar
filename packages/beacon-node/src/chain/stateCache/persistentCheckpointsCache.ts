@@ -782,15 +782,27 @@ export class PersistentCheckpointStateCache implements CheckpointStateCache {
    *   - In reorged condition, we may persist multiple (most likely 2) checkpoint states per epoch.
    */
   private async processPastEpoch(blockRootHex: RootHex, state: IBeaconStateView, epoch: Epoch): Promise<number> {
+    // for each epoch, usually there are 2 rootHexes respective to the 2 checkpoint states: Previous Root Checkpoint State and Current Root Checkpoint State
+    const cpRootHexes = this.epochIndex.get(epoch) ?? [];
+    const hasInMemoryState = Array.from(cpRootHexes).some((rootHex) => {
+      const cacheItem = this.cache.get(toCacheKey({epoch, rootHex}));
+      return cacheItem !== undefined && isInMemoryCacheItem(cacheItem);
+    });
+    // return early if we already persisted this epoch
+    // this is to avoid having to read getBlockRootAtSlot() from state which may throw error
+    if (!hasInMemoryState) {
+      return 0;
+    }
+
     let persistCount = 0;
     const epochBoundarySlot = computeStartSlotAtEpoch(epoch);
     const epochBoundaryRoot =
       epochBoundarySlot === state.slot ? fromHex(blockRootHex) : state.getBlockRootAtSlot(epochBoundarySlot);
     const epochBoundaryHex = toRootHex(epochBoundaryRoot);
-    const prevEpochRoot = toRootHex(state.getBlockRootAtSlot(epochBoundarySlot - 1));
+    // The genesis checkpoint has no previous slot.
+    const prevEpochRoot =
+      epochBoundarySlot === 0 ? undefined : toRootHex(state.getBlockRootAtSlot(epochBoundarySlot - 1));
 
-    // for each epoch, usually there are 2 rootHexes respective to the 2 checkpoint states: Previous Root Checkpoint State and Current Root Checkpoint State
-    const cpRootHexes = this.epochIndex.get(epoch) ?? [];
     const persistedRootHexes = new Set<RootHex>();
 
     // 1) if there is no CRCS, persist PRCS (block 0 of epoch is skipped). In this case prevEpochRoot === epochBoundaryHex

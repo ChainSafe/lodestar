@@ -3,10 +3,6 @@ const ForkSeq = @import("config").ForkSeq;
 const spec_test_options = @import("spec_test_options");
 const RunnerKind = @import("./runner_kind.zig").RunnerKind;
 
-// v1.7.0-beta.5 still has EIP-7805 in Heze, removed in https://github.com/ethereum/consensus-specs/pull/5927.
-// Remove with the next spec release.
-const skip_heze = std.mem.eql(u8, spec_test_options.spec_test_version, "v1.7.0-beta.5");
-
 const supported_forks = [_]ForkSeq{
     .phase0,
     .altair,
@@ -16,7 +12,8 @@ const supported_forks = [_]ForkSeq{
     .electra,
     .fulu,
     .gloas,
-} ++ if (skip_heze) [_]ForkSeq{} else [_]ForkSeq{.heze};
+    .heze,
+};
 
 const supported_test_runners = [_]RunnerKind{
     .merkle_proof,

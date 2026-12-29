@@ -537,6 +537,38 @@ describe("FlatFileStore reqresp handler integration", () => {
       expect(getSerializedDataColumnSidecars).toHaveBeenCalledWith(10, ROOT_A, [0]);
     });
 
+    it("should serve each (blockRoot, column) pair once by root", async () => {
+      const getSerializedDataColumnSidecars = vi
+        .fn()
+        .mockImplementation(async (_slot: number, _root: string, indices: number[]) =>
+          indices.map((index) => new Uint8Array(32).fill(index))
+        );
+      const {chain, db} = makeMockChainAndDb({
+        finalizedSlot: 9,
+        custodyColumns: [0, 1],
+        forkChoiceBlockByRoot: {slot: 10, blockRoot: ROOT_A, payloadStatus: PayloadStatus.FULL},
+        getSerializedDataColumnSidecars,
+      });
+      const blockRoot = fromHex(ROOT_A);
+
+      const responses = await collectAsync(
+        onDataColumnSidecarsByRoot(
+          [
+            {blockRoot, columns: [0, 0, 1]},
+            {blockRoot, columns: [1, 0]},
+          ],
+          chain,
+          db,
+          mockPeerId,
+          "test-client"
+        )
+      );
+
+      expect(responses).toHaveLength(2);
+      expect(getSerializedDataColumnSidecars).toHaveBeenCalledTimes(1);
+      expect(getSerializedDataColumnSidecars).toHaveBeenCalledWith(10, ROOT_A, [0, 1]);
+    });
+
     for (const {name, payloadStatus} of [
       {name: "PENDING", payloadStatus: PayloadStatus.PENDING},
       {name: "EMPTY", payloadStatus: PayloadStatus.EMPTY},

@@ -10,7 +10,7 @@ const Slot = types.primitive.Slot.Type;
 
 pub fn isSlashableAttestationData(data1: *const AttestationData, data2: *const AttestationData) bool {
     // Double vote
-    if (!types.phase0.AttestationData.equals(data1, data2) and data1.target.epoch == data2.target.epoch) {
+    if (!types.phase0.AttestationData.value.equals(data1, data2) and data1.target.epoch == data2.target.epoch) {
         return true;
     }
     // Surround vote

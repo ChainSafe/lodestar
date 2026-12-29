@@ -3,15 +3,14 @@ const Allocator = std.mem.Allocator;
 const hashing = @import("hashing");
 const Depth = hashing.Depth;
 const Node = @import("persistent_merkle_tree").Node;
-const Gindex = @import("persistent_merkle_tree").Gindex;
 const isBasicType = @import("../type/type_kind.zig").isBasicType;
 const isFixedType = @import("../type/type_kind.zig").isFixedType;
 
 const type_root = @import("../type/root.zig");
 const chunkDepth = type_root.chunkDepth;
 
-const tree_view_root = @import("root.zig");
 const CompositeChunks = @import("chunks.zig").CompositeChunks;
+const Constructors = @import("utils/constructors.zig").Constructors;
 const assertTreeViewType = @import("utils/assert.zig").assertTreeViewType;
 const CloneOpts = @import("utils/clone_opts.zig").CloneOpts;
 
@@ -42,6 +41,9 @@ pub fn ArrayCompositeTreeView(comptime ST: type) type {
         const base_chunk_depth: Depth = @intCast(ST.chunk_depth);
         const chunk_depth: Depth = chunkDepth(Depth, base_chunk_depth, ST);
         const Chunks = CompositeChunks(ST, chunk_depth);
+
+        pub const fromBytes = Constructors(Self).fromBytes;
+        pub const fromValue = Constructors(Self).fromValue;
 
         pub fn init(allocator: Allocator, pool: *Node.Pool, root: Node.Id) !*Self {
             const ptr = try allocator.create(Self);
@@ -84,12 +86,6 @@ pub fn ArrayCompositeTreeView(comptime ST: type) type {
             return self.chunks.state.root.getRoot(self.chunks.state.pool);
         }
 
-        pub fn fromValue(allocator: Allocator, pool: *Node.Pool, value: *const ST.Type) !*Self {
-            const root = try ST.tree.fromValue(pool, value);
-            errdefer pool.unref(root);
-            return try Self.init(allocator, pool, root);
-        }
-
         pub fn toValue(self: *Self, allocator: Allocator, out: *ST.Type) !void {
             try self.commit();
             if (comptime isFixedType(ST)) {
@@ -113,9 +109,18 @@ pub fn ArrayCompositeTreeView(comptime ST: type) type {
             return self.chunks.getReadonly(index);
         }
 
-        pub fn getValue(self: *Self, allocator: Allocator, index: usize, out: *ST.Element.Type) !void {
+        pub fn getValue(self: *Self, index: usize, out: *ST.Element.Type) !void {
+            try checkIndex(index);
+            return self.chunks.getValue(index, out);
+        }
+
+        pub fn getValueAlloc(self: *Self, allocator: Allocator, index: usize, out: *ST.Element.Type) !void {
+            try checkIndex(index);
+            return self.chunks.getValueAlloc(allocator, index, out);
+        }
+
+        fn checkIndex(index: usize) !void {
             if (index >= length) return error.IndexOutOfBounds;
-            return self.chunks.getValue(allocator, index, out);
         }
 
         pub fn setValue(self: *Self, index: usize, value: *const ST.Element.Type) !void {
@@ -143,19 +148,15 @@ pub fn ArrayCompositeTreeView(comptime ST: type) type {
 
         /// Serialize the tree view into a provided buffer.
         /// Returns the number of bytes written.
-        pub fn serializeIntoBytes(self: *Self, out: []u8) !usize {
+        pub fn toBytes(self: *Self, out: []u8) !usize {
             try self.commit();
-            return try ST.tree.serializeIntoBytes(self.chunks.state.root, self.chunks.state.pool, out);
+            return try ST.tree.toBytes(self.chunks.state.root, self.chunks.state.pool, out);
         }
 
         /// Get the serialized size of this tree view.
         pub fn serializedSize(self: *Self) !usize {
             try self.commit();
-            if (comptime isFixedType(ST)) {
-                return ST.fixed_size;
-            } else {
-                return ST.tree.serializedSize(self.chunks.state.root, self.chunks.state.pool);
-            }
+            return ST.tree.serializedSize(self.chunks.state.root, self.chunks.state.pool);
         }
     };
 

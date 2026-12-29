@@ -14,11 +14,10 @@ export function validateLightClientFinalityUpdate(
 ): void {
   assertLightClientServer(chain.lightClientServer);
 
-  // [IGNORE] No other finality_update with a lower or equal finalized_header.slot was already forwarded on the network
-  const gossipedFinalitySlot = gossipedFinalityUpdate.finalizedHeader.beacon.slot;
-  const localFinalityUpdate = chain.lightClientServer.getFinalityUpdate();
-
-  if (localFinalityUpdate && gossipedFinalitySlot <= localFinalityUpdate.finalizedHeader.beacon.slot) {
+  // [IGNORE] The `finalized_header.beacon.slot` is greater than that of all previously forwarded `finality_update`s,
+  // or it matches the highest previously forwarded slot and also has a `sync_aggregate` indicating supermajority (> 2/3)
+  // sync committee participation while the previously forwarded `finality_update` for that slot did not indicate supermajority
+  if (!chain.lightClientServer.isFinalityUpdateNewerThanForwarded(gossipedFinalityUpdate)) {
     throw new LightClientError(GossipAction.IGNORE, {
       code: LightClientErrorCode.FINALITY_UPDATE_ALREADY_FORWARDED,
     });
@@ -35,6 +34,7 @@ export function validateLightClientFinalityUpdate(
   }
 
   // [IGNORE] The received finality_update matches the locally computed one exactly
+  const localFinalityUpdate = chain.lightClientServer.getFinalityUpdate();
   const sszType = config.getPostAltairForkTypes(
     gossipedFinalityUpdate.attestedHeader.beacon.slot
   ).LightClientFinalityUpdate;
@@ -43,4 +43,7 @@ export function validateLightClientFinalityUpdate(
       code: LightClientErrorCode.FINALITY_UPDATE_NOT_MATCHING_LOCAL,
     });
   }
+
+  // All checks passed, the update is forwarded on the network
+  chain.lightClientServer.onFinalityUpdateForwarded(gossipedFinalityUpdate);
 }

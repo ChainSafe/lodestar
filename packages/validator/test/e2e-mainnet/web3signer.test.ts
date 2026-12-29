@@ -58,6 +58,8 @@ describe("web3signer signature test", () => {
         interopSecretKeys(2).map((k) => k.toHex())
       ),
       password: password,
+      // web3signer's built-in mainnet config does not schedule Gloas yet
+      gloasForkEpoch: config.GLOAS_FORK_EPOCH,
     });
     validatorStoreRemote = await getValidatorStore({
       type: SignerType.Remote,

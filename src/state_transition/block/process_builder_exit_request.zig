@@ -1,5 +1,4 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -13,28 +12,26 @@ const IndexedBuilderState = @import("indexed_builder_state.zig").IndexedBuilderS
 
 pub fn processBuilderExitRequest(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     state: *BeaconState(fork),
     request: *const ForkTypes(fork).BuilderExitRequest.Type,
 ) !void {
-    try processBuilderExitRequestWithIndex(fork, allocator, config, state, request, null);
+    try processBuilderExitRequestWithIndex(fork, config, state, request, null);
 }
 
 pub fn processBuilderExitRequestWithIndex(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     state: *BeaconState(fork),
     request: *const ForkTypes(fork).BuilderExitRequest.Type,
     indexed: ?*IndexedBuilderState(fork),
 ) !void {
-    const maybe_builder_index = if (indexed) |cache| cache.find(&request.pubkey) else try findBuilderIndexByPubkey(fork, allocator, state, &request.pubkey);
+    const maybe_builder_index = if (indexed) |cache| cache.find(&request.pubkey) else try findBuilderIndexByPubkey(fork, state, &request.pubkey);
     const builder_index = maybe_builder_index orelse return;
 
     var builders = try state.inner.get("builders");
     var builder: ForkTypes(fork).Builder.Type = undefined;
-    try builders.getValue(allocator, builder_index, &builder);
+    try builders.getValue(builder_index, &builder);
 
     if (!isActiveBuilder(fork, &builder, try state.finalizedEpoch())) {
         return;

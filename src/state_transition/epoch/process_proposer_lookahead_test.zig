@@ -100,7 +100,7 @@ test "memory_safety: proposer lookahead should leave the shuffle job for deinit 
     // already copied the active indices.
     test_state.epoch_transition_cache.next_shuffling_active_indices = &.{};
 
-    try std.testing.expectError(error.InvalidIndexCount, processProposerLookahead(
+    try std.testing.expectError(error.EmptyActiveIndices, processProposerLookahead(
         .fulu,
         std.testing.io,
         epoch_cache,

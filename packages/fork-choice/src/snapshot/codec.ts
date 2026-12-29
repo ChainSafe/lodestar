@@ -9,7 +9,7 @@ import {CheckpointWithBalances, ForkChoiceSnapshot, PtcVotesSnapshot, SnapshotNo
  * Binary layout version of `ForkChoiceSnapshot`. Bump on any layout change, a reader rejects other versions and the
  * node falls back to starting from the finalized state.
  */
-export const FORK_CHOICE_SNAPSHOT_VERSION = 1;
+export const FORK_CHOICE_SNAPSHOT_VERSION = 2;
 
 export enum ForkChoiceSnapshotErrorCode {
   UNSUPPORTED_VERSION = "FORK_CHOICE_SNAPSHOT_ERROR_UNSUPPORTED_VERSION",
@@ -58,6 +58,13 @@ export function encodeForkChoiceSnapshot(snapshot: ForkChoiceSnapshot): Uint8Arr
   w.u8(sharedBalances ? 1 : 0);
   if (!sharedBalances) w.u16Array(snapshot.unrealizedJustified.balances);
   w.checkpoint(snapshot.finalized);
+  const roots = snapshot.finalizedBlockDependentRoots;
+  w.u8(roots === null ? 0 : 1);
+  if (roots !== null) {
+    w.root(roots.blockRoot);
+    w.root(roots.previous);
+    w.root(roots.current);
+  }
   w.checkpoint(snapshot.unrealizedFinalized);
 
   w.u32(snapshot.equivocatingIndices.length);
@@ -89,9 +96,12 @@ export function decodeForkChoiceSnapshot(bytes: Uint8Array): ForkChoiceSnapshot 
   const unrealizedJustifiedCheckpoint = r.checkpoint();
   const unrealizedJustified: CheckpointWithBalances = {
     checkpoint: unrealizedJustifiedCheckpoint,
-    balances: readSharedFlag(r) ? justified.balances : r.u16Array(),
+    balances: readFlag(r, "shared balances") ? justified.balances : r.u16Array(),
   };
   const finalized = r.checkpoint();
+  const finalizedBlockDependentRoots = readFlag(r, "finalized dependent roots")
+    ? {blockRoot: r.root(), previous: r.root(), current: r.root()}
+    : null;
   const unrealizedFinalized = r.checkpoint();
 
   const equivocatingIndices = new Array<number>(r.length(4));
@@ -117,6 +127,7 @@ export function decodeForkChoiceSnapshot(bytes: Uint8Array): ForkChoiceSnapshot 
     justified,
     unrealizedJustified,
     finalized,
+    finalizedBlockDependentRoots,
     unrealizedFinalized,
     equivocatingIndices,
     nodes,
@@ -126,9 +137,9 @@ export function decodeForkChoiceSnapshot(bytes: Uint8Array): ForkChoiceSnapshot 
   };
 }
 
-function readSharedFlag(r: Reader): boolean {
+function readFlag(r: Reader, name: string): boolean {
   const flag = r.u8();
-  if (flag > 1) malformed(`shared balances flag ${flag}`);
+  if (flag > 1) malformed(`${name} flag ${flag}`);
   return flag === 1;
 }
 

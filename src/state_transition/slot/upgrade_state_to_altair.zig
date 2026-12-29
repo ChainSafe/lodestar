@@ -111,7 +111,7 @@ fn translateParticipation(
     const pending_attestations = try pending_attestations_tree.getAllReadonlyValues(allocator);
     defer {
         for (pending_attestations) |*attestation| {
-            types.phase0.PendingAttestation.deinit(allocator, attestation);
+            types.phase0.PendingAttestation.value.deinit(allocator, attestation);
         }
         allocator.free(pending_attestations);
     }
@@ -167,7 +167,7 @@ test "memory_safety: translateParticipation should release participation on allo
     defer epoch_cache.deinit();
 
     var attestation = types.phase0.PendingAttestation.default_value;
-    defer types.phase0.PendingAttestation.deinit(allocator, &attestation);
+    defer types.phase0.PendingAttestation.value.deinit(allocator, &attestation);
     attestation.inclusion_delay = preset.MIN_ATTESTATION_INCLUSION_DELAY;
     const committee = try epoch_cache.getBeaconCommittee(0, 0, null);
     try attestation.aggregation_bits.resize(allocator, committee.len);

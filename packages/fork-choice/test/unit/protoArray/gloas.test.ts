@@ -455,6 +455,14 @@ describe("Gloas Fork Choice", () => {
       });
     });
 
+    it("shouldBuildOnFull returns true for a Fulu head at the first Gloas slot", () => {
+      const fuluBlock = createTestBlock(gloasForkSlot - 1, "0x02", genesisRoot);
+      protoArray.onBlock(fuluBlock, fuluBlock.slot, null);
+
+      const head = protoArray.findHead(fuluBlock.blockRoot, gloasForkSlot);
+      expect(protoArray.shouldBuildOnFull(head, gloasForkSlot)).toBe(true);
+    });
+
     it("first Gloas block points to FULL parent (Fulu block)", () => {
       // Add pre-Gloas block
       const fuluBlock = createTestBlock(gloasForkSlot - 1, "0x02", genesisRoot);

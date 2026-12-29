@@ -11,6 +11,7 @@ export enum ForkName {
   fulu = "fulu",
   gloas = "gloas",
   heze = "heze",
+  izar = "izar",
 }
 
 /**
@@ -26,6 +27,7 @@ export enum ForkSeq {
   fulu = 6,
   gloas = 7,
   heze = 8,
+  izar = 9,
 }
 
 function exclude<T extends ForkName, U extends T>(coll: T[], val: U[]): Exclude<T, U>[] {
@@ -143,4 +145,21 @@ export const forkPostHeze = exclude(forkAll, [
 ]);
 export function isForkPostHeze(fork: ForkName): fork is ForkPostHeze {
   return isForkPostGloas(fork) && fork !== ForkName.gloas;
+}
+
+export type ForkPreIzar = ForkPreHeze | ForkName.heze;
+export type ForkPostIzar = Exclude<ForkName, ForkPreIzar>;
+export const forkPostIzar = exclude(forkAll, [
+  ForkName.phase0,
+  ForkName.altair,
+  ForkName.bellatrix,
+  ForkName.capella,
+  ForkName.deneb,
+  ForkName.electra,
+  ForkName.fulu,
+  ForkName.gloas,
+  ForkName.heze,
+]);
+export function isForkPostIzar(fork: ForkName): fork is ForkPostIzar {
+  return isForkPostHeze(fork) && fork !== ForkName.heze;
 }

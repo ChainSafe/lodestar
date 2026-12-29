@@ -79,7 +79,7 @@ test "TreeView list element roundtrip" {
     expected_list.items[4] = 123;
 
     var expected_root: [32]u8 = undefined;
-    try ListType.hashTreeRoot(&expected_list, &expected_root);
+    try ListType.value.hashTreeRoot(&expected_list, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try view.hashTreeRootInto(&actual_root);
@@ -125,7 +125,7 @@ test "TreeView list push updates cached length" {
     try expected.appendSlice(allocator, &[_]u32{ 1, 2, 3, 55 });
 
     var expected_root: [32]u8 = undefined;
-    try ListType.hashTreeRoot(&expected, &expected_root);
+    try ListType.value.hashTreeRoot(&expected, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try view.hashTreeRootInto(&actual_root);
@@ -216,7 +216,7 @@ test "TreeView list push batches before commit" {
     try expected.appendSlice(allocator, &[_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9 });
 
     var expected_root: [32]u8 = undefined;
-    try ListType.hashTreeRoot(&expected, &expected_root);
+    try ListType.value.hashTreeRoot(&expected, &expected_root);
     var actual_root: [32]u8 = undefined;
     try view.hashTreeRootInto(&actual_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
@@ -364,7 +364,7 @@ test "TreeView list sliceTo returns original when truncation unnecessary" {
     try std.testing.expectEqual(try view.length(), try sliced.length());
 
     var expected_root: [32]u8 = undefined;
-    try ListType.hashTreeRoot(&list, &expected_root);
+    try ListType.value.hashTreeRoot(&list, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try sliced.hashTreeRootInto(&actual_root);
@@ -416,18 +416,18 @@ test "TreeView basic list sliceTo matches incremental snapshots" {
         try std.testing.expectEqual(expected_len, actual.items.len);
         try std.testing.expectEqualSlices(u64, expected.items, actual.items);
 
-        const serialized_len = ListType.serializedSize(&expected);
+        const serialized_len = ListType.value.serializedSize(&expected);
         const expected_bytes = try allocator.alloc(u8, serialized_len);
         defer allocator.free(expected_bytes);
         const actual_bytes = try allocator.alloc(u8, serialized_len);
         defer allocator.free(actual_bytes);
 
-        _ = ListType.serializeIntoBytes(&expected, expected_bytes);
-        _ = ListType.serializeIntoBytes(&actual, actual_bytes);
+        _ = ListType.value.toBytes(&expected, expected_bytes);
+        _ = ListType.value.toBytes(&actual, actual_bytes);
         try std.testing.expectEqualSlices(u8, expected_bytes, actual_bytes);
 
         var expected_root: [32]u8 = undefined;
-        try ListType.hashTreeRoot(&expected, &expected_root);
+        try ListType.value.hashTreeRoot(&expected, &expected_root);
 
         var actual_root: [32]u8 = undefined;
         try sliced.hashTreeRootInto(&actual_root);
@@ -471,7 +471,7 @@ test "TreeView list sliceTo truncates tail elements" {
     try expected.appendSlice(allocator, values[0..3]);
 
     var expected_root: [32]u8 = undefined;
-    try ListType.hashTreeRoot(&expected, &expected_root);
+    try ListType.value.hashTreeRoot(&expected, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try sliced.hashTreeRootInto(&actual_root);
@@ -504,7 +504,7 @@ test "ListBasicTreeView - push and serialize" {
     const size = try view.serializedSize();
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = try view.serializeIntoBytes(serialized);
+    const written = try view.toBytes(serialized);
     try std.testing.expectEqual(size, written);
 
     try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 2, 3, 4 }, serialized);
@@ -544,7 +544,7 @@ test "ListBasicTreeView - sliceTo and serialize" {
     const size = try sliced.serializedSize();
     const serialized = try allocator.alloc(u8, size);
     defer allocator.free(serialized);
-    const written = try sliced.serializeIntoBytes(serialized);
+    const written = try sliced.toBytes(serialized);
     try std.testing.expectEqual(size, written);
 
     try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 2 }, serialized);
@@ -569,9 +569,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly within first chunked_leaf
 
     var it = view.iteratorReadonly(0);
     for (0..item_count) |i| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(src.items[i], got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 test "ListBasicTreeView chunked_leaf: iteratorReadonly across chunked_leaf boundary" {
@@ -595,9 +596,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly across chunked_leaf bound
 
     var it = view.iteratorReadonly(0);
     for (0..item_count) |i| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(src.items[i], got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 // Pushing across chunk boundaries must keep each ChunkedLeaf's `len` (valid
@@ -705,9 +707,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly with start_index mid-chun
     const start: usize = 4500;
     var it = view.iteratorReadonly(start);
     for (start..item_count) |i| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(src.items[i], got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 test "ListBasicTreeView chunked_leaf: iteratorReadonly on sparsely grown list" {
@@ -734,9 +737,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly on sparsely grown list" {
 
     var it = view.iteratorReadonly(0);
     for (0..item_count) |i| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(@as(u64, @intCast(i + 1)), got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 test "ListBasicTreeView chunked_leaf: sliceTo within first chunked_leaf" {
@@ -773,7 +777,7 @@ test "ListBasicTreeView chunked_leaf: sliceTo within first chunked_leaf" {
     defer ref.deinit(allocator);
     try ref.appendSlice(allocator, src.items[0 .. cut + 1]);
     var expected_root: [32]u8 = undefined;
-    try ListTLeaf.hashTreeRoot(&ref, &expected_root);
+    try ListTLeaf.value.hashTreeRoot(&ref, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try sliced.hashTreeRootInto(&actual_root);
@@ -811,7 +815,7 @@ test "ListBasicTreeView chunked_leaf: sliceTo at chunked_leaf boundary" {
     try ref.appendSlice(allocator, src.items[0 .. cut + 1]);
 
     var expected_root: [32]u8 = undefined;
-    try ListTLeaf.hashTreeRoot(&ref, &expected_root);
+    try ListTLeaf.value.hashTreeRoot(&ref, &expected_root);
     var actual_root: [32]u8 = undefined;
     try sliced.hashTreeRootInto(&actual_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
@@ -854,7 +858,7 @@ test "ListBasicTreeView chunked_leaf: sliceTo across chunked_leaf boundary" {
     defer ref.deinit(allocator);
     try ref.appendSlice(allocator, src.items[0 .. cut + 1]);
     var expected_root: [32]u8 = undefined;
-    try ListTLeaf.hashTreeRoot(&ref, &expected_root);
+    try ListTLeaf.value.hashTreeRoot(&ref, &expected_root);
     var actual_root: [32]u8 = undefined;
     try sliced.hashTreeRootInto(&actual_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &actual_root);
@@ -915,7 +919,7 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly handles zero-sentinel chu
     // First chunked_leaf: real data. Each chunk holds u256 (chunk_idx + 1) = 4
     // little-endian u64s, so item j in chunk c has value = (c+1) >> (j%4 * 64).
     for (0..items_in_cl0) |item_idx| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         const chunk_idx = item_idx / 4;
         const u64_idx = item_idx % 4;
         const u256_val: u256 = @intCast(chunk_idx + 1);
@@ -926,9 +930,10 @@ test "ListBasicTreeView chunked_leaf: iteratorReadonly handles zero-sentinel chu
     // Crossed into chunked_leaf 1 — zero sentinel. Iterator's `.zero` branch
     // should yield zero values without dereferencing payload.
     for (0..items_in_cl1) |_| {
-        const got = try it.next();
+        const got = (try it.next()).?;
         try std.testing.expectEqual(@as(u64, 0), got);
     }
+    try std.testing.expectEqual(null, try it.next());
 }
 
 test "ListBasicTreeView chunked_leaf: sliceTo handles zero-sentinel boundary" {
@@ -978,7 +983,7 @@ test "ListBasicTreeView chunked_leaf: sliceTo handles zero-sentinel boundary" {
     try ref.appendSlice(allocator, ref_items);
 
     var expected_root: [32]u8 = undefined;
-    try ListTLeaf.hashTreeRoot(&ref, &expected_root);
+    try ListTLeaf.value.hashTreeRoot(&ref, &expected_root);
 
     var actual_root: [32]u8 = undefined;
     try sliced.hashTreeRootInto(&actual_root);
@@ -1384,14 +1389,14 @@ test "ListBasicTreeView chunked_leaf: packed edits agree with plain trees for ev
         try view.push(nonzero);
         try expected.append(allocator, nonzero);
         var expected_hash: [32]u8 = undefined;
-        try PlainList.hashTreeRoot(&expected, &expected_hash);
+        try PlainList.value.hashTreeRoot(&expected, &expected_hash);
         var actual_hash: [32]u8 = undefined;
         try view.hashTreeRootInto(&actual_hash);
         try std.testing.expectEqualSlices(u8, &expected_hash, &actual_hash);
 
         try view.set(0, ST.default_value);
         expected.items[0] = ST.default_value;
-        try PlainList.hashTreeRoot(&expected, &expected_hash);
+        try PlainList.value.hashTreeRoot(&expected, &expected_hash);
         try view.hashTreeRootInto(&actual_hash);
         try std.testing.expectEqualSlices(u8, &expected_hash, &actual_hash);
         var decoded: ListT.Type = .empty;
@@ -1485,7 +1490,7 @@ test "memory_safety: failed list commit preserves pending edits for retry" {
         try view.toValue(allocator, &value);
         try std.testing.expectEqualSlices(u64, &.{43}, value.items);
         var expected_root: [32]u8 = undefined;
-        try List.hashTreeRoot(&value, &expected_root);
+        try List.value.hashTreeRoot(&value, &expected_root);
         try std.testing.expectEqualSlices(u8, &expected_root, try view.hashTreeRoot());
     }
     try std.testing.expectEqual(baseline, pool.getNodesInUse());

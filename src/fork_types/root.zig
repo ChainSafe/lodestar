@@ -2,13 +2,12 @@ pub const ForkTypes = @import("./fork_types.zig").ForkTypes;
 pub const BlockType = @import("./block_type.zig").BlockType;
 
 pub const BeaconState = @import("./beacon_state.zig").BeaconState;
-pub const SignedBeaconBlock = @import("./beacon_block.zig").SignedBeaconBlock;
 pub const BeaconBlock = @import("./beacon_block.zig").BeaconBlock;
 pub const BeaconBlockBody = @import("./beacon_block.zig").BeaconBlockBody;
 pub const ExecutionPayload = @import("./execution_payload.zig").ExecutionPayload;
 pub const ExecutionPayloadHeader = @import("./execution_payload.zig").ExecutionPayloadHeader;
 
-pub const any_beacon_state = @import("./any_beacon_state.zig");
+const any_beacon_state = @import("./any_beacon_state.zig");
 pub const AnyBeaconState = any_beacon_state.AnyBeaconState;
 pub const readSlotFromAnyBeaconStateBytes = any_beacon_state.readSlotFromAnyBeaconStateBytes;
 pub const AnySignedBeaconBlock = @import("./any_beacon_block.zig").AnySignedBeaconBlock;
@@ -22,7 +21,6 @@ pub const AnyAttesterSlashing = @import("./any_attester_slashing.zig").AnyAttest
 const testing = @import("std").testing;
 test {
     testing.refAllDecls(BeaconState(.fulu));
-    testing.refAllDecls(SignedBeaconBlock(.full, .fulu));
     testing.refAllDecls(BeaconBlock(.full, .fulu));
     testing.refAllDecls(BeaconBlockBody(.full, .fulu));
     testing.refAllDecls(ExecutionPayload(.fulu));

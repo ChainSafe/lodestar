@@ -1,5 +1,6 @@
 import {describe, expect, it} from "vitest";
-import type {Root, RootHex, gloas} from "@lodestar/types";
+import {ForkName} from "@lodestar/params";
+import type {Root, RootHex, gloas, heze} from "@lodestar/types";
 import {ssz} from "@lodestar/types";
 import {fromHex, toRootHex} from "@lodestar/utils";
 import {
@@ -156,6 +157,50 @@ describe("createExecutionPayloadEnvelopeContents", () => {
         type: {
           code: ExecutionPayloadEnvelopeErrorCode.BLOB_KZG_COMMITMENTS_MISMATCH,
         },
+      })
+    );
+  });
+
+  it("verifies Heze executionRequestsRoot with PQ registration requests", () => {
+    const base = createBuiltPayload();
+    const hezeRequests: heze.ExecutionRequests = {
+      ...base.executionRequests,
+      validatorPqRegistrations: [ssz.heze.ValidatorPQRegistrationRequest.defaultValue()],
+      builderPqRegistrations: [ssz.heze.BuilderPQRegistrationRequest.defaultValue()],
+    };
+    const payload: BuiltPayload = {
+      ...base,
+      executionRequests: hezeRequests,
+    };
+    const selectedBid: gloas.ExecutionPayloadBid = {
+      ...bidIdentity(base),
+      executionRequestsRoot: ssz.heze.ExecutionRequests.hashTreeRoot(hezeRequests),
+    };
+    const storedPayload = retain(payload, selectedBid.parentBlockRoot);
+
+    const contents = createExecutionPayloadEnvelopeContents({
+      fork: ForkName.heze,
+      blockRoot,
+      builderIndex,
+      selectedBid,
+      storedPayload,
+    });
+    expect(contents.envelope.executionRequests).toEqual(hezeRequests);
+
+    hezeRequests.validatorPqRegistrations.push(ssz.heze.ValidatorPQRegistrationRequest.defaultValue());
+    expect(() =>
+      createExecutionPayloadEnvelopeContents({
+        fork: ForkName.heze,
+        blockRoot,
+        builderIndex,
+        selectedBid,
+        storedPayload,
+      })
+    ).toThrow(
+      expect.objectContaining({
+        type: expect.objectContaining({
+          code: ExecutionPayloadEnvelopeErrorCode.EXECUTION_REQUESTS_ROOT_MISMATCH,
+        }),
       })
     );
   });

@@ -19,6 +19,7 @@ describe("UpgradeLightClientHeader", () => {
     FULU_FORK_EPOCH: 6,
     GLOAS_FORK_EPOCH: 7,
     HEZE_FORK_EPOCH: 8,
+    IZAR_FORK_EPOCH: 9,
   });
 
   const genesisValidatorsRoot = Buffer.alloc(32, 0xaa);
@@ -35,6 +36,7 @@ describe("UpgradeLightClientHeader", () => {
       fulu: ssz.deneb.LightClientHeader.defaultValue(),
       gloas: ssz.gloas.LightClientHeader.defaultValue(),
       heze: ssz.gloas.LightClientHeader.defaultValue(),
+      izar: ssz.gloas.LightClientHeader.defaultValue(),
     };
 
     testSlots = {
@@ -47,6 +49,7 @@ describe("UpgradeLightClientHeader", () => {
       fulu: 216,
       gloas: 235,
       heze: 260,
+      izar: 292,
     };
   });
 

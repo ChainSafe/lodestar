@@ -1,7 +1,7 @@
 const c = @import("constants");
 const COMPOUNDING_WITHDRAWAL_PREFIX = c.COMPOUNDING_WITHDRAWAL_PREFIX;
 const MIN_ACTIVATION_BALANCE = @import("preset").preset.MIN_ACTIVATION_BALANCE;
-const GENESIS_SLOT = @import("preset").GENESIS_SLOT;
+const GENESIS_SLOT = c.GENESIS_SLOT;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
 const ct = @import("consensus_types");
@@ -32,7 +32,7 @@ pub fn switchToCompoundingValidator(comptime fork: ForkSeq, state: *BeaconState(
     try validator.setValue("withdrawal_credentials", &new_withdrawal_credentials);
 
     var pubkey: ct.primitive.BLSPubkey.Type = undefined;
-    try validator.getValue(undefined, "pubkey", &pubkey);
+    try validator.getValue("pubkey", &pubkey);
 
     try queueExcessActiveBalance(
         fork,

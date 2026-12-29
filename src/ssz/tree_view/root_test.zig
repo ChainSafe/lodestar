@@ -136,13 +136,6 @@ const serialize_cases = blk: {
     };
 };
 
-// ArrayBasicTreeView.serializedSize returns a plain usize, the other views an
-// error union.
-fn viewSerializedSize(view: anytype) !usize {
-    const size = view.serializedSize();
-    return if (@typeInfo(@TypeOf(size)) == .error_union) try size else size;
-}
-
 fn expectViewSerializesLikeValue(
     comptime T: type,
     pool: *Node.Pool,
@@ -152,19 +145,19 @@ fn expectViewSerializesLikeValue(
 ) !void {
     const allocator = std.testing.allocator;
 
-    const value_size = if (@hasDecl(T, "fixed_size")) T.fixed_size else T.serializedSize(value);
+    const value_size = if (@hasDecl(T, "fixed_size")) T.fixed_size else T.value.serializedSize(value);
     const value_serialized = try allocator.alloc(u8, value_size);
     defer allocator.free(value_serialized);
-    _ = T.serializeIntoBytes(value, value_serialized);
+    _ = T.value.toBytes(value, value_serialized);
 
     const view = try T.TreeView.init(allocator, pool, try T.tree.fromValue(pool, value));
     defer view.deinit();
 
-    const view_size = try viewSerializedSize(view);
+    const view_size = try view.serializedSize();
     try std.testing.expectEqual(expected_serialized.len, view_size);
     const view_serialized = try allocator.alloc(u8, view_size);
     defer allocator.free(view_serialized);
-    try std.testing.expectEqual(view_size, try view.serializeIntoBytes(view_serialized));
+    try std.testing.expectEqual(view_size, try view.toBytes(view_serialized));
 
     try std.testing.expectEqualSlices(u8, expected_serialized, view_serialized);
     try std.testing.expectEqualSlices(u8, value_serialized, view_serialized);
@@ -186,7 +179,7 @@ test "TreeView serialize matches the value type and the pinned vectors" {
         errdefer std.debug.print("row {d}: {s}\n", .{ i, @typeName(T) });
         const root: ?[32]u8 = if (@hasField(@TypeOf(case), "root")) case.root else null;
         var value: T.Type = if (@hasField(@TypeOf(case), "items")) T.default_value else case.value;
-        defer if (@hasDecl(T, "deinit")) T.deinit(allocator, &value);
+        defer if (@hasDecl(T.value, "deinit")) T.value.deinit(allocator, &value);
         if (@hasField(@TypeOf(case), "items")) {
             for (case.items) |item| try value.append(allocator, item);
         }

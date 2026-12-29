@@ -32,7 +32,6 @@ runs:
 
     # `all` includes lazy dependencies, which the default skips.
     - name: Fetch Zig packages
-      if: steps.packages.outputs.cache-hit != 'true'
       shell: bash
       run: zig build --fetch=all
 

@@ -15,6 +15,16 @@ export type CheckpointWithHex = phase0.Checkpoint & {rootHex: RootHex};
 export type JustifiedBalances = EffectiveBalanceIncrements;
 
 /**
+ * Dependent roots of the finalized block, for descendants whose dependent block is below it.
+ * `current` is the block before the finalized block's epoch, `previous` the block before the epoch before.
+ */
+export type FinalizedBlockDependentRoots = {
+  blockRoot: RootHex;
+  previous: RootHex;
+  current: RootHex;
+};
+
+/**
  * Returns the justified balances of checkpoint.
  * MUST not throw an error in any case, related to cache miss. Either trigger regen or approximate from a close state.
  * `blockState` is maybe used as a fallback state to get balances since it's very close to desired justified state.
@@ -43,6 +53,7 @@ export interface IForkChoiceStore extends IFastConfirmationStore {
   set justified(justified: CheckpointWithBalance);
   unrealizedJustified: CheckpointWithBalance;
   finalizedCheckpoint: CheckpointWithHex;
+  finalizedBlockDependentRoots: FinalizedBlockDependentRoots | null;
   unrealizedFinalizedCheckpoint: CheckpointWithHex;
   justifiedBalancesGetter: JustifiedBalancesGetter;
   equivocatingIndices: Set<ValidatorIndex>;
@@ -57,6 +68,7 @@ export class ForkChoiceStore implements IForkChoiceStore {
   private _justified: CheckpointWithTotalBalance;
   unrealizedJustified: CheckpointWithBalance;
   private _finalizedCheckpoint: CheckpointWithHex;
+  finalizedBlockDependentRoots: FinalizedBlockDependentRoots | null;
   unrealizedFinalizedCheckpoint: CheckpointWithHex;
   equivocatingIndices = new Set<ValidatorIndex>();
   justifiedBalancesGetter: JustifiedBalancesGetter;
@@ -80,6 +92,7 @@ export class ForkChoiceStore implements IForkChoiceStore {
     currentSlot: Slot,
     justifiedCheckpoint: phase0.Checkpoint,
     finalizedCheckpoint: phase0.Checkpoint,
+    finalizedBlockDependentRoots: FinalizedBlockDependentRoots | null,
     justifiedBalances: EffectiveBalanceIncrements,
     justifiedBalancesGetter: JustifiedBalancesGetter,
     stateGetter: ForkChoiceStateGetter,
@@ -101,6 +114,7 @@ export class ForkChoiceStore implements IForkChoiceStore {
     this._justified = justified;
     this.unrealizedJustified = justified;
     this._finalizedCheckpoint = toCheckpointWithHex(finalizedCheckpoint);
+    this.finalizedBlockDependentRoots = finalizedBlockDependentRoots;
     this.unrealizedFinalizedCheckpoint = this._finalizedCheckpoint;
 
     // Initialize Fast Confirmation fields conservatively from finalized, matching
@@ -125,12 +139,13 @@ export class ForkChoiceStore implements IForkChoiceStore {
     snapshot: ForkChoiceSnapshot,
     justifiedBalancesGetter: JustifiedBalancesGetter,
     stateGetter: ForkChoiceStateGetter,
-    events?: ConstructorParameters<typeof ForkChoiceStore>[6]
+    events?: ConstructorParameters<typeof ForkChoiceStore>[7]
   ): ForkChoiceStore {
     const store = new ForkChoiceStore(
       snapshot.currentSlot,
       snapshot.justified.checkpoint,
       snapshot.finalized,
+      snapshot.finalizedBlockDependentRoots,
       snapshot.justified.balances,
       justifiedBalancesGetter,
       stateGetter,

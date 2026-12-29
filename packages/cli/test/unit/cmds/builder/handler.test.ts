@@ -26,12 +26,12 @@ describe("cmds / builder / args handler", () => {
   }
 
   it("Should reject unscheduled Gloas", async () => {
-    await expect(runBuilderHandler({})).rejects.toThrow("Gloas must be scheduled via GLOAS_FORK_EPOCH");
+    await expect(
+      runBuilderHandler({"params.GLOAS_FORK_EPOCH": "18446744073709551615", "params.GAS_LIMIT_SCHEDULE": []})
+    ).rejects.toThrow("Gloas must be scheduled via GLOAS_FORK_EPOCH");
   });
 
   it("Should reject zero executionFeeRecipient", async () => {
-    // Rejecting with the fee recipient error rather than the Gloas error also proves the
-    // fork guard read the epoch merged in from CLI args, not from the default config
     await expect(
       runBuilderHandler({
         "params.GLOAS_FORK_EPOCH": String(chainConfig.FULU_FORK_EPOCH + 1),

@@ -235,6 +235,13 @@
     SubnetID = Uint64
     </spec>
 
+- name: VRFRoot#izar
+  sources: []
+  spec: |
+    <spec custom_type="VRFRoot" fork="izar" hash="ea45e0fe">
+    VRFRoot = Bytes40
+    </spec>
+
 - name: ValidatorIndex#phase0
   sources:
     - file: packages/types/src/primitive/sszTypes.ts
@@ -269,4 +276,11 @@
   spec: |
     <spec custom_type="WithdrawalIndex" fork="capella" hash="fe950522">
     WithdrawalIndex = Uint64
+    </spec>
+
+- name: XMSSPubkey#izar
+  sources: []
+  spec: |
+    <spec custom_type="XMSSPubkey" fork="izar" hash="00a92d41">
+    XMSSPubkey = Bytes40
     </spec>

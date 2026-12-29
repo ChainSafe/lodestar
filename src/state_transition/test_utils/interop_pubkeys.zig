@@ -2,7 +2,7 @@ const std = @import("std");
 const bls = @import("bls");
 const types = @import("consensus_types");
 const c = @import("constants");
-const computeDomain = @import("../utils/domain.zig").computeDomain;
+const computeDomain = @import("config").BeaconConfig.computeDomain;
 const computeSigningRoot = @import("../utils/signing_root.zig").computeSigningRoot;
 const BLSPubkey = types.primitive.BLSPubkey.Type;
 const Secretkey = bls.SecretKey;
@@ -47,7 +47,7 @@ pub fn interopPendingDeposit(
         .amount = amount,
     };
     var domain: types.primitive.Domain.Type = undefined;
-    try computeDomain(c.DOMAIN_DEPOSIT, genesis_fork_version, c.ZERO_HASH, &domain);
+    computeDomain(c.DOMAIN_DEPOSIT, genesis_fork_version, c.ZERO_HASH, &domain);
     var signing_root: types.primitive.Root.Type = undefined;
     try computeSigningRoot(types.phase0.DepositMessage, &message, &domain, &signing_root);
     const signature = try interopSign(signer_index, &signing_root);

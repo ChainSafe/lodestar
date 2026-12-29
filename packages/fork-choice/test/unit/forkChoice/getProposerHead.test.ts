@@ -165,6 +165,7 @@ describe("Forkchoice / GetProposerHead", () => {
       },
       balances: new Uint16Array(Array(32).fill(150)),
     },
+    finalizedBlockDependentRoots: null,
     finalizedCheckpoint: {
       epoch: genesisEpoch,
       root: fromHexString(genesisBlock.blockRoot),

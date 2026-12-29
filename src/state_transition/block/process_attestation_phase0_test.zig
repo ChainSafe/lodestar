@@ -56,8 +56,8 @@ test "validateAttestation should require a set bit in every selected committee" 
     var actual: [256]u8 = undefined;
     var expected: [256]u8 = undefined;
     try std.testing.expectEqualStrings(
-        try std.fmt.bufPrint(&expected, "InvalidAttestationCommitteeAggregationBitsAllFalse committee_index=0 bit_offset=0 committee_size={d}", .{committee_size}),
-        try std.fmt.bufPrint(&actual, "{f}", .{&diag.detail.?}),
+        try std.mem.print(&expected, "InvalidAttestationCommitteeAggregationBitsAllFalse committee_index=0 bit_offset=0 committee_size={d}", .{committee_size}),
+        try std.mem.print(&actual, "{f}", .{&diag.detail.?}),
     );
 
     try attestation.aggregation_bits.set(allocator, committee_size, false);

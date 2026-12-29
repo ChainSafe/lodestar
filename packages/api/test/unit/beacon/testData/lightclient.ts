@@ -44,8 +44,4 @@ export const testData: GenericServerTestCases<Endpoints> = {
       meta: {version: ForkName.electra},
     },
   },
-  getLightClientCommitteeRoot: {
-    args: {startPeriod: 1, count: 2},
-    res: {data: [new Uint8Array(32), new Uint8Array(32).fill(1)]},
-  },
 };

@@ -23,7 +23,7 @@ test "memory_safety: upgradeStateToCapella and upgradeStateToDeneb should releas
     defer pool.deinit();
 
     var bellatrix_value = ct.bellatrix.BeaconState.default_value;
-    defer ct.bellatrix.BeaconState.deinit(allocator, &bellatrix_value);
+    defer ct.bellatrix.BeaconState.value.deinit(allocator, &bellatrix_value);
     bellatrix_value.fork = .{
         .previous_version = chain_config.ALTAIR_FORK_VERSION,
         .current_version = chain_config.BELLATRIX_FORK_VERSION,

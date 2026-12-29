@@ -14,11 +14,8 @@ export function validateLightClientOptimisticUpdate(
 ): void {
   assertLightClientServer(chain.lightClientServer);
 
-  // [IGNORE] No other optimistic_update with a lower or equal attested_header.slot was already forwarded on the network
-  const gossipedAttestedSlot = gossipedOptimisticUpdate.attestedHeader.beacon.slot;
-  const localOptimisticUpdate = chain.lightClientServer.getOptimisticUpdate();
-
-  if (localOptimisticUpdate && gossipedAttestedSlot <= localOptimisticUpdate.attestedHeader.beacon.slot) {
+  // [IGNORE] The `attested_header.beacon.slot` is greater than that of all previously forwarded `optimistic_update`s
+  if (!chain.lightClientServer.isOptimisticUpdateNewerThanForwarded(gossipedOptimisticUpdate)) {
     throw new LightClientError(GossipAction.IGNORE, {
       code: LightClientErrorCode.OPTIMISTIC_UPDATE_ALREADY_FORWARDED,
     });
@@ -35,6 +32,7 @@ export function validateLightClientOptimisticUpdate(
   }
 
   // [IGNORE] The received optimistic_update matches the locally computed one exactly
+  const localOptimisticUpdate = chain.lightClientServer.getOptimisticUpdate();
   const sszType = config.getPostAltairForkTypes(
     gossipedOptimisticUpdate.attestedHeader.beacon.slot
   ).LightClientOptimisticUpdate;
@@ -43,6 +41,9 @@ export function validateLightClientOptimisticUpdate(
       code: LightClientErrorCode.OPTIMISTIC_UPDATE_NOT_MATCHING_LOCAL,
     });
   }
+
+  // All checks passed, the update is forwarded on the network
+  chain.lightClientServer.onOptimisticUpdateForwarded(gossipedOptimisticUpdate);
 }
 
 /**

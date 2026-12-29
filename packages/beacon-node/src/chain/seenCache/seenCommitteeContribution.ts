@@ -38,8 +38,8 @@ export class SeenContributionAndProof {
    */
   participantsKnown(contribution: SyncCommitteeContribution): boolean {
     const {aggregationBits, slot} = contribution;
-    const contributionMap = this.seenContributionBySlot.getOrDefault(slot);
-    const seenAggregationInfoArr = contributionMap.getOrDefault(toContributionDataKey(contribution));
+    const seenAggregationInfoArr =
+      this.seenContributionBySlot.get(slot)?.get(toContributionDataKey(contribution)) ?? [];
     this.metrics?.seenCache.committeeContributions.isKnownCalls.inc();
     // seenAttestingIndicesArr is sorted by trueBitCount desc
 

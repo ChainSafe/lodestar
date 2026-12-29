@@ -284,6 +284,9 @@ function processSlotsWithTransientCache(
       if (stateEpoch === config.HEZE_FORK_EPOCH) {
         postState = upgradeStateToHeze(postState as CachedBeaconStateGloas) as CachedBeaconStateAllForks;
       }
+      if (stateEpoch === config.IZAR_FORK_EPOCH) {
+        throw Error("Izar is not supported by the JS state transition");
+      }
 
       {
         const timer = metrics?.epochTransitionStepTime.startTimer({step: EpochTransitionStep.finalProcessEpoch});

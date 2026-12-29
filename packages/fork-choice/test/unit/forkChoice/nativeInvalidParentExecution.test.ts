@@ -135,6 +135,26 @@ describe("NativeForkChoice / invalidated parent payload chain", () => {
     expect(forkChoice.getBlockHex(childRoot, PayloadStatus.FULL)).toBeNull();
   });
 
+  it("onBlock rejects a block building on an invalidated parent payload", () => {
+    const forkChoice = newForkChoice();
+    const parentRoot = importParent(forkChoice);
+    invalidate(forkChoice, parentRoot, toRootHex(parentPayload));
+    const child = gloasBlock(genesisSlot + 2, fromHexString(parentRoot), parentPayload);
+
+    let error: unknown;
+    try {
+      importBlock(forkChoice, child);
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(ForkChoiceError);
+    expect((error as ForkChoiceError).type).toEqual({
+      code: ForkChoiceErrorCode.INVALID_BLOCK,
+      err: {code: InvalidBlockCode.PARENT_EXECUTION_INVALID, root: parentRoot, hash: toRootHex(parentPayload)},
+    });
+    expect(forkChoice.hasBlockHex(toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(child)))).toBe(false);
+  });
+
   it("updateTime throws when the epoch-start pull-up realizes an invalidated justified checkpoint", () => {
     const forkChoice = newForkChoice();
     // J builds on P's payload and justifies itself at its epoch start

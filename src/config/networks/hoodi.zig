@@ -1,4 +1,3 @@
-const std = @import("std");
 const ChainConfig = @import("../ChainConfig.zig");
 const BeaconConfig = @import("../BeaconConfig.zig");
 const b = @import("hex").hexToBytesComptime;
@@ -33,6 +32,7 @@ pub const chain_config = mainnet.chain_config.merge(.{
     .GLOAS_FORK_VERSION = b(4, "0x80000910"),
     .GLOAS_FORK_EPOCH = 143616,
     .HEZE_FORK_VERSION = b(4, "0x90000910"),
+    .IZAR_FORK_VERSION = b(4, "0xa0000910"),
 
     // Time parameters
     .SECONDS_PER_ETH1_BLOCK = 12,

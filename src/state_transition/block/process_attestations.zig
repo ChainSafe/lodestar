@@ -13,7 +13,6 @@ const SlashingsCache = @import("../cache/slashings_cache.zig").SlashingsCache;
 const buildSlashingsCacheIfNeeded = @import("../cache/slashings_cache.zig").buildFromStateIfNeeded;
 const processAttestationPhase0 = @import("./process_attestation_phase0.zig").processAttestationPhase0;
 const Node = @import("persistent_merkle_tree").Node;
-const preset = @import("preset").preset;
 const processAttestationsAltair = @import("./process_attestation_altair.zig").processAttestationsAltair;
 
 pub fn processAttestations(
@@ -35,14 +34,6 @@ pub fn processAttestations(
         "operation=processAttestations fork={s} epoch={d} attestations={d}",
         .{ @tagName(fork), epoch_cache.epoch, attestations.len },
     );
-    if (comptime fork.gte(.gloas)) {
-        if (attestations.len > preset.MAX_ATTESTATIONS_ELECTRA) try Diagnostics.fail(
-            diag,
-            error.TooManyBlockOperations,
-            "operation=attestations max={d} actual={d}",
-            .{ preset.MAX_ATTESTATIONS_ELECTRA, attestations.len },
-        );
-    }
     try buildSlashingsCacheIfNeeded(allocator, state, slashings_cache);
     if (comptime fork == .phase0) {
         for (attestations, 0..) |*attestation, i| {

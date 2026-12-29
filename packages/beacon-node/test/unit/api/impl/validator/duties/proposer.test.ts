@@ -47,7 +47,7 @@ describe("get proposers api impl", () => {
     vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Synced);
   });
 
-  function initializeState(slot: Slot): void {
+  function initializeState(slot: Slot, proposers = Array.from({length: SLOTS_PER_EPOCH}, () => 0)): void {
     state = generateState(
       {
         slot,
@@ -61,7 +61,7 @@ describe("get proposers api impl", () => {
       config
     );
     (state as BeaconStateFulu).proposerLookahead = ssz.fulu.ProposerLookahead.toViewDU([
-      ...Array.from({length: SLOTS_PER_EPOCH}, () => 0),
+      ...proposers,
       ...Array.from({length: SLOTS_PER_EPOCH}, () => 1),
     ]);
     cachedState = createCachedBeaconStateTest(state, config);
@@ -115,9 +115,9 @@ describe("get proposers api impl", () => {
     await expect(api.getProposerDutiesV2({epoch: 1})).rejects.toThrow("Node is syncing - headSlot 0 currentSlot 97");
   });
 
-  it("should raise error if node stalled", async () => {
+  it("should raise error if node is waiting for peers", async () => {
     vi.advanceTimersByTime((SYNC_TOLERANCE_EPOCHS * SLOTS_PER_EPOCH + 1) * config.SLOT_DURATION_MS);
-    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Stalled);
+    vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.WaitingForPeers);
 
     await expect(api.getProposerDutiesV2({epoch: 1})).rejects.toThrow("Node is syncing - waiting for peers");
   });
@@ -165,9 +165,10 @@ describe("get proposers api impl", () => {
     expect(v2.meta.dependentRoot).toBe(expected);
   });
 
-  it("should use the genesis block root as dependent root at genesis", async () => {
+  it("should skip the genesis slot and use the genesis block root for v1 and v2", async () => {
     vi.setSystemTime(0);
-    initializeState(0);
+    const proposers = Array.from({length: SLOTS_PER_EPOCH}, (_, i) => i % 3);
+    initializeState(0, proposers);
     modules.chain.getHeadStateAtCurrentEpoch.mockResolvedValue(new BeaconStateView(cachedState));
     const genesisBlock = ssz.fulu.SignedBeaconBlock.defaultValue();
     genesisBlock.message.stateRoot = state.hashTreeRoot();
@@ -177,9 +178,21 @@ describe("get proposers api impl", () => {
       finalized: true,
     });
 
-    const {meta} = (await api.getProposerDutiesV2({epoch: 0})) as {meta: {dependentRoot: string}};
-
-    expect(meta.dependentRoot).toBe(toRootHex(computeAnchorCheckpoint(config, state).checkpoint.root));
+    const expected = proposers.slice(1).map((validatorIndex, i) => ({
+      slot: i + 1,
+      validatorIndex,
+      pubkey: state.validators.getReadonly(validatorIndex).pubkey,
+    }));
+    const genesisRoot = toRootHex(computeAnchorCheckpoint(config, state).checkpoint.root);
+    const results = {
+      v1: await api.getProposerDuties({epoch: 0}),
+      v2: await api.getProposerDutiesV2({epoch: 0}),
+    };
+    for (const [version, result] of Object.entries(results)) {
+      const {data, meta} = result as {data: routes.validator.ProposerDutyList; meta: {dependentRoot: string}};
+      expect(meta.dependentRoot, `${version} dependent root`).toBe(genesisRoot);
+      expect(data, `${version} proposer duties`).toEqual(expected);
+    }
   });
 
   it("should get v1 proposers for next epoch from a mid-epoch head state", async () => {
@@ -206,11 +219,8 @@ describe("get proposers api impl", () => {
       data: routes.validator.ProposerDutyList;
     };
 
-    expect(result.length).toBe(SLOTS_PER_EPOCH);
-    // Spy won't be called as `getProposerDuties` will create a new cached beacon state
-    expect(result.map((p) => p.slot)).toEqual(
-      Array.from({length: SLOTS_PER_EPOCH}, (_, i) => historicalEpoch * SLOTS_PER_EPOCH + i)
-    );
+    // Historical epoch 0 also excludes the genesis slot.
+    expect(result.map((p) => p.slot)).toEqual(Array.from({length: SLOTS_PER_EPOCH - 1}, (_, i) => i + 1));
   });
 
   it("should raise error for more than one epoch in the future", async () => {

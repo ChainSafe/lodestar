@@ -1,10 +1,21 @@
-import {BeaconConfig} from "@lodestar/config";
+import {BeaconConfig, ChainForkConfig} from "@lodestar/config";
 import {DbBatch, Id, Repository} from "@lodestar/db";
 import {Signature} from "@lodestar/native/blst";
-import {BLS_WITHDRAWAL_PREFIX, DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER} from "@lodestar/params";
-import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, ForkSeq} from "@lodestar/params";
+import {
+  IBeaconStateView,
+  computeEpochAtSlot,
+  computeStartSlotAtEpoch,
+  isValidBlsToExecutionChange,
+} from "@lodestar/state-transition";
 import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
+import {toHex} from "@lodestar/utils";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
+
+/** From https://eips.ethereum.org/EIPS/eip-8560#activation-and-end */
+export function attesterSlashingsDisabledAtSlot(config: ChainForkConfig, slot: Slot): boolean {
+  return computeEpochAtSlot(slot) >= config.ATTESTER_SLASHINGS_DISABLED_EPOCH && config.getForkSeq(slot) < ForkSeq.izar;
+}
 
 export function getProposerSlashingSignatureDomain(
   config: BeaconConfig,
@@ -64,29 +75,22 @@ export function signatureFromBytesNoCheck(signature: Uint8Array): Signature {
 
 /**
  * Ensures that a SignedBLSToExecutionChange object is _still_ valid for block inclusion. An object valid for the pool,
- * can become invalid for certain forks.
+ * can become invalid once it is applied, or on another branch where the index belongs to a different validator or does
+ * not exist.
  */
 export function isValidBlsToExecutionChangeForBlockInclusion(
+  config: BeaconConfig,
   state: IBeaconStateView,
   signedBLSToExecutionChange: capella.SignedBLSToExecutionChange
 ): boolean {
-  // For each condition from https://github.com/ethereum/consensus-specs/blob/v1.6.1/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
-  //
-  // 1. assert address_change.validator_index < len(state.validators):
-  //    If valid before will always be valid in the future, no need to check
-  //
-  // 2. assert validator.withdrawal_credentials[:1] == BLS_WITHDRAWAL_PREFIX:
-  //    Must be checked again, since it can already be changed by now.
-  const validator = state.getValidator(signedBLSToExecutionChange.message.validatorIndex);
-  const {withdrawalCredentials} = validator;
-  if (withdrawalCredentials[0] !== BLS_WITHDRAWAL_PREFIX) {
+  const {validatorIndex} = signedBLSToExecutionChange.message;
+  if (validatorIndex >= state.validatorCount) {
     return false;
   }
 
-  // 3. assert validator.withdrawal_credentials[1:] == hash(address_change.from_bls_pubkey)[1:]:
-  //    If valid before will always be valid in the future, no need to check
-
-  return true;
+  // The signature does not depend on the state and was already verified when it was added to the pool
+  return isValidBlsToExecutionChange(config, state.getValidator(validatorIndex), signedBLSToExecutionChange, false)
+    .valid;
 }
 
 export function isElectraAggregate(aggregate: AggregateFast): aggregate is AggregateFastElectra {
@@ -100,9 +104,10 @@ export function isElectraAggregate(aggregate: AggregateFast): aggregate is Aggre
 export async function persistDiff<K extends Id, V>(
   dbRepo: Repository<K, V>,
   items: {key: K; value: V}[],
-  serializeKey: (key: K) => number | string,
   opts: {updateExisting?: boolean} = {}
 ): Promise<void> {
+  // Compare encoded keys, `keys()` returns bytes for a numeric id if the repository does not override `decodeKey`
+  const serializeKey = (key: K): string => toHex(dbRepo.encodeKey(key));
   const persistedKeys = await dbRepo.keys();
   const batch: DbBatch<K, V> = [];
 

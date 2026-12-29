@@ -18,6 +18,7 @@ import {SerializedCache} from "../../util/serializedCache.js";
 import {getCheckpointFromState} from "../blocks/utils/checkpoint.js";
 import {ChainEvent, ChainEventEmitter} from "../emitter.js";
 import {SeenBlockInput} from "../seenCache/seenGossipBlockInput.js";
+import {ShufflingCache} from "../shufflingCache.js";
 import {BlockStateCache, CheckpointStateCache} from "../stateCache/types.js";
 import {ValidatorMonitor} from "../validatorMonitor.js";
 import {RegenError, RegenErrorCode} from "./errors.js";
@@ -33,6 +34,7 @@ export type RegenModules = {
   checkpointStateCache: CheckpointStateCache;
   seenBlockInputCache: SeenBlockInput;
   serializedCache: SerializedCache;
+  shufflingCache: ShufflingCache;
   config: ChainForkConfig;
   emitter: ChainEventEmitter;
   logger: Logger;
@@ -309,6 +311,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
 async function processSlotsByCheckpoint(
   modules: {
     checkpointStateCache: CheckpointStateCache;
+    shufflingCache: ShufflingCache | null;
     metrics: Metrics | null;
     validatorMonitor: ValidatorMonitor | null;
     emitter: ChainEventEmitter;
@@ -340,6 +343,7 @@ async function processSlotsByCheckpoint(
 export async function processSlotsToNearestCheckpoint(
   modules: {
     checkpointStateCache: CheckpointStateCache;
+    shufflingCache: ShufflingCache | null;
     metrics: Metrics | null;
     validatorMonitor: ValidatorMonitor | null;
     emitter: ChainEventEmitter | null;
@@ -355,7 +359,7 @@ export async function processSlotsToNearestCheckpoint(
   const postSlot = slot;
   const preEpoch = computeEpochAtSlot(preSlot);
   let postState = preState;
-  const {checkpointStateCache, emitter, metrics, logger} = modules;
+  const {checkpointStateCache, shufflingCache, emitter, metrics, logger} = modules;
   let count = 0;
 
   for (
@@ -383,6 +387,8 @@ export async function processSlotsToNearestCheckpoint(
     const checkpointState = postState;
     const cp = getCheckpointFromState(checkpointState);
     checkpointStateCache.add(cp, checkpointState);
+    // Like importBlock, so the shufflings are cached as soon as the checkpoint state is
+    shufflingCache?.processState(checkpointState);
     // consumers should not mutate state ever
     emitter?.emit(ChainEvent.checkpoint, cp, checkpointState);
 

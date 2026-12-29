@@ -1,6 +1,7 @@
 import {expect} from "vitest";
 import {Node} from "@chainsafe/persistent-merkle-tree";
 import {CompositeType, Type, fromHexString, toHexString} from "@chainsafe/ssz";
+import {byteArrayEquals} from "@lodestar/utils";
 
 type ValidTestCaseData = {
   root: string;
@@ -12,8 +13,6 @@ export function runValidSszTest(type: Type<unknown>, testData: ValidTestCaseData
   const testDataRootHex = testData.root;
   const testDataSerialized =
     typeof testData.serialized === "string" ? fromHexString(testData.serialized) : testData.serialized;
-  const testDataSerializedStr =
-    typeof testData.serialized === "string" ? testData.serialized : toHexString(testData.serialized);
 
   if (process.env.RENDER_JSON) {
     console.log(
@@ -26,7 +25,7 @@ export function runValidSszTest(type: Type<unknown>, testData: ValidTestCaseData
   }
 
   if (process.env.RENDER_SERIALIZED) {
-    console.log("serialized", testDataSerializedStr);
+    console.log("serialized", toHexString(testDataSerialized));
   }
 
   // JSON -> value - fromJson()
@@ -34,8 +33,14 @@ export function runValidSszTest(type: Type<unknown>, testData: ValidTestCaseData
   // Use our re-transformed to JSON to ensure the type is the safe
   const testDataJson = wrapErr(() => type.toJson(testDataValue), "type.toJson()");
 
+  // Report where the bytes diverge, not the full hex: printing a multi-MB BeaconState diff stalled nightly CI for hours
   function assertBytes(bytes: Uint8Array, msg: string): void {
-    expect(toHexString(bytes)).toEqualWithMessage(testDataSerializedStr, `Wrong serialized - ${msg}`);
+    if (byteArrayEquals(bytes, testDataSerialized)) return;
+    const offset = firstDifferingOffset(bytes, testDataSerialized);
+    throw Error(
+      `Wrong serialized - ${msg}: length ${bytes.length}, expected ${testDataSerialized.length}, ` +
+        `first difference at byte ${offset}: ${hexWindow(bytes, offset)} != ${hexWindow(testDataSerialized, offset)}`
+    );
   }
 
   function assertValue(value: unknown, msg: string): void {
@@ -143,6 +148,18 @@ export function runValidSszTest(type: Type<unknown>, testData: ValidTestCaseData
     const viewDU = compositeType.deserializeToViewDU(copy(testDataSerialized));
     assertNode(compositeType.commitViewDU(viewDU), "deserializeToViewDU");
   }
+}
+
+function firstDifferingOffset(a: Uint8Array, b: Uint8Array): number {
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    if (a[i] !== b[i]) return i;
+  }
+  return len;
+}
+
+function hexWindow(bytes: Uint8Array, offset: number): string {
+  return toHexString(bytes.subarray(offset, offset + 16));
 }
 
 function copy(buf: Uint8Array): Uint8Array {

@@ -30,7 +30,6 @@ export class BeaconSync implements IBeaconSync {
   private readonly rangeSync: RangeSync;
   private readonly unknownBlockSync: BlockInputSync;
 
-  /** For metrics only */
   private readonly peerSyncType = new Map<string, PeerSyncType>();
   private readonly slotImportTolerance: Slot;
   /** The requested subscription state, set while a change is being applied */
@@ -122,6 +121,7 @@ export class BeaconSync implements IBeaconSync {
       case SyncState.SyncingFinalized:
       case SyncState.SyncingHead:
       case SyncState.Stalled:
+      case SyncState.WaitingForPeers:
         return {
           headSlot: head.slot,
           syncDistance: currentSlot - head.slot,
@@ -177,7 +177,13 @@ export class BeaconSync implements IBeaconSync {
       case RangeSyncStatus.Head:
         return SyncState.SyncingHead;
       case RangeSyncStatus.Idle:
-        return SyncState.Stalled;
+        if (this.opts.isSingleNode) return SyncState.Stalled;
+        // A peer at our head means the network itself is at our head (halt), so serve duties.
+        // Otherwise return 503 so the VC can call a fallback node.
+        for (const syncType of this.peerSyncType.values()) {
+          if (syncType === PeerSyncType.FullySynced) return SyncState.Stalled;
+        }
+        return SyncState.WaitingForPeers;
       default:
         throw new Error("Unreachable code");
     }
@@ -220,7 +226,6 @@ export class BeaconSync implements IBeaconSync {
       remoteHeadRoot: toRootHex(data.status.headRoot),
     });
 
-    // For metrics only
     this.peerSyncType.set(data.peer, syncType);
 
     if (syncType === PeerSyncType.Advanced) {

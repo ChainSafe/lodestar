@@ -812,10 +812,16 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
           params: {pubkey},
           body: {builder_boost_factor: builderBoostFactor.toString(10)},
         }),
-        parseReqJson: ({params: {pubkey}, body: {builder_boost_factor}}) => ({
-          pubkey,
-          builderBoostFactor: BigInt(builder_boost_factor),
-        }),
+        parseReqJson: ({params: {pubkey}, body: {builder_boost_factor}}) => {
+          if (typeof builder_boost_factor !== "string" || !/^\d+$/.test(builder_boost_factor)) {
+            throw Error(`Builder boost factor is not valid builderBoostFactor=${builder_boost_factor}`);
+          }
+          const builderBoostFactor = BigInt(builder_boost_factor);
+          if (builderBoostFactor > UINT64_MAX) {
+            throw Error(`Builder boost factor is not valid builderBoostFactor=${builderBoostFactor}`);
+          }
+          return {pubkey, builderBoostFactor};
+        },
         schema: {
           params: {pubkey: Schema.StringRequired},
           body: Schema.Object,
@@ -919,11 +925,15 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
 }
 
 function parseGasLimit(gasLimitInput: string | number): number {
-  if ((typeof gasLimitInput !== "string" && typeof gasLimitInput !== "number") || `${gasLimitInput}`.trim() === "") {
+  if (typeof gasLimitInput === "string") {
+    if (!/^\d+$/.test(gasLimitInput)) {
+      throw Error(`Gas Limit is not valid gasLimit=${gasLimitInput}`);
+    }
+  } else if (typeof gasLimitInput !== "number") {
     throw Error("Not valid Gas Limit");
   }
   const gasLimit = Number(gasLimitInput);
-  if (Number.isNaN(gasLimit) || gasLimit === 0) {
+  if (!Number.isSafeInteger(gasLimit) || gasLimit <= 0) {
     throw Error(`Gas Limit is not valid gasLimit=${gasLimit}`);
   }
   return gasLimit;

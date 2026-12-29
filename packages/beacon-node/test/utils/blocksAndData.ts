@@ -37,6 +37,7 @@ export const ELECTRA_FORK_EPOCH = 20;
 export const FULU_FORK_EPOCH = 30;
 export const GLOAS_FORK_EPOCH = 40;
 export const HEZE_FORK_EPOCH = 50;
+export const IZAR_FORK_EPOCH = 60;
 export const config = createChainForkConfig({
   ...defaultChainConfig,
   CAPELLA_FORK_EPOCH,
@@ -45,6 +46,7 @@ export const config = createChainForkConfig({
   FULU_FORK_EPOCH,
   GLOAS_FORK_EPOCH,
   HEZE_FORK_EPOCH,
+  IZAR_FORK_EPOCH,
 });
 export const clock = new Clock({
   config,
@@ -63,6 +65,7 @@ export const slots: Record<ForkPostCapella, number> = {
   fulu: computeStartSlotAtEpoch(FULU_FORK_EPOCH),
   gloas: computeStartSlotAtEpoch(GLOAS_FORK_EPOCH),
   heze: computeStartSlotAtEpoch(HEZE_FORK_EPOCH),
+  izar: computeStartSlotAtEpoch(IZAR_FORK_EPOCH),
 };
 
 /**

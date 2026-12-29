@@ -64,6 +64,70 @@ test "EpochShuffling matches u64 shuffling near the u32 index limit" {
     }
 }
 
+test "EpochShuffling committees match spec compute_committee and share one committee buffer" {
+    const allocator = std.testing.allocator;
+    for ([_]usize{ 0, 1, 31, 256, 4097 }) |count| {
+        const active_indices = try allocator.alloc(u32, count);
+        for (active_indices, 0..) |*index, i| index.* = @intCast(i);
+        const shuffling = EpochShuffling.init(allocator, std.testing.io, @as([32]u8, @splat(3)), 0, active_indices) catch |err| {
+            allocator.free(active_indices);
+            return err;
+        };
+        defer shuffling.deinit();
+
+        const committees_per_slot = shuffling.committees_per_slot;
+        const committee_count = committees_per_slot * preset.SLOTS_PER_EPOCH;
+        try std.testing.expectEqual(committee_count, shuffling.all_committees.len);
+        for (shuffling.committees, 0..) |slot_committees, slot| {
+            try std.testing.expectEqual(committees_per_slot, slot_committees.len);
+            try std.testing.expectEqual(shuffling.all_committees[slot * committees_per_slot ..].ptr, slot_committees.ptr);
+            for (slot_committees, 0..) |committee, committee_index| {
+                const index = slot * committees_per_slot + committee_index;
+                const start = count * index / committee_count;
+                const end = count * (index + 1) / committee_count;
+                try std.testing.expectEqual(shuffling.shuffling[start..].ptr, committee.ptr);
+                try std.testing.expectEqual(end - start, committee.len);
+            }
+        }
+    }
+}
+
+test "EpochShuffling slices multiple committees per slot up to MAX_COMMITTEES_PER_SLOT" {
+    const allocator = std.testing.allocator;
+    const per_committee = preset.SLOTS_PER_EPOCH * preset.TARGET_COMMITTEE_SIZE;
+    const counts = [_]usize{
+        2 * per_committee + 7,
+        3 * per_committee - 1,
+        preset.MAX_COMMITTEES_PER_SLOT * per_committee + 13,
+    };
+    const expected_committees_per_slot = [_]usize{ 2, 2, preset.MAX_COMMITTEES_PER_SLOT };
+    for (counts, expected_committees_per_slot) |count, expected_per_slot| {
+        const active_indices = try allocator.alloc(u32, count);
+        for (active_indices, 0..) |*index, i| index.* = @intCast(i);
+        const shuffling = EpochShuffling.init(allocator, std.testing.io, @as([32]u8, @splat(9)), 0, active_indices) catch |err| {
+            allocator.free(active_indices);
+            return err;
+        };
+        defer shuffling.deinit();
+
+        try std.testing.expectEqual(expected_per_slot, shuffling.committees_per_slot);
+        const committee_count: u64 = expected_per_slot * preset.SLOTS_PER_EPOCH;
+        var expected_start: usize = 0;
+        for (shuffling.committees, 0..) |slot_committees, slot| {
+            try std.testing.expectEqual(expected_per_slot, slot_committees.len);
+            for (slot_committees, 0..) |committee, committee_index| {
+                const index: u64 = slot * expected_per_slot + committee_index;
+                const start: usize = @intCast(@as(u64, count) * index / committee_count);
+                const end: usize = @intCast(@as(u64, count) * (index + 1) / committee_count);
+                try std.testing.expectEqual(expected_start, start);
+                try std.testing.expectEqualSlices(u32, shuffling.shuffling[start..end], committee);
+                expected_start = end;
+            }
+        }
+        try std.testing.expectEqual(count, expected_start);
+    }
+}
+
 test "memory_safety: EpochShuffling.init frees output when committee allocation fails" {
     const allocator = std.testing.allocator;
     const active_indices = try allocator.dupe(u32, &.{ 1, 7, std.math.maxInt(u32) });

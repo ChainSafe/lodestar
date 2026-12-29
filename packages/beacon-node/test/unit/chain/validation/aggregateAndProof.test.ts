@@ -1,17 +1,40 @@
-import {describe, expect, it} from "vitest";
+import {describe, expect, it, vi} from "vitest";
 import {BitArray, toHexString} from "@chainsafe/ssz";
 import {createBeaconConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
-import {DOMAIN_AGGREGATE_AND_PROOF, ForkName, SLOTS_PER_EPOCH, ZERO_HASH} from "@lodestar/params";
-import {computeSigningRoot, isAggregatorFromCommitteeLength} from "@lodestar/state-transition";
-import {generateTestCachedBeaconStateOnlyValidators} from "@lodestar/state-transition/test-utils";
+import {getConfig} from "@lodestar/config/test-utils";
+import {ExecutionStatus, PayloadStatus, ProtoArray} from "@lodestar/fork-choice";
+import {
+  DOMAIN_AGGREGATE_AND_PROOF,
+  ForkName,
+  MAX_COMMITTEES_PER_SLOT,
+  SLOTS_PER_EPOCH,
+  ZERO_HASH,
+} from "@lodestar/params";
+import {
+  DataAvailabilityStatus,
+  computeEpochAtSlot,
+  computeSigningRoot,
+  computeStartSlotAtEpoch,
+  isAggregatorFromCommitteeLength,
+} from "@lodestar/state-transition";
+import {
+  generateTestCachedBeaconStateOnlyValidators,
+  getSecretKeyFromIndexCached,
+} from "@lodestar/state-transition/test-utils";
 import {phase0, ssz} from "@lodestar/types";
 import {AttestationErrorCode} from "../../../../src/chain/errors/index.js";
 import {IBeaconChain} from "../../../../src/chain/index.js";
-import {validateApiAggregateAndProof, validateGossipAggregateAndProof} from "../../../../src/chain/validation/index.js";
+import {
+  validateApiAggregateAndProof,
+  validateGossipAggregateAndProof,
+  validateGossipAttestationsSameAttData,
+} from "../../../../src/chain/validation/index.js";
 import {getAggregateAndProofSigningRoot} from "../../../../src/chain/validation/signatureSets/index.js";
-import {memoOnce} from "../../../utils/cache.js";
+import {getAttDataFromSingleAttestationSerialized} from "../../../../src/util/sszBytes.js";
+import {memoOnce, signCached} from "../../../utils/cache.js";
 import {expectRejectedWithLodestarError} from "../../../utils/errors.js";
+import {generateProtoBlock} from "../../../utils/typeGenerator.js";
 import {
   AggregateAndProofValidDataOpts,
   getAggregateAndProofValidData,
@@ -209,6 +232,80 @@ describe("chain / validation / aggregateAndProof", () => {
 
     expect(config.getForkTypes(slot).AggregateAndProof).toBe(ssz.gloas.AggregateAndProof);
     expect(getAggregateAndProofSigningRoot(config, 1, signedAggregateAndProof)).toEqual(expectedRoot);
+  });
+
+  describe("Gloas gossip votes for a Fulu head", () => {
+    const forkEpoch = computeEpochAtSlot(stateSlot);
+    const committeeIndex = 1;
+    const blockRoot = toHexString(KNOWN_BEACON_BLOCK_ROOT);
+
+    function setup() {
+      const state = getState().clone();
+      state.config = createBeaconConfig(getConfig(ForkName.gloas, forkEpoch), ZERO_HASH);
+      const {chain, signedAggregateAndProof, validatorIndex} = getValidData({
+        state,
+        attIndex: committeeIndex,
+        targetRoot: KNOWN_BEACON_BLOCK_ROOT,
+      });
+      const head = generateProtoBlock({
+        slot: computeStartSlotAtEpoch(forkEpoch) - 1,
+        blockRoot,
+        parentBlockHash: null,
+        executionPayloadBlockHash: blockRoot,
+        executionPayloadNumber: 1,
+        executionPayloadGasLimit: 30_000_000,
+        executionStatus: ExecutionStatus.Valid,
+        dataAvailabilityStatus: DataAvailabilityStatus.Available,
+      });
+      const protoArray = ProtoArray.initialize(head, head.slot);
+      vi.spyOn(chain.forkChoice, "getBlockDefaultStatus").mockReturnValue(head);
+      vi.spyOn(chain.forkChoice, "getBlockHex").mockImplementation(
+        (root, status) => protoArray.getBlock(root, status) ?? null
+      );
+      return {chain, state, signedAggregateAndProof, validatorIndex};
+    }
+
+    it("accepts a single attestation with index 1", async () => {
+      const {chain, state, signedAggregateAndProof, validatorIndex} = setup();
+      const {data, signature} = signedAggregateAndProof.message.aggregate;
+      const serializedData = ssz.electra.SingleAttestation.serialize({
+        committeeIndex,
+        attesterIndex: validatorIndex,
+        data,
+        signature,
+      });
+      const {results} = await validateGossipAttestationsSameAttData(ForkName.gloas, chain, [
+        {
+          attestation: null,
+          serializedData,
+          attSlot: stateSlot,
+          attDataBase64: getAttDataFromSingleAttestationSerialized(serializedData) as string,
+          subnet: state.epochCtx.computeSubnetForSlot(stateSlot, committeeIndex),
+        },
+      ]);
+
+      expect(results[0].err).toBeNull();
+      expect(chain.forkChoice.getBlockHex).toHaveBeenCalledWith(blockRoot, PayloadStatus.FULL);
+    });
+
+    it("accepts an aggregate with index 1", async () => {
+      const {chain, signedAggregateAndProof, validatorIndex} = setup();
+      const {message} = signedAggregateAndProof;
+      const committeeBits = BitArray.fromSingleBit(MAX_COMMITTEES_PER_SLOT, committeeIndex);
+      const signed = {
+        message: {...message, aggregate: {...message.aggregate, committeeBits}},
+        signature: signedAggregateAndProof.signature,
+      };
+      signed.signature = signCached(
+        getSecretKeyFromIndexCached(validatorIndex),
+        getAggregateAndProofSigningRoot(chain.config, forkEpoch, signed)
+      );
+
+      const serializedData = ssz.gloas.SignedAggregateAndProof.serialize(signed);
+      const {indexedAttestation} = await validateGossipAggregateAndProof(ForkName.gloas, chain, signed, serializedData);
+      expect(indexedAttestation.data.index).toBe(1);
+      expect(chain.forkChoice.getBlockHex).toHaveBeenCalledWith(blockRoot, PayloadStatus.FULL);
+    });
   });
 
   it("NON_ZERO_ATTESTATION_DATA_INDEX - pre-gloas slot on gloas topic", async () => {

@@ -53,6 +53,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
         }
     }
     return struct {
+        const Self = @This();
         pub const kind = TypeKind.list;
         pub const Element: type = ST;
         pub const limit: usize = _limit;
@@ -79,162 +80,133 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
             break :blk buf;
         };
 
-        pub fn equals(a: *const Type, b: *const Type) bool {
-            if (a.items.len != b.items.len) {
-                return false;
-            }
-            for (a.items, b.items) |a_elem, b_elem| {
-                if (!Element.equals(&a_elem, &b_elem)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        pub fn deinit(allocator: std.mem.Allocator, value: *Type) void {
-            value.deinit(allocator);
-        }
-
         pub fn chunkIndex(index: usize) usize {
             if (comptime isBasicType(Element)) {
                 return (index * Element.fixed_size) / 32;
             } else return index;
         }
 
-        pub fn chunkCount(value: *const Type) usize {
-            if (comptime isBasicType(Element)) {
-                return (Element.fixed_size * value.items.len + 31) / 32;
-            } else return value.items.len;
-        }
-
-        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
-            if (value.items.len > limit) return error.gtLimit;
-            var accumulator = MerkleAccumulator.init(chunk_depth);
-            if (comptime isBasicType(Element)) {
-                const items_per_chunk = 32 / Element.fixed_size;
-                var next: usize = 0;
-                for (0..chunkCount(value)) |_| {
-                    var chunk: [32]u8 = @splat(0);
-                    const end = next + @min(items_per_chunk, value.items.len - next);
-                    if (comptime canMemcpySsz(Element)) {
-                        const bytes = std.mem.sliceAsBytes(value.items[next..end]);
-                        @memcpy(chunk[0..bytes.len], bytes);
-                    } else {
-                        for (value.items[next..end], 0..) |*element, i| {
-                            _ = Element.serializeIntoBytes(element, chunk[i * Element.fixed_size ..]);
-                        }
+        pub const value = struct {
+            pub fn equals(a: *const Type, b: *const Type) bool {
+                if (a.items.len != b.items.len) {
+                    return false;
+                }
+                for (a.items, b.items) |a_elem, b_elem| {
+                    if (!Element.value.equals(&a_elem, &b_elem)) {
+                        return false;
                     }
-                    try accumulator.append(&chunk);
-                    next = end;
                 }
-                std.debug.assert(next == value.items.len);
-            } else {
-                for (value.items) |*element| {
-                    var chunk: [32]u8 = undefined;
-                    try Element.hashTreeRoot(element, &chunk);
-                    try accumulator.append(&chunk);
+                return true;
+            }
+
+            pub fn deinit(allocator: std.mem.Allocator, list: *Type) void {
+                list.deinit(allocator);
+            }
+
+            pub fn chunkCount(list: *const Type) usize {
+                if (comptime isBasicType(Element)) {
+                    return (Element.fixed_size * list.items.len + 31) / 32;
+                } else return list.items.len;
+            }
+
+            pub fn hashTreeRoot(list: *const Type, out: *[32]u8) !void {
+                if (list.items.len > limit) return error.gtLimit;
+                var accumulator = MerkleAccumulator.init(chunk_depth);
+                if (comptime isBasicType(Element)) {
+                    const items_per_chunk = 32 / Element.fixed_size;
+                    var next: usize = 0;
+                    for (0..chunkCount(list)) |_| {
+                        var chunk: [32]u8 = @splat(0);
+                        const end = next + @min(items_per_chunk, list.items.len - next);
+                        if (comptime canMemcpySsz(Element)) {
+                            const packed_bytes = std.mem.sliceAsBytes(list.items[next..end]);
+                            @memcpy(chunk[0..packed_bytes.len], packed_bytes);
+                        } else {
+                            for (list.items[next..end], 0..) |*element, i| {
+                                _ = Element.value.toBytes(element, chunk[i * Element.fixed_size ..]);
+                            }
+                        }
+                        try accumulator.append(&chunk);
+                        next = end;
+                    }
+                    std.debug.assert(next == list.items.len);
+                } else {
+                    for (list.items) |*element| {
+                        var chunk: [32]u8 = undefined;
+                        try Element.value.hashTreeRoot(element, &chunk);
+                        try accumulator.append(&chunk);
+                    }
+                }
+                try accumulator.finish(out);
+                mixInLength(list.items.len, out);
+            }
+
+            /// Initialize `out` with `init` and deinitialize it after success or error.
+            pub fn clone(allocator: std.mem.Allocator, list: *const Type, out: *Type) !void {
+                return cloneInto(Self, allocator, list, out);
+            }
+
+            /// The caller initializes `out` with `DestinationST.init` and deinitializes it
+            /// after success or error. Errors leave `out` safe to deinitialize.
+            pub fn cloneInto(
+                comptime DestinationST: type,
+                allocator: std.mem.Allocator,
+                list: *const Type,
+                out: *DestinationST.Type,
+            ) !void {
+                try out.ensureTotalCapacity(allocator, list.items.len);
+
+                for (list.items) |*element| {
+                    out.appendAssumeCapacity(DestinationST.Element.default_value);
+                    try Element.value.clone(element, &out.items[out.items.len - 1]);
                 }
             }
-            try accumulator.finish(out);
-            mixInLength(value.items.len, out);
-        }
 
-        /// The caller initializes `out` with `default_value`; this uses `cloneInto`'s contract.
-        pub fn clone(allocator: std.mem.Allocator, value: *const Type, out: *Type) !void {
-            return cloneInto(@This(), allocator, value, out);
-        }
-
-        /// The caller initializes `out` with `DestinationST.default_value` and deinitializes it
-        /// after success or error. Errors leave `out` safe to deinitialize.
-        pub fn cloneInto(
-            comptime DestinationST: type,
-            allocator: std.mem.Allocator,
-            value: *const Type,
-            out: *DestinationST.Type,
-        ) !void {
-            try out.ensureTotalCapacity(allocator, value.items.len);
-
-            for (value.items) |*element| {
-                out.appendAssumeCapacity(DestinationST.Element.default_value);
-                try Element.clone(element, &out.items[out.items.len - 1]);
-            }
-        }
-
-        pub fn serializedSize(value: *const Type) usize {
-            return value.items.len * Element.fixed_size;
-        }
-
-        pub fn serializeIntoBytes(value: *const Type, out: []u8) usize {
-            if (comptime canMemcpySsz(Element)) {
-                const bytes = std.mem.sliceAsBytes(value.items);
-                @memcpy(out[0..bytes.len], bytes);
-                return bytes.len;
-            }
-            var i: usize = 0;
-            for (value.items) |element| {
-                i += Element.serializeIntoBytes(&element, out[i..]);
-            }
-            return i;
-        }
-
-        pub fn deserializeFromBytes(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
-            const len = try std.math.divExact(usize, data.len, Element.fixed_size);
-            if (len > limit) {
-                return error.gtLimit;
+            pub fn serializedSize(list: *const Type) usize {
+                return list.items.len * Element.fixed_size;
             }
 
-            try out.resize(allocator, len);
-            if (comptime canMemcpySsz(Element)) {
-                @memcpy(std.mem.sliceAsBytes(out.items[0..len]), data);
-                return;
+            pub fn toBytes(list: *const Type, out: []u8) usize {
+                if (comptime canMemcpySsz(Element)) {
+                    const packed_bytes = std.mem.sliceAsBytes(list.items);
+                    @memcpy(out[0..packed_bytes.len], packed_bytes);
+                    return packed_bytes.len;
+                }
+                var i: usize = 0;
+                for (list.items) |element| {
+                    i += Element.value.toBytes(&element, out[i..]);
+                }
+                return i;
             }
-            for (0..len) |i| {
-                try Element.deserializeFromBytes(
-                    data[i * Element.fixed_size .. (i + 1) * Element.fixed_size],
-                    &out.items[i],
-                );
-            }
-        }
+        };
 
-        pub fn serializeIntoJson(_: std.mem.Allocator, writer: anytype, in: *const Type) !void {
-            try writer.beginArray();
-            for (in.items) |element| {
-                try Element.serializeIntoJson(writer, &element);
-            }
-            try writer.endArray();
-        }
-
-        pub fn deserializeFromJson(allocator: std.mem.Allocator, source: *std.json.Scanner, out: *Type) !void {
-            // start array token "["
-            switch (try source.next()) {
-                .array_begin => {},
-                else => return error.InvalidJson,
-            }
-
-            for (0..limit + 1) |i| {
-                switch (try source.peekNextTokenType()) {
-                    .array_end => {
-                        _ = try source.next();
-                        return;
-                    },
-                    else => {},
+        pub const bytes = struct {
+            pub fn toValue(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
+                const len = try std.math.divExact(usize, data.len, Element.fixed_size);
+                if (len > limit) {
+                    return error.gtLimit;
                 }
 
-                _ = try out.addOne(allocator);
-                out.items[i] = Element.default_value;
-                try Element.deserializeFromJson(source, &out.items[i]);
+                try out.resize(allocator, len);
+                if (comptime canMemcpySsz(Element)) {
+                    @memcpy(std.mem.sliceAsBytes(out.items[0..len]), data);
+                    return;
+                }
+                for (0..len) |i| {
+                    try Element.bytes.toValue(
+                        data[i * Element.fixed_size .. (i + 1) * Element.fixed_size],
+                        &out.items[i],
+                    );
+                }
             }
-            return error.invalidLength;
-        }
 
-        pub const serialized = struct {
             pub fn validate(data: []const u8) !void {
                 const len = try std.math.divExact(usize, data.len, Element.fixed_size);
                 if (len > limit) {
                     return error.gtLimit;
                 }
                 for (0..len) |i| {
-                    try Element.serialized.validate(data[i * Element.fixed_size .. (i + 1) * Element.fixed_size]);
+                    try Element.bytes.validate(data[i * Element.fixed_size .. (i + 1) * Element.fixed_size]);
                 }
             }
 
@@ -262,7 +234,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 } else {
                     for (0..len) |i| {
                         var chunk: [32]u8 = undefined;
-                        try Element.serialized.hashTreeRoot(
+                        try Element.bytes.hashTreeRoot(
                             data[i * Element.fixed_size .. (i + 1) * Element.fixed_size],
                             &chunk,
                         );
@@ -311,13 +283,13 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 }
             }
 
-            pub fn deserializeFromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
+            pub fn fromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
                 const len = try std.math.divExact(usize, data.len, Element.fixed_size);
                 if (len > limit) {
                     return error.gtLimit;
                 }
                 if (comptime Element.kind == .bool) {
-                    try serialized.validate(data);
+                    try bytes.validate(data);
                 }
 
                 const chunk_count = if (comptime isBasicType(Element))
@@ -333,13 +305,13 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 }
 
                 return if (comptime use_chunked_leaf)
-                    deserializeFromBytesChunkedLeaf(pool, data, len)
+                    fromBytesChunkedLeaf(pool, data, len)
                 else
-                    deserializeFromBytesPlain(pool, data, len, chunk_count);
+                    fromBytesPlain(pool, data, len, chunk_count);
             }
 
-            /// `deserializeFromBytes` for chunked_leaf layouts.
-            fn deserializeFromBytesChunkedLeaf(pool: *Node.Pool, data: []const u8, len: usize) !Node.Id {
+            /// `fromBytes` for chunked_leaf layouts.
+            fn fromBytesChunkedLeaf(pool: *Node.Pool, data: []const u8, len: usize) !Node.Id {
                 var it = Node.SubtreeBuilder.initWithOffset(pool, chunked_leaf_depth, ChunkedLeaf.k_log2);
                 errdefer it.deinit();
 
@@ -366,8 +338,8 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 return try pool.createBranch(content_root, len_mixin);
             }
 
-            /// `deserializeFromBytes` for non-chunked_leaf layouts.
-            fn deserializeFromBytesPlain(pool: *Node.Pool, data: []const u8, len: usize, chunk_count: usize) !Node.Id {
+            /// `fromBytes` for non-chunked_leaf layouts.
+            fn fromBytesPlain(pool: *Node.Pool, data: []const u8, len: usize, chunk_count: usize) !Node.Id {
                 var it = Node.SubtreeBuilder.init(pool, chunk_depth);
                 errdefer it.deinit();
 
@@ -388,7 +360,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 } else {
                     for (0..len) |i| {
                         const elem_bytes = data[i * Element.fixed_size .. (i + 1) * Element.fixed_size];
-                        try it.append(try Element.tree.deserializeFromBytes(pool, elem_bytes));
+                        try it.append(try Element.tree.fromBytes(pool, elem_bytes));
                     }
                 }
 
@@ -474,8 +446,8 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                         const chunk = try it.next();
                         const end_item = next_item + @min(items_per_chunk, len - next_item);
                         if (comptime canMemcpySsz(Element)) {
-                            const bytes = std.mem.sliceAsBytes(out.items[next_item..end_item]);
-                            @memcpy(bytes, chunk.getRoot(pool)[0..bytes.len]);
+                            const packed_bytes = std.mem.sliceAsBytes(out.items[next_item..end_item]);
+                            @memcpy(packed_bytes, chunk.getRoot(pool)[0..packed_bytes.len]);
                         } else {
                             for (next_item..end_item) |i| {
                                 try Element.tree.toValuePacked(chunk, pool, i, &out.items[i]);
@@ -491,9 +463,9 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 }
             }
 
-            pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
-                const len = value.items.len;
-                const chunk_count = chunkCount(value);
+            pub fn fromValue(pool: *Node.Pool, list: *const Type) !Node.Id {
+                const len = list.items.len;
+                const chunk_count = value.chunkCount(list);
                 if (chunk_count == 0) {
                     return try pool.createBranch(
                         @fromBackingInt(chunk_depth),
@@ -502,13 +474,13 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 }
 
                 return if (comptime use_chunked_leaf)
-                    fromValueChunkedLeaf(pool, value, len)
+                    fromValueChunkedLeaf(pool, list, len)
                 else
-                    fromValuePlain(pool, value, len, chunk_count);
+                    fromValuePlain(pool, list, len, chunk_count);
             }
 
             /// `fromValue` for chunked_leaf layouts.
-            fn fromValueChunkedLeaf(pool: *Node.Pool, value: *const Type, len: usize) !Node.Id {
+            fn fromValueChunkedLeaf(pool: *Node.Pool, list: *const Type, len: usize) !Node.Id {
                 var it = Node.SubtreeBuilder.initWithOffset(pool, chunked_leaf_depth, ChunkedLeaf.k_log2);
                 errdefer it.deinit();
 
@@ -524,7 +496,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                     errdefer if (chunked_leaf_id_opt) |id| pool.unref(id);
 
                     if (comptime canMemcpySsz(Element)) {
-                        const items = value.items[item_idx..][0..items_in_chunked_leaf];
+                        const items = list.items[item_idx..][0..items_in_chunked_leaf];
                         chunked_leaf_id_opt = try pool.createChunkedLeafFromBytes(std.mem.sliceAsBytes(items));
                     } else {
                         const valid_chunks: u16 = @intCast((items_in_chunked_leaf + items_per_chunk - 1) / items_per_chunk);
@@ -536,7 +508,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                             const intra_chunk = k % items_per_chunk;
                             const dst_off = intra_chunk * Element.fixed_size;
                             const dst_slice = storage.chunks[chunked_leaf_chunk_idx][dst_off .. dst_off + Element.fixed_size];
-                            _ = Element.serializeIntoBytes(&value.items[item_idx + k], dst_slice);
+                            _ = Element.value.toBytes(&list.items[item_idx + k], dst_slice);
                         }
                     }
 
@@ -555,7 +527,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
             }
 
             /// `fromValue` for non-chunked_leaf layouts.
-            fn fromValuePlain(pool: *Node.Pool, value: *const Type, len: usize, chunk_count: usize) !Node.Id {
+            fn fromValuePlain(pool: *Node.Pool, list: *const Type, len: usize, chunk_count: usize) !Node.Id {
                 var it = Node.SubtreeBuilder.init(pool, chunk_depth);
                 errdefer it.deinit();
 
@@ -574,7 +546,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                         for (0..to_write) |j| {
                             const dst_off = j * Element.fixed_size;
                             const dst_slice = leaf_buf[dst_off .. dst_off + Element.fixed_size];
-                            _ = Element.serializeIntoBytes(&value.items[next + j], dst_slice);
+                            _ = Element.value.toBytes(&list.items[next + j], dst_slice);
                         }
                         next += to_write;
 
@@ -582,7 +554,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                     }
                 } else {
                     for (0..chunk_count) |i| {
-                        try it.append(try Element.tree.fromValue(pool, &value.items[i]));
+                        try it.append(try Element.tree.fromValue(pool, &list.items[i]));
                     }
                 }
 
@@ -595,7 +567,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 return try pool.createBranch(content_root, len_mixin);
             }
 
-            pub fn serializeIntoBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
+            pub fn toBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
                 const len = try length(node, pool);
                 if (len == 0) {
                     return 0;
@@ -607,13 +579,13 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                     len;
 
                 return if (comptime use_chunked_leaf)
-                    serializeIntoBytesChunkedLeaf(node, pool, out, len, chunk_count)
+                    toBytesChunkedLeaf(node, pool, out, len, chunk_count)
                 else
-                    serializeIntoBytesPlain(node, pool, out, len, chunk_count);
+                    toBytesPlain(node, pool, out, len, chunk_count);
             }
 
-            /// `serializeIntoBytes` for chunked_leaf layouts.
-            fn serializeIntoBytesChunkedLeaf(node: Node.Id, pool: *Node.Pool, out: []u8, len: usize, chunk_count: usize) !usize {
+            /// `toBytes` for chunked_leaf layouts.
+            fn toBytesChunkedLeaf(node: Node.Id, pool: *Node.Pool, out: []u8, len: usize, chunk_count: usize) !usize {
                 const serialized_size = len * Element.fixed_size;
                 const content_root = try node.getLeft(pool);
                 const chunked_leaf_count = (chunk_count + ChunkedLeaf.K - 1) / ChunkedLeaf.K;
@@ -646,8 +618,8 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 return serialized_size;
             }
 
-            /// `serializeIntoBytes` for non-chunked_leaf layouts.
-            fn serializeIntoBytesPlain(node: Node.Id, pool: *Node.Pool, out: []u8, len: usize, chunk_count: usize) !usize {
+            /// `toBytes` for non-chunked_leaf layouts.
+            fn toBytesPlain(node: Node.Id, pool: *Node.Pool, out: []u8, len: usize, chunk_count: usize) !usize {
                 var it = Node.DepthIterator.init(pool, node, chunk_depth + 1, 0);
 
                 if (comptime isBasicType(Element)) {
@@ -664,7 +636,7 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 } else {
                     var offset: usize = 0;
                     for (0..len) |_| {
-                        offset += try Element.tree.serializeIntoBytes((try it.next()), pool, out[offset..]);
+                        offset += try Element.tree.toBytes((try it.next()), pool, out[offset..]);
                     }
                     return offset;
                 }
@@ -675,6 +647,37 @@ pub fn FixedListType(comptime ST: type, comptime _limit: comptime_int, comptime 
                 return len * Element.fixed_size;
             }
         };
+
+        pub fn serializeIntoJson(_: std.mem.Allocator, writer: anytype, in: *const Type) !void {
+            try writer.beginArray();
+            for (in.items) |element| {
+                try Element.serializeIntoJson(writer, &element);
+            }
+            try writer.endArray();
+        }
+
+        pub fn deserializeFromJson(allocator: std.mem.Allocator, source: *std.json.Scanner, out: *Type) !void {
+            // start array token "["
+            switch (try source.next()) {
+                .array_begin => {},
+                else => return error.InvalidJson,
+            }
+
+            for (0..limit + 1) |i| {
+                switch (try source.peekNextTokenType()) {
+                    .array_end => {
+                        _ = try source.next();
+                        return;
+                    },
+                    else => {},
+                }
+
+                _ = try out.addOne(allocator);
+                out.items[i] = Element.default_value;
+                try Element.deserializeFromJson(source, &out.items[i]);
+            }
+            return error.invalidLength;
+        }
     };
 }
 
@@ -693,10 +696,7 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
         pub const Element: type = ST;
         pub const limit: usize = _limit;
         pub const Type: type = std.ArrayList(Element.Type);
-        pub const TreeView: type = if (isBasicType(Element))
-            ListBasicTreeView(@This())
-        else
-            ListCompositeTreeView(@This());
+        pub const TreeView: type = ListCompositeTreeView(@This());
         pub const min_size: usize = 0;
         pub const max_size: usize = Element.max_size * limit + 4 * limit;
         pub const max_chunk_count: usize = limit;
@@ -711,116 +711,110 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
             break :blk buf;
         };
 
-        pub fn equals(a: *const Type, b: *const Type) bool {
-            if (a.items.len != b.items.len) {
-                return false;
-            }
-            for (a.items, b.items) |a_elem, b_elem| {
-                if (!Element.equals(&a_elem, &b_elem)) {
+        pub const value = struct {
+            pub fn equals(a: *const Type, b: *const Type) bool {
+                if (a.items.len != b.items.len) {
                     return false;
                 }
+                for (a.items, b.items) |a_elem, b_elem| {
+                    if (!Element.value.equals(&a_elem, &b_elem)) {
+                        return false;
+                    }
+                }
+                return true;
             }
-            return true;
-        }
 
-        pub fn deinit(allocator: std.mem.Allocator, value: *Type) void {
-            for (value.items) |*element| {
-                Element.deinit(allocator, element);
+            pub fn deinit(allocator: std.mem.Allocator, list: *Type) void {
+                for (list.items) |*element| {
+                    Element.value.deinit(allocator, element);
+                }
+                list.deinit(allocator);
             }
-            value.deinit(allocator);
-        }
 
-        /// The caller initializes `out` with `default_value`; this uses `cloneInto`'s contract.
-        pub fn clone(allocator: std.mem.Allocator, value: *const Type, out: *Type) !void {
-            return cloneInto(@This(), allocator, value, out);
-        }
-
-        /// The caller initializes `out` with `DestinationST.default_value` and deinitializes it
-        /// after success or error. Errors leave `out` safe to deinitialize.
-        pub fn cloneInto(
-            comptime DestinationST: type,
-            allocator: std.mem.Allocator,
-            value: *const Type,
-            out: *DestinationST.Type,
-        ) !void {
-            try out.ensureTotalCapacity(allocator, value.items.len);
-
-            for (value.items) |*element| {
-                out.appendAssumeCapacity(DestinationST.Element.init);
-                try Element.cloneInto(
-                    DestinationST.Element,
-                    allocator,
-                    element,
-                    &out.items[out.items.len - 1],
-                );
+            /// Initialize `out` with `init` and deinitialize it after success or error.
+            pub fn clone(allocator: std.mem.Allocator, list: *const Type, out: *Type) !void {
+                return cloneInto(Self, allocator, list, out);
             }
-        }
 
-        pub fn chunkCount(value: *const Type) usize {
-            return value.items.len;
-        }
+            /// The caller initializes `out` with `DestinationST.init` and deinitializes it
+            /// after success or error. Errors leave `out` safe to deinitialize.
+            pub fn cloneInto(
+                comptime DestinationST: type,
+                allocator: std.mem.Allocator,
+                list: *const Type,
+                out: *DestinationST.Type,
+            ) !void {
+                try out.ensureTotalCapacity(allocator, list.items.len);
 
-        pub fn hashTreeRoot(value: *const Type, out: *[32]u8) !void {
-            if (value.items.len > limit) return error.gtLimit;
-            var accumulator = MerkleAccumulator.init(chunk_depth);
-            for (value.items) |*element| {
-                var chunk: [32]u8 = undefined;
-                try Element.hashTreeRoot(element, &chunk);
-                try accumulator.append(&chunk);
+                for (list.items) |*element| {
+                    out.appendAssumeCapacity(DestinationST.Element.init);
+                    try Element.value.cloneInto(
+                        DestinationST.Element,
+                        allocator,
+                        element,
+                        &out.items[out.items.len - 1],
+                    );
+                }
             }
-            try accumulator.finish(out);
-            mixInLength(value.items.len, out);
-        }
 
-        pub fn serializedSize(value: *const Type) usize {
-            // offsets size
-            var size: usize = value.items.len * 4;
-            // element sizes
-            for (value.items) |element| {
-                size += Element.serializedSize(&element);
+            pub fn chunkCount(list: *const Type) usize {
+                return list.items.len;
             }
-            return size;
-        }
 
-        pub fn serializeIntoBytes(value: *const Type, out: []u8) usize {
-            var variable_index = value.items.len * 4;
-            for (value.items, 0..) |element, i| {
-                // write offset
-                std.mem.writeInt(u32, out[i * 4 ..][0..4], @intCast(variable_index), .little);
-                // write element data
-                variable_index += Element.serializeIntoBytes(&element, out[variable_index..]);
+            pub fn hashTreeRoot(list: *const Type, out: *[32]u8) !void {
+                if (list.items.len > limit) return error.gtLimit;
+                var accumulator = MerkleAccumulator.init(chunk_depth);
+                for (list.items) |*element| {
+                    var chunk: [32]u8 = undefined;
+                    try Element.value.hashTreeRoot(element, &chunk);
+                    try accumulator.append(&chunk);
+                }
+                try accumulator.finish(out);
+                mixInLength(list.items.len, out);
             }
-            return variable_index;
-        }
 
-        pub fn serializeIntoJson(allocator: std.mem.Allocator, writer: anytype, in: *const Type) !void {
-            try writer.beginArray();
-            for (in.items) |element| {
-                try Element.serializeIntoJson(allocator, writer, &element);
+            pub fn serializedSize(list: *const Type) usize {
+                // offsets size
+                var size: usize = list.items.len * 4;
+                // element sizes
+                for (list.items) |element| {
+                    size += Element.value.serializedSize(&element);
+                }
+                return size;
             }
-            try writer.endArray();
-        }
 
-        /// Initialize `out` with `default_value`; the caller deinitializes it after success or error.
-        pub fn deserializeFromBytes(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
-            var elements = try VariableElementIterator(Self).init(data);
-            const len = elements.len;
-
-            try out.resize(allocator, len);
-            @memset(out.items[0..len], Element.init);
-
-            var i: usize = 0;
-            while (try elements.next()) |element_bytes| : (i += 1) {
-                try Element.deserializeFromBytes(allocator, element_bytes, &out.items[i]);
+            pub fn toBytes(list: *const Type, out: []u8) usize {
+                var variable_index = list.items.len * 4;
+                for (list.items, 0..) |element, i| {
+                    // write offset
+                    std.mem.writeInt(u32, out[i * 4 ..][0..4], @intCast(variable_index), .little);
+                    // write element data
+                    variable_index += Element.value.toBytes(&element, out[variable_index..]);
+                }
+                return variable_index;
             }
-            std.debug.assert(i == len);
-        }
+        };
 
-        pub const serialized = struct {
+        pub const bytes = struct {
+            /// Initialize `out` with `init` and deinitialize it after success or error.
+            pub fn toValue(allocator: std.mem.Allocator, data: []const u8, out: *Type) !void {
+                var elements = try VariableElementIterator(Self).init(data);
+                const len = elements.len;
+
+                try out.resize(allocator, len);
+                @memset(out.items[0..len], Element.init);
+
+                var i: usize = 0;
+                while (try elements.next()) |element_bytes| : (i += 1) {
+                    try Element.bytes.toValue(allocator, element_bytes, &out.items[i]);
+                }
+                std.debug.assert(i == len);
+            }
+
             pub fn validate(data: []const u8) !void {
                 var elements = try VariableElementIterator(Self).init(data);
                 while (try elements.next()) |element_bytes| {
-                    try Element.serialized.validate(element_bytes);
+                    try Element.bytes.validate(element_bytes);
                 }
             }
 
@@ -834,7 +828,7 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
                 var accumulator = MerkleAccumulator.init(chunk_depth);
                 for (0..elements.len) |_| {
                     var chunk: [32]u8 = undefined;
-                    try Element.serialized.hashTreeRoot((try elements.next()).?, &chunk);
+                    try Element.bytes.hashTreeRoot((try elements.next()).?, &chunk);
                     try accumulator.append(&chunk);
                 }
                 try accumulator.finish(out);
@@ -874,7 +868,7 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
                 return try pool.createBranch(content_root, len_mixin);
             }
 
-            pub fn deserializeFromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
+            pub fn fromBytes(pool: *Node.Pool, data: []const u8) !Node.Id {
                 var elements = try VariableElementIterator(Self).init(data);
                 const len = elements.len;
 
@@ -889,7 +883,7 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
                 errdefer it.deinit();
 
                 while (try elements.next()) |elem_bytes| {
-                    try it.append(try Element.tree.deserializeFromBytes(pool, elem_bytes));
+                    try it.append(try Element.tree.fromBytes(pool, elem_bytes));
                 }
 
                 const content_root = try it.finish();
@@ -924,8 +918,8 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
                 }
             }
 
-            pub fn fromValue(pool: *Node.Pool, value: *const Type) !Node.Id {
-                const len = value.items.len;
+            pub fn fromValue(pool: *Node.Pool, list: *const Type) !Node.Id {
+                const len = list.items.len;
                 const chunk_count = len;
                 if (chunk_count == 0) {
                     return try pool.createBranch(
@@ -938,7 +932,7 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
                 errdefer it.deinit();
 
                 for (0..chunk_count) |i| {
-                    try it.append(try Element.tree.fromValue(pool, &value.items[i]));
+                    try it.append(try Element.tree.fromValue(pool, &list.items[i]));
                 }
 
                 const content_root = try it.finish();
@@ -950,7 +944,7 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
                 return try pool.createBranch(content_root, len_mixin);
             }
 
-            pub fn serializeIntoBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
+            pub fn toBytes(node: Node.Id, pool: *Node.Pool, out: []u8) !usize {
                 const len = try length(node, pool);
                 if (len == 0) {
                     return 0;
@@ -963,7 +957,7 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
 
                 for (0..len) |i| {
                     std.mem.writeInt(u32, out[i * 4 ..][0..4], @intCast(variable_index), .little);
-                    variable_index += try Element.tree.serializeIntoBytes((try it.next()), pool, out[variable_index..]);
+                    variable_index += try Element.tree.toBytes((try it.next()), pool, out[variable_index..]);
                 }
 
                 return variable_index;
@@ -984,6 +978,14 @@ pub fn VariableListType(comptime ST: type, comptime _limit: comptime_int) type {
                 return total_size;
             }
         };
+
+        pub fn serializeIntoJson(allocator: std.mem.Allocator, writer: anytype, in: *const Type) !void {
+            try writer.beginArray();
+            for (in.items) |element| {
+                try Element.serializeIntoJson(allocator, writer, &element);
+            }
+            try writer.endArray();
+        }
 
         pub fn deserializeFromJson(allocator: std.mem.Allocator, source: *std.json.Scanner, out: *Type) !void {
             // start array token "["

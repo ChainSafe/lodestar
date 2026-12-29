@@ -1,11 +1,14 @@
 import {describe, expect, it, vi} from "vitest";
 import {config} from "@lodestar/config/default";
-import {EpochDifference} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {getConfig} from "@lodestar/config/test-utils";
+import {EpochDifference, ExecutionStatus, UpdateHeadOpt} from "@lodestar/fork-choice";
+import {ForkName, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
+  BeaconStateGloas,
   BeaconStateView,
   computeAnchorCheckpoint,
   getEffectiveBalanceIncrementsZeroed,
+  processSlots,
 } from "@lodestar/state-transition";
 import {Slot, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -27,7 +30,11 @@ describe("native fork choice from an unfinalized state", () => {
     latestBlockHeader.slot = anchorSlot;
     latestBlockHeader.parentRoot = parentRoot;
     const blockRoots = ssz.phase0.BeaconState.defaultValue().blockRoots;
+    // Skipped slots repeat the root of the block before them
+    blockRoots.fill(finalizedCheckpoint.root, SLOTS_PER_EPOCH, 2 * SLOTS_PER_EPOCH);
+    blockRoots.fill(justifiedCheckpoint.root, 2 * SLOTS_PER_EPOCH, 3 * SLOTS_PER_EPOCH);
     blockRoots[3 * SLOTS_PER_EPOCH] = epochCheckpointRoot;
+    blockRoots[3 * SLOTS_PER_EPOCH + 1] = parentRoot;
     const cachedState = createCachedBeaconStateTest(
       generateState(
         {
@@ -89,6 +96,27 @@ describe("native fork choice from an unfinalized state", () => {
     expect(forkChoice.prune(toRootHex(justifiedCheckpoint.root))).toEqual([]);
   });
 
+  it("starts from a genesis state advanced through an empty epoch", () => {
+    const genesisState = createCachedBeaconStateTest(generateState({slot: 0}, config), config);
+    const state = new BeaconStateView(processSlots(genesisState, SLOTS_PER_EPOCH));
+    const forkChoice = initializeForkChoice(
+      config,
+      new ChainEventEmitter(),
+      state.slot,
+      state,
+      false,
+      {nativeForkChoice: true},
+      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => null,
+      null
+    );
+
+    // The finalized checkpoint is given the genesis block root, which is the anchor
+    expect(forkChoice.getHead().slot).toBe(0);
+    expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(forkChoice.getHead().blockRoot);
+    expect(forkChoice.forwarditerateAncestorBlocks().map((block) => block.slot)).toEqual([0]);
+  });
+
   it("makes a finalized anchor both checkpoints", () => {
     const {forkChoice, anchorRoot, anchorEpoch} = initialize(true);
 
@@ -99,6 +127,63 @@ describe("native fork choice from an unfinalized state", () => {
     expect(forkChoice.getFinalizedCheckpoint().epoch).toBe(anchorEpoch);
     expect(forkChoice.getJustifiedCheckpoint().epoch).toBe(anchorEpoch);
     expect(forkChoice.forwarditerateAncestorBlocks().map((block) => block.blockRoot)).toEqual([anchorRoot]);
+  });
+});
+
+describe("native fork choice from an unfinalized Gloas state", () => {
+  const gloasConfig = getConfig(ForkName.gloas, 0);
+  const anchorSlot = 3 * SLOTS_PER_EPOCH + 2;
+  const parentPayload = new Uint8Array(32).fill(0x21);
+
+  it("validates the payload the anchor builds on", () => {
+    const latestBlockHeader = ssz.phase0.BeaconBlockHeader.defaultValue();
+    latestBlockHeader.slot = anchorSlot;
+    latestBlockHeader.parentRoot = new Uint8Array(32).fill(0x0b);
+    const blockRoots = ssz.phase0.BeaconState.defaultValue().blockRoots;
+    for (let slot = 0; slot < anchorSlot; slot++) {
+      blockRoots[slot] = new Uint8Array(32).fill(0x40 + slot);
+    }
+    blockRoots[SLOTS_PER_EPOCH] = new Uint8Array(32).fill(0x0f);
+    blockRoots[2 * SLOTS_PER_EPOCH] = new Uint8Array(32).fill(0x0a);
+    blockRoots[3 * SLOTS_PER_EPOCH] = new Uint8Array(32).fill(0x0c);
+    blockRoots[anchorSlot - 1] = latestBlockHeader.parentRoot;
+    const state = generateState(
+      {
+        slot: anchorSlot,
+        latestBlockHeader,
+        blockRoots,
+        finalizedCheckpoint: {epoch: 1, root: new Uint8Array(32).fill(0x0f)},
+        currentJustifiedCheckpoint: {epoch: 2, root: new Uint8Array(32).fill(0x0a)},
+      },
+      gloasConfig
+    ) as BeaconStateGloas;
+    const bid = ssz.gloas.ExecutionPayloadBid.defaultValue();
+    bid.parentBlockHash = parentPayload;
+    bid.blockHash = new Uint8Array(32).fill(0x22);
+    state.latestBlockHash = parentPayload;
+    state.latestExecutionPayloadBid = ssz.gloas.ExecutionPayloadBid.toViewDU(bid);
+    const forkChoice = initializeForkChoice(
+      gloasConfig,
+      new ChainEventEmitter(),
+      anchorSlot,
+      new BeaconStateView(createCachedBeaconStateTest(state, gloasConfig)),
+      false,
+      {nativeForkChoice: true},
+      () => getEffectiveBalanceIncrementsZeroed(0),
+      () => null,
+      null
+    );
+
+    expect(forkChoice.getHead().executionStatus).toBe(ExecutionStatus.Syncing);
+    expect(
+      forkChoice.validateLatestHash({
+        executionStatus: ExecutionStatus.Valid,
+        latestValidExecHash: toRootHex(parentPayload),
+      })
+    ).toEqual({applied: true});
+    expect(forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head.executionStatus).toBe(
+      ExecutionStatus.Valid
+    );
   });
 });
 
@@ -129,8 +214,11 @@ describe("native fork choice anchor ancestors", () => {
     latestBlockHeader.slot = shape.blockSlot;
     latestBlockHeader.parentRoot = shape.parentRoot;
     const blockRoots = ssz.phase0.BeaconState.defaultValue().blockRoots;
-    for (const [slot, blockRoot] of Object.entries(shape.blockRoots)) {
-      blockRoots[Number(slot) % SLOTS_PER_HISTORICAL_ROOT] = blockRoot;
+    // Skipped slots repeat the root of the block before them
+    let blockRoot: Uint8Array = new Uint8Array(32);
+    for (let slot = 0; slot < shape.stateSlot; slot++) {
+      blockRoot = shape.blockRoots[slot] ?? blockRoot;
+      blockRoots[slot % SLOTS_PER_HISTORICAL_ROOT] = blockRoot;
     }
     const cachedState = createCachedBeaconStateTest(
       generateState(

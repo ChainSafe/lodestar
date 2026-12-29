@@ -22,6 +22,7 @@ import {
   BlockContents,
   CommitteeIndex,
   Epoch,
+  ExecutionPayloadEnvelope,
   ProducedBlockSource,
   Root,
   Slot,
@@ -550,7 +551,7 @@ export type Endpoints = {
       beaconBlockRoot: Root;
     },
     {params: {slot: Slot; beacon_block_root: string}},
-    gloas.ExecutionPayloadEnvelope,
+    ExecutionPayloadEnvelope,
     VersionMeta
   >;
 
@@ -1137,7 +1138,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         },
       },
       resp: {
-        data: ssz.gloas.ExecutionPayloadEnvelope,
+        data: WithVersion((fork) => getPostGloasForkTypes(fork).ExecutionPayloadEnvelope),
         meta: VersionCodec,
       },
     },

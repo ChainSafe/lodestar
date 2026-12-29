@@ -26,6 +26,7 @@ describe("ForkChoicePersister", () => {
         justified: {checkpoint, balances: new Uint16Array([32])},
         unrealizedJustified: {checkpoint, balances: new Uint16Array([32])},
         finalized: checkpoint,
+        finalizedBlockDependentRoots: null,
         unrealizedFinalized: checkpoint,
         equivocatingIndices: [],
         nodes: [{...generateProtoBlock({blockRoot: root}), parent: undefined}],

@@ -1,6 +1,6 @@
 import {describe, expect, it} from "vitest";
 import {createChainForkConfig, defaultChainConfig} from "@lodestar/config";
-import {BUILDER_INDEX_SELF_BUILD, ForkName} from "@lodestar/params";
+import {BUILDER_INDEX_SELF_BUILD, ForkName, MAX_VALIDATORS_PER_COMMITTEE, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {fromHex} from "@lodestar/utils";
 import {EventData, EventType, getTypeByEvent} from "../../../src/beacon/routes/events.js";
@@ -118,5 +118,35 @@ describe("beacon / events / payload_attributes codec", () => {
     expect(json.data).not.toHaveProperty("safe_block_hash");
     expect(json.data).not.toHaveProperty("finalized_block_hash");
     expect(payloadAttributesType.fromJson(json)).toEqual(event);
+  });
+});
+
+describe("beacon / events / attester_slashing codec", () => {
+  const attesterSlashingType = getTypeByEvent(
+    createChainForkConfig({
+      ...defaultChainConfig,
+      ALTAIR_FORK_EPOCH: 1,
+      BELLATRIX_FORK_EPOCH: 1,
+      CAPELLA_FORK_EPOCH: 1,
+      DENEB_FORK_EPOCH: 1,
+      ELECTRA_FORK_EPOCH: 1,
+    })
+  )[EventType.attesterSlashing];
+
+  it.each([
+    {fork: ForkName.phase0, slot: SLOTS_PER_EPOCH - 1, attesterCount: 2},
+    // Only an Electra attestation can have the votes of more than one committee
+    {fork: ForkName.electra, slot: SLOTS_PER_EPOCH, attesterCount: MAX_VALIDATORS_PER_COMMITTEE + 1},
+  ] as const)("round-trips a slashing of $fork", ({fork, slot, attesterCount}) => {
+    const event = ssz[fork].AttesterSlashing.defaultValue();
+    for (const attestation of [event.attestation1, event.attestation2]) {
+      attestation.attestingIndices = Array.from({length: attesterCount}, (_, i) => i);
+      attestation.data.slot = BigInt(slot);
+    }
+    event.attestation2.data.beaconBlockRoot = new Uint8Array(32).fill(1);
+    const json = attesterSlashingType.toJson(event);
+
+    expect(json).toEqual(ssz[fork].AttesterSlashing.toJson(event));
+    expect(attesterSlashingType.fromJson(json)).toEqual(event);
   });
 });

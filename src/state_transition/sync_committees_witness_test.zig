@@ -166,7 +166,7 @@ test "getSyncCommitteesWitness: currentSyncCommittee proof" {
         try std.testing.expectEqual(@as(u8, tc.num_witness), witness_data.witness_len);
 
         var current_leaf: [32]u8 = undefined;
-        try ct.altair.SyncCommittee.hashTreeRoot(&fixture.current_sync_committee, &current_leaf);
+        try ct.altair.SyncCommittee.value.hashTreeRoot(&fixture.current_sync_committee, &current_leaf);
 
         const pos = fromGindex(tc.current_sync_committee_gindex);
         const proof = packProof(&branch_buf);
@@ -210,7 +210,7 @@ test "getSyncCommitteesWitness: nextSyncCommittee proof" {
         try std.testing.expectEqual(@as(u8, tc.num_witness), witness_data.witness_len);
 
         var next_leaf: [32]u8 = undefined;
-        try ct.altair.SyncCommittee.hashTreeRoot(&fixture.next_sync_committee, &next_leaf);
+        try ct.altair.SyncCommittee.value.hashTreeRoot(&fixture.next_sync_committee, &next_leaf);
 
         const pos = fromGindex(tc.next_sync_committee_gindex);
         const proof = packProof(&branch_buf);
@@ -235,12 +235,12 @@ test "getSyncCommitteesWitness: Gloas separate committee branches" {
     value.current_sync_committee = fixture.current_sync_committee;
     value.next_sync_committee = fixture.next_sync_committee;
     var expected_root: [32]u8 = undefined;
-    try ct.gloas.BeaconState.hashTreeRoot(value, &expected_root);
+    try ct.gloas.BeaconState.value.hashTreeRoot(value, &expected_root);
     try std.testing.expectEqualSlices(u8, &expected_root, &fixture.state_root);
     var current_root: [32]u8 = undefined;
     var next_root: [32]u8 = undefined;
-    try ct.altair.SyncCommittee.hashTreeRoot(&fixture.current_sync_committee, &current_root);
-    try ct.altair.SyncCommittee.hashTreeRoot(&fixture.next_sync_committee, &next_root);
+    try ct.altair.SyncCommittee.value.hashTreeRoot(&fixture.current_sync_committee, &current_root);
+    try ct.altair.SyncCommittee.value.hashTreeRoot(&fixture.next_sync_committee, &next_root);
     try std.testing.expectEqualSlices(u8, &current_root, &witness_data.current_sync_committee_root);
     try std.testing.expectEqualSlices(u8, &next_root, &witness_data.next_sync_committee_root);
 

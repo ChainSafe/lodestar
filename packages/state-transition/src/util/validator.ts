@@ -9,7 +9,7 @@ import {
 } from "@lodestar/params";
 import {Epoch, ValidatorIndex, phase0} from "@lodestar/types";
 import {intDiv} from "@lodestar/utils";
-import {BeaconStateAllForks, CachedBeaconStateElectra, CachedBeaconStateGloas, EpochCache} from "../types.js";
+import {BeaconStateAllForks, CachedBeaconStatePostElectra, EpochCache} from "../types.js";
 import {hasEth1WithdrawalCredential} from "./capella.js";
 import {hasCompoundingWithdrawalCredential, hasExecutionWithdrawalCredential} from "./electra.js";
 import {getSlotDurationMsAtEpoch} from "./slot.js";
@@ -209,7 +209,7 @@ export function isPartiallyWithdrawableValidator(fork: ForkSeq, validator: phase
 }
 
 export function getPendingBalanceToWithdraw(
-  state: CachedBeaconStateElectra | CachedBeaconStateGloas,
+  state: CachedBeaconStatePostElectra,
   validatorIndex: ValidatorIndex
 ): number {
   let total = 0;

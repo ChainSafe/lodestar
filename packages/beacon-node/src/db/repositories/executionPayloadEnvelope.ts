@@ -1,6 +1,7 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {Db, Repository} from "@lodestar/db";
-import {Root, gloas, ssz} from "@lodestar/types";
+import {Root, SignedExecutionPayloadEnvelope, ssz} from "@lodestar/types";
+import {getSlotFromExecutionPayloadEnvelopeSerialized} from "../../util/sszBytes.js";
 import {Bucket, getBucketNameByValue} from "../buckets.js";
 
 type BlockRoot = Root;
@@ -10,7 +11,7 @@ type BlockRoot = Root;
  *
  * Indexed by beacon block root (root of the beacon block that contains the bid)
  */
-export class ExecutionPayloadEnvelopeRepository extends Repository<BlockRoot, gloas.SignedExecutionPayloadEnvelope> {
+export class ExecutionPayloadEnvelopeRepository extends Repository<BlockRoot, SignedExecutionPayloadEnvelope> {
   constructor(config: ChainForkConfig, db: Db) {
     const bucket = Bucket.gloas_executionPayloadEnvelope;
     super(config, db, bucket, ssz.gloas.SignedExecutionPayloadEnvelope, getBucketNameByValue(bucket));
@@ -20,7 +21,20 @@ export class ExecutionPayloadEnvelopeRepository extends Repository<BlockRoot, gl
    * Id is the beacon block root (not execution payload hash)
    * This allows correlation with the block that contains the bid
    */
-  getId(value: gloas.SignedExecutionPayloadEnvelope): BlockRoot {
+  getId(value: SignedExecutionPayloadEnvelope): BlockRoot {
     return value.message.beaconBlockRoot;
+  }
+
+  encodeValue(value: SignedExecutionPayloadEnvelope): Buffer {
+    const sszTypes = this.config.getPostGloasForkTypes(value.message.payload.slotNumber);
+    return sszTypes.SignedExecutionPayloadEnvelope.serialize(value) as Buffer;
+  }
+
+  decodeValue(data: Buffer): SignedExecutionPayloadEnvelope {
+    const slot = getSlotFromExecutionPayloadEnvelopeSerialized(data);
+    if (slot === null) {
+      throw new Error(`Invalid serialized SignedExecutionPayloadEnvelope length=${data.length}`);
+    }
+    return this.config.getPostGloasForkTypes(slot).SignedExecutionPayloadEnvelope.deserialize(data);
   }
 }

@@ -13,7 +13,7 @@ test "deposit signature cache roots distinguish every PendingDeposit field" {
 
     const deposit = PendingDeposit.default_value;
     var root: [32]u8 = undefined;
-    try PendingDeposit.hashTreeRoot(&deposit, &root);
+    try PendingDeposit.value.hashTreeRoot(&deposit, &root);
     try cache.put(allocator, root, false);
     try std.testing.expectEqual(@as(?bool, false), cache.get(root));
 
@@ -25,7 +25,7 @@ test "deposit signature cache roots distinguish every PendingDeposit field" {
             @field(changed, field)[0] = 1;
         }
         var changed_root: [32]u8 = undefined;
-        try PendingDeposit.hashTreeRoot(&changed, &changed_root);
+        try PendingDeposit.value.hashTreeRoot(&changed, &changed_root);
         try std.testing.expectEqual(@as(?bool, null), cache.get(changed_root));
         try cache.put(allocator, changed_root, false);
         try std.testing.expectEqual(@as(?bool, false), cache.get(changed_root));
@@ -33,7 +33,7 @@ test "deposit signature cache roots distinguish every PendingDeposit field" {
 
     const copied = deposit;
     var copied_root: [32]u8 = undefined;
-    try PendingDeposit.hashTreeRoot(&copied, &copied_root);
+    try PendingDeposit.value.hashTreeRoot(&copied, &copied_root);
     try std.testing.expectEqual(@as(?bool, false), cache.get(copied_root));
     try cache.put(allocator, copied_root, false);
     try std.testing.expectEqual(@as(usize, 6), cache.validity.count());

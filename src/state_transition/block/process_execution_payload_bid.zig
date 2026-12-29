@@ -1,6 +1,5 @@
 const std = @import("std");
 const Diagnostics = @import("../diagnostics.zig").Diagnostics;
-const Allocator = std.mem.Allocator;
 const BeaconConfig = @import("config").BeaconConfig;
 const ForkSeq = @import("config").ForkSeq;
 const BeaconState = @import("fork_types").BeaconState;
@@ -20,7 +19,6 @@ const getBlockRootAtSlot = @import("../utils/block_root.zig").getBlockRootAtSlot
 
 pub fn processExecutionPayloadBid(
     comptime fork: ForkSeq,
-    allocator: Allocator,
     config: *const BeaconConfig,
     epoch_cache: *const EpochCache,
     state: *BeaconState(fork),
@@ -59,7 +57,7 @@ pub fn processExecutionPayloadBid(
     } else {
         var builders = try state.inner.getReadonly("builders");
         var builder: ForkTypes(fork).Builder.Type = undefined;
-        try builders.getValue(allocator, builder_index, &builder);
+        try builders.getValue(builder_index, &builder);
 
         const finalized_epoch = try state.finalizedEpoch();
         if (!isActiveBuilder(fork, &builder, finalized_epoch)) {

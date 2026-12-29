@@ -688,7 +688,7 @@ pub const EpochTransitionCache = struct {
             const previous_epoch_pending_attestations = try previous_epoch_pending_attestations_view.getAllReadonlyValues(allocator);
             defer {
                 for (previous_epoch_pending_attestations) |*att| {
-                    types.phase0.PendingAttestation.deinit(allocator, att);
+                    types.phase0.PendingAttestation.value.deinit(allocator, att);
                 }
                 allocator.free(previous_epoch_pending_attestations);
             }
@@ -696,7 +696,7 @@ pub const EpochTransitionCache = struct {
             const current_epoch_pending_attestations = try current_epoch_pending_attestations_view.getAllReadonlyValues(allocator);
             defer {
                 for (current_epoch_pending_attestations) |*att| {
-                    types.phase0.PendingAttestation.deinit(allocator, att);
+                    types.phase0.PendingAttestation.value.deinit(allocator, att);
                 }
                 allocator.free(current_epoch_pending_attestations);
             }

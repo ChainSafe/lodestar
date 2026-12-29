@@ -1,6 +1,6 @@
 import {BeaconConfig} from "@lodestar/config";
 import {BUILDER_INDEX_SELF_BUILD, DOMAIN_BEACON_BUILDER} from "@lodestar/params";
-import {ValidatorIndex, gloas, ssz} from "@lodestar/types";
+import {ExecutionPayloadEnvelope, SignedExecutionPayloadEnvelope, ValidatorIndex} from "@lodestar/types";
 import {IBeaconStateView, isStatePostGloas} from "../stateView/interface.js";
 import {computeSigningRoot} from "../util/index.js";
 import {
@@ -11,17 +11,18 @@ import {
 
 export function getExecutionPayloadEnvelopeSigningRoot(
   config: BeaconConfig,
-  envelope: gloas.ExecutionPayloadEnvelope
+  envelope: ExecutionPayloadEnvelope
 ): Uint8Array {
-  const domain = config.getDomain(envelope.payload.slotNumber, DOMAIN_BEACON_BUILDER);
+  const slot = envelope.payload.slotNumber;
+  const domain = config.getDomain(slot, DOMAIN_BEACON_BUILDER);
 
-  return computeSigningRoot(ssz.gloas.ExecutionPayloadEnvelope, envelope, domain);
+  return computeSigningRoot(config.getPostGloasForkTypes(slot).ExecutionPayloadEnvelope, envelope, domain);
 }
 
 export function getExecutionPayloadEnvelopeSignatureSet(
   config: BeaconConfig,
   state: IBeaconStateView,
-  signedEnvelope: gloas.SignedExecutionPayloadEnvelope,
+  signedEnvelope: SignedExecutionPayloadEnvelope,
   proposerIndex: ValidatorIndex
 ): ISignatureSet {
   if (!isStatePostGloas(state)) {

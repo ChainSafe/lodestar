@@ -2,6 +2,8 @@ import {SerializedList, Type} from "@chainsafe/ssz";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
   BUILDER_EXIT_REQUEST_TYPE,
+  BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
+  BYTES_PER_CELL,
   BYTES_PER_FIELD_ELEMENT,
   BYTES_PER_LOGS_BLOOM,
   CELLS_PER_EXT_BLOB,
@@ -11,6 +13,7 @@ import {
   ForkName,
   ForkPostElectra,
   ForkSeq,
+  VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
 import {
@@ -23,11 +26,13 @@ import {
   capella,
   deneb,
   gloas,
+  heze,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
 import {BlobAndProofV2} from "@lodestar/types/fulu";
 import {
+  BlobCellsAndProofs,
   ExecutionPayloadStatus,
   ExecutionRequestType,
   PayloadAttributes,
@@ -75,6 +80,7 @@ export type EngineApiRpcParamTypes = {
   engine_forkchoiceUpdatedV4: [
     forkChoiceData: {headBlockHash: DATA; safeBlockHash: DATA; finalizedBlockHash: DATA},
     payloadAttributes?: PayloadAttributesRpc,
+    custodyColumns?: DATA | null,
   ];
   /**
    * 1. payloadId: QUANTITY, 64 Bits - Identifier of the payload building process
@@ -97,6 +103,14 @@ export type EngineApiRpcParamTypes = {
   engine_getClientVersionV1: [ClientVersionRpc];
 
   engine_getBlobsV2: [DATA[]];
+
+  /**
+   * 1. Array of DATA - blob versioned hashes
+   * 2. DATA, 16 Bytes - bitarray of the cell indices to return
+   */
+  engine_getBlobsV4: [DATA[], DATA];
+
+  engine_exchangeCapabilities: [string[]];
 };
 
 export type PayloadStatus = {
@@ -146,6 +160,10 @@ export type EngineApiRpcReturnTypes = {
   engine_getClientVersionV1: ClientVersionRpc[];
 
   engine_getBlobsV2: BlobAndProofV2Rpc[] | null;
+
+  engine_getBlobsV4: (BlobCellsAndProofsV1Rpc | null)[] | null;
+
+  engine_exchangeCapabilities: string[];
 };
 
 type ExecutionPayloadRpcWithValue = {
@@ -207,13 +225,15 @@ export type WithdrawalRpc = {
 };
 
 /**
- * ExecutionRequestsRpc holds at most 5 elements and no repeated type, ordered by
+ * ExecutionRequestsRpc holds at most 7 elements and no repeated type, ordered by
  * the single-byte request type prefix:
- * - ssz'ed DepositRequests          (0x00)
- * - ssz'ed WithdrawalRequests       (0x01)
- * - ssz'ed ConsolidationRequests    (0x02)
- * - ssz'ed BuilderDepositRequests   (0x03)
- * - ssz'ed BuilderExitRequests      (0x04)
+ * - ssz'ed DepositRequests                  (0x00)
+ * - ssz'ed WithdrawalRequests               (0x01)
+ * - ssz'ed ConsolidationRequests            (0x02)
+ * - ssz'ed BuilderDepositRequests           (0x03)
+ * - ssz'ed BuilderExitRequests              (0x04)
+ * - ssz'ed ValidatorPQRegistrationRequests  (0x05)
+ * - ssz'ed BuilderPQRegistrationRequests    (0x06)
  */
 export type ExecutionRequestsRpc = (
   | DepositRequestsRpc
@@ -221,6 +241,8 @@ export type ExecutionRequestsRpc = (
   | ConsolidationRequestsRpc
   | BuilderDepositRequestsRpc
   | BuilderExitRequestsRpc
+  | ValidatorPqRegistrationRequestsRpc
+  | BuilderPqRegistrationRequestsRpc
 )[];
 
 export type DepositRequestsRpc = DATA;
@@ -228,16 +250,22 @@ export type WithdrawalRequestsRpc = DATA;
 export type ConsolidationRequestsRpc = DATA;
 export type BuilderDepositRequestsRpc = DATA;
 export type BuilderExitRequestsRpc = DATA;
+export type ValidatorPqRegistrationRequestsRpc = DATA;
+export type BuilderPqRegistrationRequestsRpc = DATA;
 
 export type BlobAndProofV2Rpc = {
   blob: DATA;
   proofs: DATA[];
 };
 
-const BLOB_BYTES = BYTES_PER_FIELD_ELEMENT * FIELD_ELEMENTS_PER_BLOB;
-const PROOF_BYTES = 48;
+/** Only the requested cells in ascending index order, `null` for a requested cell the EL does not have */
+export type BlobCellsAndProofsV1Rpc = {
+  blob_cells: (DATA | null)[];
+  proofs: (DATA | null)[];
+};
 
-export const BLOB_AND_PROOF_V2_RPC_BYTES = BLOB_BYTES + PROOF_BYTES * CELLS_PER_EXT_BLOB;
+export const BLOB_BYTES = BYTES_PER_FIELD_ELEMENT * FIELD_ELEMENTS_PER_BLOB;
+export const PROOF_BYTES = 48;
 
 export type VersionedHashesRpc = DATA[];
 
@@ -545,6 +573,30 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
     }
   }
 
+  if (ForkSeq[fork] >= ForkSeq.heze) {
+    const {validatorPqRegistrations, builderPqRegistrations} = executionRequests as heze.ExecutionRequests;
+
+    if (validatorPqRegistrations.length !== 0) {
+      result.push(
+        serializePrefixedRequests(
+          ssz.heze.ValidatorPQRegistrationRequests,
+          validatorPqRegistrations,
+          VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
+        )
+      );
+    }
+
+    if (builderPqRegistrations.length !== 0) {
+      result.push(
+        serializePrefixedRequests(
+          ssz.heze.BuilderPQRegistrationRequests,
+          builderPqRegistrations,
+          BUILDER_PQ_REGISTRATION_REQUEST_TYPE
+        )
+      );
+    }
+  }
+
   return result;
 }
 
@@ -554,9 +606,19 @@ export function serializeExecutionRequests(fork: ForkName, executionRequests: Ex
 
 export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized: Uint8Array[]): ExecutionRequests {
   const result: ExecutionRequests =
-    ForkSeq[fork] >= ForkSeq.gloas
-      ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
-      : {deposits: [], withdrawals: [], consolidations: []};
+    ForkSeq[fork] >= ForkSeq.heze
+      ? {
+          deposits: [],
+          withdrawals: [],
+          consolidations: [],
+          builderDeposits: [],
+          builderExits: [],
+          validatorPqRegistrations: [],
+          builderPqRegistrations: [],
+        }
+      : ForkSeq[fork] >= ForkSeq.gloas
+        ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
+        : {deposits: [], withdrawals: [], consolidations: []};
 
   let prevRequestType: ExecutionRequestType | undefined;
 
@@ -612,6 +674,22 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
         (result as gloas.ExecutionRequests).builderExits = ssz.gloas.BuilderExitRequests.deserialize(requests);
         break;
       }
+      case VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.heze) {
+          throw Error(`Validator PQ registration request is not supported pre-heze fork=${fork}`);
+        }
+        (result as heze.ExecutionRequests).validatorPqRegistrations =
+          ssz.heze.ValidatorPQRegistrationRequests.deserialize(requests);
+        break;
+      }
+      case BUILDER_PQ_REGISTRATION_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.heze) {
+          throw Error(`Builder PQ registration request is not supported pre-heze fork=${fork}`);
+        }
+        (result as heze.ExecutionRequests).builderPqRegistrations =
+          ssz.heze.BuilderPQRegistrationRequests.deserialize(requests);
+        break;
+      }
     }
     prevRequestType = currentRequestType;
   }
@@ -665,14 +743,32 @@ export function deserializeBlobAndProofsV2(data: BlobAndProofV2Rpc): BlobAndProo
   };
 }
 
+export function deserializeBlobCellsAndProofsV1(
+  data: BlobCellsAndProofsV1Rpc,
+  requestedCount: number
+): BlobCellsAndProofs {
+  if (data.blob_cells.length !== requestedCount || data.proofs.length !== requestedCount) {
+    throw Error(
+      `Invalid blob cells response cells=${data.blob_cells.length} proofs=${data.proofs.length} requested=${requestedCount}`
+    );
+  }
+  const cells = data.blob_cells.map((cell) => (cell === null ? null : dataToBytes(cell, BYTES_PER_CELL)));
+  const proofs = data.proofs.map((proof) => (proof === null ? null : dataToBytes(proof, PROOF_BYTES)));
+  for (let i = 0; i < requestedCount; i++) {
+    if ((cells[i] === null) !== (proofs[i] === null)) {
+      throw Error(`Blob cells response has a cell without its proof at position ${i}`);
+    }
+  }
+  return {cells, proofs};
+}
+
 /**
- * The same to deserializeBlobAndProofsV2 but using preallocated buffers since BlobAndProofV2Rpc is fixed size
+ * Like deserializeBlobAndProofsV2, but the blob is decoded into `buffer` and is only valid until it is reused.
+ * Proofs get their own memory because they outlive the request as `DataColumnSidecar.kzgProofs`.
  */
 export function deserializeBlobAndProofsV2IntoBytes(data: BlobAndProofV2Rpc, buffer: Uint8Array): BlobAndProofV2 {
-  if (buffer.length !== BLOB_AND_PROOF_V2_RPC_BYTES) {
-    throw Error(
-      `Invalid buffer length ${buffer.length}, expected ${BLOB_AND_PROOF_V2_RPC_BYTES} to hold BlobAndProofV2Rpc`
-    );
+  if (buffer.length !== BLOB_BYTES) {
+    throw Error(`Invalid buffer length ${buffer.length}, expected ${BLOB_BYTES} to hold a blob`);
   }
 
   // https://github.com/ethereum/execution-apis/blob/main/src/engine/osaka.md#blobandproofv2
@@ -681,22 +777,9 @@ export function deserializeBlobAndProofsV2IntoBytes(data: BlobAndProofV2Rpc, buf
     throw Error(`Invalid proofs length ${data.proofs.length}, expected ${CELLS_PER_EXT_BLOB}`);
   }
 
-  const blob = dataIntoBytes(data.blob, buffer.subarray(0, BLOB_BYTES));
-  const proofs: Uint8Array[] = [];
-  for (let i = 0; i < CELLS_PER_EXT_BLOB; i++) {
-    const proof = dataIntoBytes(
-      data.proofs[i],
-      buffer.subarray(BLOB_BYTES + i * PROOF_BYTES, BLOB_BYTES + (i + 1) * PROOF_BYTES)
-    );
-    if (proof.length !== PROOF_BYTES) {
-      throw Error(`Invalid proof length ${proof.length}, expected ${PROOF_BYTES}`);
-    }
-    proofs.push(proof);
-  }
-
   return {
-    blob,
-    proofs,
+    blob: dataIntoBytes(data.blob, buffer),
+    proofs: data.proofs.map((proof) => dataToBytes(proof, PROOF_BYTES)),
   };
 }
 

@@ -149,6 +149,13 @@ export function getBeaconPoolApi({
               }
             }
 
+            // Gossip does not deliver our own messages back to us, the vote only reaches fork choice here
+            try {
+              chain.forkChoice.onAttestation(indexedAttestation, attDataRootHex);
+            } catch (e) {
+              logger.debug("Error adding api unaggregated attestation to forkchoice", {subnet}, e as Error);
+            }
+
             if (isForkPostElectra(fork)) {
               chain.emitter.emit(
                 routes.events.EventType.singleAttestation,

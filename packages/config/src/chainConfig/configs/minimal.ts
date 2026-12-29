@@ -34,7 +34,7 @@ export const chainConfig: ChainConfig = {
 
   // Altair
   ALTAIR_FORK_VERSION: b("0x01000001"),
-  ALTAIR_FORK_EPOCH: 74240, // Oct 27, 2021, 10:56:23am UTC
+  ALTAIR_FORK_EPOCH: Infinity,
   // Bellatrix
   BELLATRIX_FORK_VERSION: b("0x02000001"),
   BELLATRIX_FORK_EPOCH: Infinity,
@@ -56,6 +56,12 @@ export const chainConfig: ChainConfig = {
   // HEZE
   HEZE_FORK_VERSION: b("0x08000001"),
   HEZE_FORK_EPOCH: Infinity,
+  // IZAR
+  IZAR_FORK_VERSION: b("0x09000001"),
+  IZAR_FORK_EPOCH: Infinity,
+
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: Infinity,
 
   // Time parameters
   // ---------------------------------------------------------------

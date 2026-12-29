@@ -5,9 +5,9 @@ import {
   ForkPostDeneb,
   ForkPostElectra,
   ForkPostGloas,
+  ForkPostHeze,
   ForkPreGloas,
 } from "@lodestar/params";
-import {SignedExecutionPayloadEnvelope, SignedExecutionPayloadEnvelopeContents} from "../gloas/types.js";
 import {
   Attestation,
   BeaconBlock,
@@ -19,11 +19,14 @@ import {
   ExecutionPayload,
   ExecutionPayloadAndBlobsBundle,
   ExecutionPayloadHeader,
+  ExecutionRequests,
   LightClientFinalityUpdate,
   LightClientUpdate,
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
   SignedBlockContents,
+  SignedExecutionPayloadEnvelope,
+  SignedExecutionPayloadEnvelopeContents,
   SingleAttestation,
 } from "../types.js";
 
@@ -111,6 +114,12 @@ export function isELectraLightClientFinalityUpdate(
 
 export function isGloasBeaconBlock(block: BeaconBlock): block is BeaconBlock<ForkPostGloas> {
   return (block.body as BeaconBlockBody<ForkPostGloas>).signedExecutionPayloadBid !== undefined;
+}
+
+export function isHezeExecutionRequests(
+  requests: ExecutionRequests<ForkPostGloas>
+): requests is ExecutionRequests<ForkPostHeze> {
+  return (requests as ExecutionRequests<ForkPostHeze>).validatorPqRegistrations !== undefined;
 }
 
 export function isGloasDataColumnSidecar(sidecar: DataColumnSidecar): sidecar is DataColumnSidecar<ForkPostGloas> {

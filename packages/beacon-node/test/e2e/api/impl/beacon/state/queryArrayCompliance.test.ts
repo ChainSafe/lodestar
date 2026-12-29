@@ -80,4 +80,21 @@ describe("beacon-api query string array length compliance", () => {
     const body = (await res.json()) as {data: unknown[]};
     expect(body.data).toHaveLength(64);
   });
+
+  // Proxies that re-encode the query string send the commas as `%2C`, see https://github.com/ChainSafe/lodestar/issues/11205
+  it("accepts percent-encoded commas between validator ids", async () => {
+    const res = await fetch(`${baseUrl}/eth/v1/beacon/states/head/validators?id=1%2C2`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {data: {index: string}[]};
+    expect(body.data.map((v) => v.index)).toEqual(["1", "2"]);
+  });
+
+  // Over the limit, `qs` returns an object, which must be reported as too many items, not as "must be array"
+  it("reports the array limit for too many comma-separated validator ids", async () => {
+    const ids = Array.from({length: NUMBER_OF_COLUMNS + 1}, (_, i) => i).join(",");
+    const res = await fetch(`${baseUrl}/eth/v1/beacon/states/head/validators?id=${ids}`);
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as {message: string};
+    expect(body.message).toBe(`id has ${NUMBER_OF_COLUMNS + 1} items, must NOT have more than ${NUMBER_OF_COLUMNS}`);
+  });
 });

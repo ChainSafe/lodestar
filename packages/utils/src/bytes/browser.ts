@@ -12,6 +12,15 @@ export function toHex(bytes: Uint8Array): string {
   return charCodesToString(charCodes);
 }
 
+const ROOT_HEX_REGEX = /^0x[0-9a-fA-F]{64}$/;
+
+/**
+ * Check whether a string is a 0x-prefixed 32-byte hex root
+ */
+export function isRootHex(hex: string): boolean {
+  return ROOT_HEX_REGEX.test(hex);
+}
+
 const rootCharCodes = new Array<number>(32 * 2 + 2);
 rootCharCodes[0] = CHAR_CODE_0;
 rootCharCodes[1] = CHAR_CODE_X;

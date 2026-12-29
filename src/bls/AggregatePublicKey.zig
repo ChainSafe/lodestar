@@ -47,17 +47,15 @@ const batch_add_threshold: usize = 48;
 /// which costs less per key than `add`. Keys must stay valid until `finish` returns.
 pub const BatchAdder = struct {
     sum: *Self,
-    pending: [batch_add_max][*c]const c.blst_p1_affine = undefined,
-    len: usize = 0,
+    pending: BoundedArray([*c]const c.blst_p1_affine, batch_add_max) = .{},
 
     pub fn init(sum: *Self) BatchAdder {
         return .{ .sum = sum };
     }
 
     pub fn add(self: *BatchAdder, public_key: *const PublicKey) void {
-        self.pending[self.len] = &public_key.point;
-        self.len += 1;
-        if (self.len == batch_add_max) self.flush();
+        self.pending.appendAssumeCapacity(&public_key.point);
+        if (self.pending.full()) self.flush();
     }
 
     /// Adds the keys still pending. Call once after the last `add`.
@@ -66,8 +64,8 @@ pub const BatchAdder = struct {
     }
 
     fn flush(self: *BatchAdder) void {
-        const pending = self.pending[0..self.len];
-        self.len = 0;
+        const pending = self.pending.slice();
+        self.pending.clear();
         if (pending.len < batch_add_threshold) {
             var rest = pending;
             if (rest.len > 0 and c.blst_p1_is_inf(&self.sum.point)) {
@@ -131,6 +129,7 @@ test aggregate {
 }
 
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const c = @import("root.zig").c;
 
 const blst = @import("root.zig");

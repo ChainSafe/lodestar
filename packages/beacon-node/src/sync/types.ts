@@ -109,6 +109,8 @@ export enum DroppedItemReason {
   unknown = "unknown",
   /** a block waiting on its parent was evicted because the peer that gossiped it exceeded its byte budget */
   peerBudget = "peer_budget",
+  /** a payload download failed once the slot after the payload's slot was over, it was likely never revealed */
+  notRevealed = "not_revealed",
 }
 
 export enum PendingPayloadInputStatus {
