@@ -154,5 +154,46 @@ describe("api - beacon - publishExecutionPayloadEnvelope", () => {
       expect(payloadInput.getPayloadEnvelope()).toBe(cachedEnvelope);
       expect(modules.chain.processExecutionPayload).toHaveBeenCalledWith(payloadInput, {validSignature: false});
     });
+
+    it.each<{
+      mode: "before" | "instead";
+      activeSlots?: {from: number; to: number};
+      open?: boolean;
+      published: string[];
+    }>([
+      {mode: "before", published: ["next", "genuine"]},
+      {mode: "instead", published: ["next"]},
+      {mode: "instead", activeSlots: {from: 0, to: 0}, published: ["next"]},
+      {mode: "instead", activeSlots: {from: 1, to: 9}, published: ["genuine"]},
+      // The topics of the next fork are not open yet
+      {mode: "instead", open: false, published: ["next", "genuine"]},
+    ])("envelope on next fork topic %o", async ({mode, activeSlots, open = true, published}) => {
+      const {payloadInput, signedEnvelope} = setupPayloadInput();
+      Object.assign(modules.chain.opts, {
+        adversarialForkEnvelopeOnNextForkTopic: mode,
+        adversarialActiveSlots: activeSlots,
+      });
+      const calls: string[] = [];
+      modules.network.publishSignedExecutionPayloadEnvelopeOnNextForkTopic = vi.fn(async () => {
+        calls.push("next");
+        return open ? {fork: ForkName.heze, sentPeers: 1} : null;
+      });
+      vi.mocked(modules.network.publishSignedExecutionPayloadEnvelope).mockImplementation(async () => {
+        calls.push("genuine");
+        return 1;
+      });
+
+      const api = getBeaconBlockApi(defaultApiOptions, modules);
+      await api.publishExecutionPayloadEnvelope({
+        signedEnvelopeOrContents: signedEnvelope,
+        broadcastValidation: routes.beacon.BroadcastValidation.gossip,
+      });
+
+      expect(calls).toEqual(published);
+      // The own node must not see a payload that nobody else gets
+      const genuine = published.includes("genuine");
+      expect(payloadInput.hasPayloadEnvelope()).toBe(genuine);
+      expect(modules.chain.processExecutionPayload).toHaveBeenCalledTimes(genuine ? 1 : 0);
+    });
   });
 });

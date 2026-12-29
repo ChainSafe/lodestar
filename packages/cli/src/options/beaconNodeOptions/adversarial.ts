@@ -29,6 +29,7 @@ export type AdversarialArgs = {
   "adversarial.delay.blockAfterEnvelopeMs"?: number;
   "adversarial.spam.unknownRootEnvelopes"?: boolean;
   "adversarial.spam.unknownRootEnvelopesCount"?: number;
+  "adversarial.fork.envelopeOnNextForkTopic"?: "before" | "instead";
 };
 
 export const options: CliCommandOptions<AdversarialArgs> = {
@@ -159,6 +160,16 @@ export const options: CliCommandOptions<AdversarialArgs> = {
       }
       return value;
     },
+    group: "adversarial",
+  },
+
+  "adversarial.fork.envelopeOnNextForkTopic": {
+    hidden: true,
+    type: "string",
+    choices: ["before", "instead"],
+    description:
+      "ADVERSARIAL (devnet test only): in the two epochs before a fork, gossip own execution payload envelopes on the topic of the next fork with the types of that fork, before the genuine one or instead of it",
+    defaultDescription: "off",
     group: "adversarial",
   },
 };

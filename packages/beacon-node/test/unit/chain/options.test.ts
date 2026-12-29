@@ -14,6 +14,7 @@ describe("defaultChainOptions", () => {
     expect(defaultChainOptions.adversarialBidBlockHashEqualsParentMisclassify).toBe(false);
     expect(defaultChainOptions.adversarialDelayBlockAfterEnvelope).toBe(false);
     expect(defaultChainOptions.adversarialSpamUnknownRootEnvelopes).toBe(false);
+    expect(defaultChainOptions.adversarialForkEnvelopeOnNextForkTopic).toBeUndefined();
     expect(defaultChainOptions.adversarialReorgLastSlotProposalDelayBps).toBe(
       DEFAULT_ADVERSARIAL_REORG_LAST_SLOT_PROPOSAL_DELAY_BPS
     );

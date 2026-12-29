@@ -104,6 +104,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs & AdversarialArgs
     adversarialDelayBlockAfterEnvelopeMs: args["adversarial.delay.blockAfterEnvelopeMs"],
     adversarialSpamUnknownRootEnvelopes: args["adversarial.spam.unknownRootEnvelopes"],
     adversarialSpamUnknownRootEnvelopesCount: args["adversarial.spam.unknownRootEnvelopesCount"],
+    adversarialForkEnvelopeOnNextForkTopic: args["adversarial.fork.envelopeOnNextForkTopic"],
     disableImportExecutionFcU: args["chain.disableImportExecutionFcU"],
     preaggregateSlotDistance: args["chain.preaggregateSlotDistance"],
     singleAttestationIgnoreProposalDuty: args["chain.singleAttestationIgnoreProposalDuty"],

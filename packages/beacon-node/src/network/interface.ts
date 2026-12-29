@@ -17,7 +17,7 @@ import type {
 import type {AddressManager, ConnectionManager, Registrar, TransportManager} from "@libp2p/interface-internal";
 import type {Datastore} from "interface-datastore";
 import type {Libp2p as ILibp2p} from "libp2p";
-import {ForkAll} from "@lodestar/params";
+import {ForkAll, ForkName} from "@lodestar/params";
 import {
   AttesterSlashing,
   DataColumnSidecar,
@@ -131,6 +131,13 @@ export interface INetwork extends INetworkCorePublic {
   publishLightClientFinalityUpdate(update: LightClientFinalityUpdate): Promise<number>;
   publishLightClientOptimisticUpdate(update: LightClientOptimisticUpdate): Promise<number>;
   publishSignedExecutionPayloadEnvelope(signedEnvelope: SignedExecutionPayloadEnvelope): Promise<number>;
+  /**
+   * ADVERSARIAL (devnet test only): gossip an envelope on the topic of the next fork, encoded with the types of that
+   * fork. Returns null if there is no next fork or its topics are not open yet.
+   */
+  publishSignedExecutionPayloadEnvelopeOnNextForkTopic(
+    signedEnvelope: SignedExecutionPayloadEnvelope
+  ): Promise<{fork: ForkName; sentPeers: number} | null>;
   /** ADVERSARIAL (devnet test only): gossip envelopes to the given peers only, never cached or advertised */
   publishSignedExecutionPayloadEnvelopesToPeers(
     signedEnvelopes: SignedExecutionPayloadEnvelope[],

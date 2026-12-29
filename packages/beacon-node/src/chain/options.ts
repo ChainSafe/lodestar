@@ -91,6 +91,8 @@ export type IChainOptions = BlockProcessOpts &
     adversarialSpamUnknownRootEnvelopes?: boolean;
     /** Number of unknown-root envelope copies sent per reveal, unless set at runtime */
     adversarialSpamUnknownRootEnvelopesCount?: number;
+    /** ADVERSARIAL (devnet test only): gossip own envelopes on the topic of the next fork, before the genuine one or instead of it */
+    adversarialForkEnvelopeOnNextForkTopic?: "before" | "instead";
     /** Length in slots of the first ban of a builder that did not deliver a valid payload, 0 disables builder bans */
     builderBanSlots?: number;
   };

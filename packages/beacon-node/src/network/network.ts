@@ -5,7 +5,7 @@ import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {routes} from "@lodestar/api";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
-import {ForkAll, ForkSeq} from "@lodestar/params";
+import {ForkAll, ForkName, ForkSeq} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
@@ -49,7 +49,7 @@ import {
 } from "../util/types.js";
 import {INetworkCore, WorkerNetworkCore} from "./core/index.js";
 import {INetworkEventBus, NetworkEvent, NetworkEventBus, NetworkEventData} from "./events.js";
-import {getActiveForkBoundaries} from "./forks.js";
+import {FORK_EPOCH_LOOKAHEAD, getActiveForkBoundaries, getCurrentAndNextForkBoundary} from "./forks.js";
 import {GossipHandlers, GossipTopicMap, GossipType, GossipTypeMap} from "./gossip/index.js";
 import {
   getGossipSSZType,
@@ -560,6 +560,37 @@ export class Network implements INetwork {
       undefined,
       this.chain.clTelemetry?.envelopePublication(signedEnvelope)
     );
+  }
+
+  async publishSignedExecutionPayloadEnvelopeOnNextForkTopic(
+    signedEnvelope: SignedExecutionPayloadEnvelope
+  ): Promise<{fork: ForkName; sentPeers: number} | null> {
+    const epoch = computeEpochAtSlot(signedEnvelope.message.payload.slotNumber);
+    const {currentBoundary, nextBoundary} = getCurrentAndNextForkBoundary(this.config, epoch);
+    if (
+      nextBoundary === undefined ||
+      // A boundary of the blob schedule has another topic but the same types
+      nextBoundary.fork === currentBoundary.fork ||
+      // Peers are not subscribed yet
+      epoch < nextBoundary.epoch - FORK_EPOCH_LOOKAHEAD
+    ) {
+      return null;
+    }
+
+    const topic = {type: GossipType.execution_payload, boundary: nextBoundary} as const;
+    // Keep the values of the own envelope and fill what only exists in the next fork with defaults
+    const converted = getGossipSSZType(topic).defaultValue() as SignedExecutionPayloadEnvelope;
+    converted.message = {
+      ...converted.message,
+      ...signedEnvelope.message,
+      executionRequests: {...converted.message.executionRequests, ...signedEnvelope.message.executionRequests},
+    };
+    const signature = new Uint8Array(converted.signature.length);
+    signature.set(signedEnvelope.signature.subarray(0, signature.length));
+    converted.signature = signature;
+
+    const sentPeers = await this.publishGossip<GossipType.execution_payload>(topic, converted);
+    return {fork: nextBoundary.fork, sentPeers};
   }
 
   async publishSignedExecutionPayloadEnvelopesToPeers(

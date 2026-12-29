@@ -997,7 +997,31 @@ export function getBeaconBlockApi(
         chain.logger.debug("Equivocation validated while publishing execution payload envelope", valLogMeta);
       }
 
-      if (payloadInput.hasPayloadEnvelope()) {
+      // ADVERSARIAL (devnet test only): gossip the envelope on the topic of the next fork, with the types of that fork
+      const nextForkTopicMode = chain.opts.adversarialForkEnvelopeOnNextForkTopic;
+      let withholdEnvelope = false;
+      if (nextForkTopicMode !== undefined && isAdversarialSlot(chain.opts.adversarialActiveSlots, slot)) {
+        const published = await network
+          .publishSignedExecutionPayloadEnvelopeOnNextForkTopic(signedExecutionPayloadEnvelope)
+          .catch((e) => {
+            chain.logger.error("ADVERSARIAL: Failed to publish envelope on next fork topic", valLogMeta, e as Error);
+            return null;
+          });
+        withholdEnvelope = published !== null && nextForkTopicMode === "instead";
+        if (published !== null && (withholdEnvelope || published.sentPeers > 0)) {
+          chain.logger.warn("ADVERSARIAL: fork.envelopeOnNextForkTopic", {
+            slot,
+            root: blockRootHex,
+            mode: nextForkTopicMode,
+            fork: published.fork,
+            sentPeers: published.sentPeers,
+          });
+        }
+      }
+
+      if (withholdEnvelope) {
+        // Not even this node gets the genuine envelope, so the payload has to stay EMPTY everywhere
+      } else if (payloadInput.hasPayloadEnvelope()) {
         // The envelope may have been added while this request was being validated, e.g. via gossip
         chain.logger.debug("Execution payload envelope already added during publishing", valLogMeta);
       } else {
@@ -1018,6 +1042,14 @@ export function getBeaconBlockApi(
             peerIdStr: undefined,
           });
         }
+      }
+
+      if (withholdEnvelope) {
+        // The data columns are still published, a node that takes the envelope of the wrong topic can import the payload
+        await promiseAllMaybeAsync(
+          dataColumnSidecars.map((dataColumnSidecar) => () => network.publishDataColumnSidecar(dataColumnSidecar))
+        );
+        return;
       }
 
       const delaySec = seenTimestampSec - computeTimeAtSlot(config, slot, chain.genesisTime);

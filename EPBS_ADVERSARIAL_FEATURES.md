@@ -1,7 +1,7 @@
 # ePBS (gloas) Adversarial Node: Potential Features
 
-Status: catalog. Nine features shipped so far (Tier 1 #1, #1b, #2, #3b, #4, #4b, #4c, #4d, and
-Tier 2 #6, see Conventions); the rest are planned.
+Status: catalog. Eleven features shipped so far (Tier 1 #1, #1b, #2, #3b, #4, #4b, #4c, #4d,
+Tier 2 #6, and Tier 3 #10b, #12b, see Conventions); the rest are planned.
 
 Purpose: a list of adversarial behaviors we could build into a test-only "deathstar"
 Lodestar build to stress the gloas (ePBS) fork on a devnet, find consensus
@@ -40,7 +40,7 @@ Every adversarial behavior MUST be:
    did not work.
 
 Naming: `adversarial.<topic>.<behavior>`, one sub-namespace per attack topic
-(`reorg`, `withhold`, `ptc`, `equivocate`, `censor`, `bid`, ...). The internal
+(`reorg`, `withhold`, `ptc`, `equivocate`, `censor`, `bid`, `fork`, ...). The internal
 `IChainOptions` field is the flattened topic-prefixed camelCase name, e.g.
 `adversarial.reorg.buildOnEmpty` -> `adversarialReorgBuildOnEmpty`.
 
@@ -85,7 +85,9 @@ child import and misclassify the parent; both binary, default false, stall wins
 if both are set; pair with `--adversarial.withhold.executionPayload`). Tenth:
 `--adversarial.ptc.attestAtDeadline` (Tier 1 #3b, as a PTC member always wait for
 the PTC deadline before attesting instead of attesting as soon as the payload is
-available; binary, default false).
+available; binary, default false). Eleventh:
+`--adversarial.fork.envelopeOnNextForkTopic=before|instead` (Tier 3 #12b, gossip own
+envelopes on the topic of the next fork with the types of that fork; default off).
 
 Log lines that differ from the scheme in 4:
 
@@ -483,6 +485,35 @@ Corrupt `blockHash`, `builderIndex`, or `executionRequestsRoot` so they disagree
 with the committed bid. Honest nodes REJECT
 (`chain/blocks/verifyExecutionPayloadEnvelope.ts`); good for fuzzing the verify
 path and confirming peer-scoring penalties fire.
+
+### 12b. Envelope on the topic of the next fork
+
+Implemented as the beacon node flag
+`--adversarial.fork.envelopeOnNextForkTopic=before|instead`. Nodes subscribe to the topics
+of a fork two epochs early. In these two epochs the node re-encodes each own envelope with
+the types of the next fork and gossips it on that topic, `before` the genuine envelope or
+`instead` of it. Fields that only exist in the next fork get their default value, a
+signature is cut or padded with zeros to the length of the next fork. All other values are
+the ones of the genuine envelope.
+
+- Injection point: `publishExecutionPayloadEnvelope` in
+  `packages/beacon-node/src/api/impl/beacon/blocks/index.ts`, the conversion is in
+  `publishSignedExecutionPayloadEnvelopeOnNextForkTopic` of
+  `packages/beacon-node/src/network/network.ts`.
+- Effect: tests that a message is checked against the fork of its slot and not only against
+  the fork of its topic. Honest nodes REJECT it and may penalize the sender. With `before`
+  the payload is FULL everywhere. With `instead` nobody gets the genuine envelope, the own
+  node does not import it either, so the payload is EMPTY everywhere.
+- Outside of the two epochs, and at a blob schedule boundary, which keeps the types, the
+  node is honest in both modes.
+- Before Izar the envelope never has a valid signature, because the signature type changes.
+  Lodestar bans a peer for one invalid signature and then drops its messages, also the
+  genuine envelope that follows with `before`. So expect the payload of the first attacked
+  slot to be EMPTY and the node to lose its Lodestar peers. A run that needs more than one
+  attacked slot should use the Heze fork.
+- `instead` still publishes the data columns, so that a client that wrongly takes the
+  envelope can import the payload and shows it as FULL. With
+  `--adversarial.delay.blockAfterEnvelope` the block is released by its 2 seconds fallback.
 
 ### 13. Req/resp griefing
 
