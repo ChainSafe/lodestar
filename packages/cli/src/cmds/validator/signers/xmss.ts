@@ -114,7 +114,7 @@ export async function getXmssSignersFromArgs(
     xmssLeaves: parseXmssKeyRange(xmssLeaves, "pq.xmssLeaves"),
     vrfSlots: parseXmssKeyRange(vrfSlots, "pq.vrfSlots"),
   };
-  // leanVM builds XMSS keys over the leaves 0..2^b-1 only
+  // eth-xmss-vrf builds XMSS keys over the leaves 0..2^b-1 only
   if (ranges.xmssLeaves.first !== 0 || !Number.isInteger(Math.log2(ranges.xmssLeaves.last + 1))) {
     throw new YargsError(`Invalid --pq.xmssLeaves ${xmssLeaves}, expected 0:2^b-1`);
   }

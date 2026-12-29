@@ -1,5 +1,5 @@
-//! leanXMSS, the stateful hash-based signature scheme of the PQ consensus spec, from leanVM's
-//! `lean_xmss` crate over the Rust crate in `rust/lean_xmss`, which `build.zig` builds with cargo.
+//! leanXMSS, the stateful hash-based signature scheme of the PQ consensus spec, from the
+//! `eth-xmss-vrf` crate over the Rust crate in `rust/lean_xmss`, which `build.zig` builds with cargo.
 //!
 //! A key signs once at each of its leaves. Signing two different messages at one leaf breaks the
 //! key, and nothing here records which leaves were used: the caller owns the leaf schedule.
@@ -30,10 +30,10 @@ pub const Error = error{
     LeafOutOfRange,
     /// Bytes that are not the cache of the key with the seed and public key given.
     InvalidCache,
-    /// leanVM panicked: when signing, only if no randomizer gives an admissible encoding, which
+    /// The library panicked: when signing, only if no randomizer gives an admissible encoding, which
     /// has negligible probability.
     Internal,
-    /// leanVM builds a key over the leaves `0..=2^b - 1` only.
+    /// The library builds a key over the leaves `0..=2^b - 1` only.
     UnsupportedLeafRange,
 };
 
@@ -59,7 +59,7 @@ fn check(status: Status) Error!void {
 }
 
 /// `rust/lean_xmss/src/lib.rs`, which nothing checks these declarations against. The crate
-/// asserts that leanVM's sizes are those of `constants`.
+/// asserts that the library's sizes are those of `constants`.
 const ffi = struct {
     const Key = opaque {};
 
@@ -113,8 +113,8 @@ pub const SecretKey = struct {
     key: *ffi.Key,
 
     /// Expands `seed` into the key over the leaves `first_leaf..=last_leaf`, which must be
-    /// `0..=2^b - 1`. Hashes every one-time key of the range once, on the calling thread. `seed`
-    /// is all of the key's secret.
+    /// `0..=2^b - 1`. Hashes every one-time key of the range once, on up to one thread per CPU.
+    /// `seed` is all of the key's secret.
     pub fn generatePruned(seed: *const Seed, first_leaf: LeafIndex, last_leaf: LeafIndex) Error!SecretKey {
         var key: *ffi.Key = undefined;
         try check(ffi.lodestar_xmss_key_generate(seed, first_leaf, last_leaf, &key));
