@@ -16,7 +16,6 @@ import {
   isForkPostGloas,
 } from "@lodestar/params";
 import {
-  computeEpochAtSlot,
   computeTimeAtSlot,
   isStatePostGloas,
   reconstructSignedBlockContents,
@@ -38,7 +37,7 @@ import {
   isSignedExecutionPayloadEnvelopeContents,
   sszTypesFor,
 } from "@lodestar/types";
-import {fromHex, isRootHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
+import {byteArrayEquals, fromHex, isRootHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
 import {BlockInputSource, isBlockInputColumns} from "../../../../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInputSource} from "../../../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ImportBlockOpts} from "../../../../chain/blocks/types.js";
@@ -679,13 +678,19 @@ export function getBeaconBlockApi(
           };
         }
 
-        if (slot < head.slot && head.slot <= slot + SLOTS_PER_HISTORICAL_ROOT) {
-          const state = chain.getHeadState();
+        // Needs the root of the previous slot as well, block_roots repeats the previous root for an empty slot.
+        // The head state can be a checkpoint state ahead of the head block, it holds the roots of its own window.
+        const state = slot > 0 && slot < head.slot ? chain.getHeadState() : null;
+        if (state !== null && state.slot < slot + SLOTS_PER_HISTORICAL_ROOT) {
+          const root = state.getBlockRootAtSlot(slot);
+          if (byteArrayEquals(root, state.getBlockRootAtSlot(slot - 1))) {
+            throw new ApiError(404, `No block found for slot ${slot}`);
+          }
           return {
-            data: {root: state.getBlockRootAtSlot(slot)},
+            data: {root},
             meta: {
               executionOptimistic,
-              finalized: computeEpochAtSlot(slot) <= chain.forkChoice.getFinalizedCheckpoint().epoch,
+              finalized: slot <= chain.forkChoice.getFinalizedBlock().slot,
             },
           };
         }

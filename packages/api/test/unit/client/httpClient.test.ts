@@ -354,6 +354,22 @@ describe("httpClient json client", () => {
     (await httpClient.request(testPostDefinition, {payload}, {requestWireFormat: WireFormat.json})).assertOk();
   });
 
+  it("should keep the path and query of the base URL", async () => {
+    let urlReceived: string | undefined;
+    const {baseUrl} = await getServer({
+      ...testRoute,
+      url: `/prefix${testRoute.url}`,
+      handler: async (req) => {
+        urlReceived = req.url;
+        return {};
+      },
+    });
+    const httpClient = new HttpClient({baseUrl: `${baseUrl}/prefix/?key=1`});
+
+    (await httpClient.request(testDefinition, {})).assertOk();
+    expect(urlReceived).toBe(`/prefix${testRoute.url}?key=1`);
+  });
+
   it("should set user credentials in URL as Authorization header", async () => {
     const {baseUrl} = await getServer({
       ...testRoute,

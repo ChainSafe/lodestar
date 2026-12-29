@@ -103,7 +103,7 @@ import {isOptimisticBlock} from "../../../util/forkChoice.js";
 import {getBlockGraffiti, toGraffitiBytes} from "../../../util/graffiti.js";
 import {getLodestarClientVersion} from "../../../util/metadata.js";
 import {ApiOptions} from "../../options.js";
-import {getStateResponseWithRegen} from "../beacon/state/utils.js";
+import {getStateResponseWithRegen, getStateValidatorIndex} from "../beacon/state/utils.js";
 import {ApiError, FailureList, IndexedError, NodeIsSyncing, OnlySupportedByDVT} from "../errors.js";
 import {ApiModules} from "../types.js";
 import {notWhileSyncing} from "../utils.js";
@@ -2204,9 +2204,10 @@ export function getValidatorApi(
 
       const filteredRegistrations = registrations.filter((registration) => {
         const {pubkey} = registration.message;
-        const validatorIndex = chain.pubkeyCache.getIndex(pubkey);
-        if (validatorIndex === null || validatorIndex >= headState.validatorCount) return false;
+        const resp = getStateValidatorIndex(pubkey, headState, chain.pubkeyCache);
+        if (!resp.valid) return false;
 
+        const {validatorIndex} = resp;
         const validator = headState.getValidator(validatorIndex);
         const status = getValidatorStatus(validator, headState.getBalance(validatorIndex), currentEpoch);
         return (
