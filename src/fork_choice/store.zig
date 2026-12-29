@@ -1854,7 +1854,9 @@ pub const Store = struct {
 
     /// Drops every block other than the finalized block and its descendants and returns how many
     /// it dropped. Block indices held by callers are invalid afterwards. Latest messages for
-    /// dropped blocks keep their slot but lose their block.
+    /// dropped blocks keep their slot but lose their block. Unlike the spec, which never drops
+    /// blocks, a later vote for a dropped block is refused, so the validator's previous vote keeps
+    /// its weight until its next accepted vote or until a prune drops that block.
     pub fn prune(self: *Store) !usize {
         const finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
         if (finalized == 0) return 0;
