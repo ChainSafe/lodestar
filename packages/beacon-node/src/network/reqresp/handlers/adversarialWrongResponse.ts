@@ -1,4 +1,4 @@
-import {BASIS_POINTS, ForkName, ForkPostGloas, isForkPostIzar} from "@lodestar/params";
+import {BASIS_POINTS, ForkName, ForkPostGloas, GENESIS_SLOT, isForkPostIzar} from "@lodestar/params";
 import {ProtocolHandler, ResponseOutgoing} from "@lodestar/reqresp";
 import {BLSSignature, Slot, sszTypesFor} from "@lodestar/types";
 import {isAdversarialSlot, prettyPrintIndices} from "@lodestar/utils";
@@ -122,7 +122,9 @@ async function* changeBlocks(
   onWrongChunk: OnWrongChunk
 ): AsyncIterable<ResponseOutgoing> {
   for await (const {data, boundary} of response) {
-    if (!onWrongChunk(getSlotFromSignedBeaconBlockSerialized(data))) {
+    const slot = getSlotFromSignedBeaconBlockSerialized(data);
+    // The genesis block has no signature. Changed zero bytes are not a point, clients would fail to decode the block
+    if (slot === GENESIS_SLOT || !onWrongChunk(slot)) {
       yield {data, boundary};
       continue;
     }
@@ -142,20 +144,28 @@ async function* leaveOutEnvelope(
   let previous: ResponseOutgoing | null = null;
   let isPreviousFirst = true;
   let isLeftOut = false;
-  for await (const chunk of response) {
-    if (previous !== null) {
-      if (
-        !isPreviousFirst &&
-        !isLeftOut &&
-        onWrongChunk(getSlotFromExecutionPayloadEnvelopeSerialized(previous.data))
-      ) {
-        isLeftOut = true;
-      } else {
-        yield previous;
+  try {
+    for await (const chunk of response) {
+      if (previous !== null) {
+        if (
+          !isPreviousFirst &&
+          !isLeftOut &&
+          onWrongChunk(getSlotFromExecutionPayloadEnvelopeSerialized(previous.data))
+        ) {
+          isLeftOut = true;
+        } else {
+          yield previous;
+        }
+        isPreviousFirst = false;
       }
-      isPreviousFirst = false;
+      previous = chunk;
     }
-    previous = chunk;
+  } catch (e) {
+    // The honest answer ends with this error, after its last envelope
+    if (previous !== null) {
+      yield previous;
+    }
+    throw e;
   }
   if (previous !== null) {
     yield previous;

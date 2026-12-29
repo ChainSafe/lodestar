@@ -660,6 +660,8 @@ another one, and must not blame the honest peers or keep the wrong data.
   hash stay the same, so all checks that compare the chunks with each other pass. The changed
   gas limit fails against the bid and in the execution client, and makes the signature wrong
   as well.
+- The genesis block is never changed. It has no signature, and a client that can not decode
+  the changed one bans the peer at once (Lighthouse), before it checks any signature.
 - Injection point: `getReqRespHandlers` in
   `packages/beacon-node/src/network/reqresp/handlers/index.ts`, the answers are changed by
   `adversarialWrongResponse.ts` next to it.

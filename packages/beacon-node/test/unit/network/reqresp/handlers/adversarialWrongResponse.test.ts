@@ -22,13 +22,15 @@ describe("withAdversarialWrongResponse", () => {
     opts: Partial<IChainOptions>,
     method: ReqRespMethod,
     fork: ForkName,
-    honest: Uint8Array[]
+    honest: Uint8Array[],
+    sent: Uint8Array[] = [],
+    error?: Error
   ): Promise<Uint8Array[]> {
     const chain = {opts: {adversarialActiveSlots, ...opts}, logger: {warn}} as unknown as IBeaconChain;
     const handler = withAdversarialWrongResponse(chain, method, async function* () {
       for (const data of honest) yield {data, boundary: {fork, epoch: 0}} satisfies ResponseOutgoing;
+      if (error) throw error;
     });
-    const sent: Uint8Array[] = [];
     for await (const {data} of handler({data: new Uint8Array(), version: 1}, peerId, "client")) sent.push(data);
     return sent;
   }
@@ -89,6 +91,16 @@ describe("withAdversarialWrongResponse", () => {
     }
   });
 
+  it("does not change the genesis block, which has no signature", async () => {
+    const honest = [ssz.gloas.SignedBeaconBlock.serialize(ssz.gloas.SignedBeaconBlock.defaultValue())];
+    const opts: Partial<IChainOptions> = {
+      adversarialReqrespWrongResponse: "blockSignature",
+      adversarialActiveSlots: undefined,
+    };
+    expect(await respond(opts, ReqRespMethod.BeaconBlocksByRange, ForkName.gloas, honest)).toEqual(honest);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it.each([
     {served: [1, 2, 3, 4], sent: [1, 3, 4], slots: "[2]"},
     // Neither the first nor the last envelope is left out
@@ -109,6 +121,17 @@ describe("withAdversarialWrongResponse", () => {
     );
     expect(await respond(opts, ReqRespMethod.ExecutionPayloadEnvelopesByRoot, ForkName.heze, honest)).toEqual(honest);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("sends all envelopes before the error of the honest answer", async () => {
+    const honest = [4, 5, 6].map(envelope);
+    const sent: Uint8Array[] = [];
+    const opts: Partial<IChainOptions> = {adversarialReqrespWrongResponse: "missingEnvelope"};
+    const method = ReqRespMethod.ExecutionPayloadEnvelopesByRange;
+    await expect(respond(opts, method, ForkName.heze, honest, sent, Error("no envelope"))).rejects.toThrow(
+      "no envelope"
+    );
+    expect(sent).toEqual(honest);
   });
 
   it("leaves out the first column of the blocks in the active slots", async () => {
