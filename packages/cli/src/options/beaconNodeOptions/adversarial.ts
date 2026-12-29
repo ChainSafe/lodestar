@@ -17,6 +17,7 @@ const chainDefaults = defaultOptions.chain as typeof defaultOptions.chain & Adve
 // attack topic (adversarial.<topic>.<behavior>). Flags are hidden, default OFF via defaultChainOptions,
 // and consumed into the chain options bag by chain.parseArgs. This build must never touch a real network.
 export type AdversarialArgs = {
+  "adversarial.activeSlots"?: string;
   "adversarial.reorg.buildOnEmpty"?: boolean;
   "adversarial.reorg.omitPtcAttestations"?: boolean;
   "adversarial.reorg.delayLastSlotProposal"?: boolean;
@@ -31,6 +32,15 @@ export type AdversarialArgs = {
 };
 
 export const options: CliCommandOptions<AdversarialArgs> = {
+  "adversarial.activeSlots": {
+    hidden: true,
+    type: "string",
+    description:
+      "ADVERSARIAL (devnet test only): inclusive slot range <from>-<to> in which the enabled adversarial behaviors are active, the node is honest in all other slots",
+    defaultDescription: "all slots",
+    group: "adversarial",
+  },
+
   "adversarial.reorg.buildOnEmpty": {
     hidden: true,
     type: "boolean",

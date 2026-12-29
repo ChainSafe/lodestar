@@ -987,11 +987,53 @@ describe("api/validator - produceBlockV4", () => {
     await vi.advanceTimersByTimeAsync(1);
     await producePromise;
 
-    expect(modules.logger.warn).toHaveBeenCalledWith("ADVERSARIAL: Delaying last-slot block proposal", {
+    expect(modules.logger.warn).toHaveBeenCalledWith("ADVERSARIAL: reorg.delayLastSlotProposal", {
       slot: proposalSlot,
+      root: toRootHex(config.getForkTypes(proposalSlot).BeaconBlock.hashTreeRoot(engineBlock)),
       delayBps,
       delayMs: delay,
     });
+  });
+
+  it.each<{name: string; reorgsPayload: boolean; votes: number; logged: string[]; activeFrom?: number}>([
+    {name: "reorgs the payload and its votes", reorgsPayload: true, votes: 1, logged: ["buildOnEmpty", "omitPtc"]},
+    {name: "builds on EMPTY as an honest node", reorgsPayload: false, votes: 1, logged: ["omitPtc"]},
+    {name: "has no votes to omit", reorgsPayload: true, votes: 0, logged: ["buildOnEmpty"]},
+    {name: "is outside of the active slots", reorgsPayload: false, votes: 1, logged: [], activeFrom: slot + 1},
+  ])("logs only adversarial behaviors that changed the block when it $name", async (testCase) => {
+    Object.assign(modules.chain.opts, {
+      adversarialActiveSlots: {from: testCase.activeFrom ?? slot, to: slot + 1},
+      adversarialReorgBuildOnEmpty: true,
+      adversarialReorgOmitPtcAttestations: true,
+    });
+    modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(null);
+    modules.chain.forkChoice.shouldBuildOnFull.mockReturnValue(false);
+    modules.chain.forkChoice.isAdversarialBuildOnEmpty.mockReturnValue(testCase.reorgsPayload);
+    vi.mocked(modules.chain.payloadAttestationPool.getPayloadAttestationsForBlock).mockReturnValue(
+      Array.from({length: testCase.votes}, () => ssz.gloas.PayloadAttestation.defaultValue())
+    );
+
+    await api.produceBlockV4({
+      slot,
+      randaoReveal,
+      graffiti,
+      feeRecipient,
+      includePayload: false,
+      builderConfig: getBuilderConfig({builderBoostFactor: 0n}),
+    });
+
+    const own = {
+      slot,
+      root: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(engineBlock)),
+      parentRoot: parentBlock.blockRoot,
+    };
+    const lines = vi.mocked(modules.logger.warn).mock.calls.filter(([message]) => message.startsWith("ADVERSARIAL"));
+    expect(lines).toEqual([
+      ...(testCase.logged.includes("buildOnEmpty") ? [["ADVERSARIAL: reorg.buildOnEmpty", own]] : []),
+      ...(testCase.logged.includes("omitPtc")
+        ? [["ADVERSARIAL: reorg.omitPtcAttestations", {...own, omitted: testCase.votes}]]
+        : []),
+    ]);
   });
 
   it("persists a builder bid block with the builder source", async () => {

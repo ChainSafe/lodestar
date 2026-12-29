@@ -57,6 +57,7 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     broadcastValidation?: string;
     blindedLocal?: boolean;
     payloadLocal?: boolean;
+    "adversarial.activeSlots"?: string;
     "adversarial.equivocate.blockProposal"?: boolean;
     "adversarial.equivocate.builderBlockPeersBps"?: number;
     "adversarial.equivocate.blockCount"?: number;
@@ -351,6 +352,15 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     description:
       "Request keeping the execution payload (envelope and blobs) local to the beacon node during post-Gloas block production. Reduces bandwidth but the envelope must be published via the same beacon node that produced the block",
     defaultDescription: "true if a single beacon node is configured, otherwise false",
+  },
+
+  "adversarial.activeSlots": {
+    hidden: true,
+    type: "string",
+    description:
+      "ADVERSARIAL (devnet test only): inclusive slot range <from>-<to> in which the enabled adversarial behaviors are active, the validator client is honest in all other slots",
+    defaultDescription: "all slots",
+    group: "adversarial",
   },
 
   "adversarial.equivocate.blockProposal": {

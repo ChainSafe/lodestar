@@ -384,11 +384,24 @@ export function getLodestarApi({
 
       // Split the network: self-built (canonical) to the majority, every other block to its own share of the
       // disjoint minority.
-      await network.publishBeaconBlockPartition(
+      const siblings = [builderBlock, ...(extraBlocks ?? [])];
+      const {majorityPeers, minorityPeers} = await network.publishBeaconBlockPartition(
         selfBuiltBlock,
-        [builderBlock, ...(extraBlocks ?? [])],
+        siblings,
         builderPeersBps
       );
+      // Without enough minority peers no sibling is published
+      if (minorityPeers.some((peers) => peers > 0)) {
+        chain.logger.warn("ADVERSARIAL: equivocate.blockProposal", {
+          slot,
+          root: blockRootHex,
+          siblingRoots: siblings
+            .map(({message}) => toRootHex(config.getForkTypes(slot).BeaconBlock.hashTreeRoot(message)))
+            .join(","),
+          majorityPeers,
+          minorityPeers: minorityPeers.join(","),
+        });
+      }
 
       // Import the self-built block locally so this node follows it and can reveal its payload envelope.
       await chain.processBlock(blockForImport, {}).catch((e) => {
@@ -430,7 +443,8 @@ export function getLodestarApi({
     async setEnvelopeSpamTargets({peerIds, count}) {
       envelopeSpamTargets.peerIds = peerIds;
       envelopeSpamTargets.count = count;
-      chain.logger.warn("ADVERSARIAL: Set unknown-root envelope spam targets", {
+      // Not an action by itself, so without the prefix that marks one
+      chain.logger.info("Set unknown-root envelope spam targets", {
         enabled: chain.opts.adversarialSpamUnknownRootEnvelopes,
         peers: peerIds.join(","),
         count: count ?? chain.opts.adversarialSpamUnknownRootEnvelopesCount,

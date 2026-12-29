@@ -6,7 +6,7 @@ import {config as mainnetConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {BUILDER_INDEX_SELF_BUILD, ForkName} from "@lodestar/params";
 import {ProducedBlockSource, SignedBeaconBlock, ssz} from "@lodestar/types";
-import {ErrorAborted, TimeoutError, fromHex, sleep, toRootHex} from "@lodestar/utils";
+import {ErrorAborted, LogLevel, TimeoutError, fromHex, sleep, toRootHex} from "@lodestar/utils";
 import {BlockProposingService} from "../../../src/services/block.js";
 import {BlockDutiesService} from "../../../src/services/blockDuties.js";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
@@ -56,6 +56,7 @@ describe("BlockDutiesService", () => {
   afterEach(() => controller.abort());
 
   function setupGloasSelfBuild(opts: {
+    adversarialActiveSlots?: {from: number; to: number};
     adversarialWithholdExecutionPayload?: boolean;
     adversarialDelayExecutionPayload?: boolean;
     adversarialDelayExecutionPayloadBps?: number;
@@ -576,6 +577,22 @@ describe("BlockDutiesService", () => {
     expect(api.validator.getExecutionPayloadEnvelope).not.toHaveBeenCalled();
     expect(validatorStore.signExecutionPayloadEnvelope).not.toHaveBeenCalled();
     expect(api.beacon.publishExecutionPayloadEnvelope).not.toHaveBeenCalled();
+  });
+
+  it("Should reveal the execution payload at once outside of the active adversarial slots", async () => {
+    const slot = 1;
+    const {blockService, clock} = setupGloasSelfBuild({
+      adversarialActiveSlots: {from: slot + 1, to: slot + 1},
+      adversarialWithholdExecutionPayload: true,
+      adversarialDelayExecutionPayload: true,
+    });
+    const warn = vi.spyOn(loggerVc, LogLevel.warn);
+    vi.spyOn(clock, "msFromSlot").mockReturnValue(0);
+
+    await blockService["createAndPublishBlockGloas"](pubkeys[0], slot);
+
+    expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("Should publish a self-built execution payload at the configured point in the slot", async () => {

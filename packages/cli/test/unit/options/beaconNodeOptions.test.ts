@@ -297,6 +297,7 @@ describe("options / adversarial", () => {
 
   it("should enable adversarial behaviors independently", () => {
     const options = parseBeaconNodeArgs({
+      "adversarial.activeSlots": "96-319",
       "adversarial.reorg.buildOnEmpty": true,
       "adversarial.reorg.omitPtcAttestations": false,
       "adversarial.reorg.delayLastSlotProposal": true,
@@ -311,6 +312,7 @@ describe("options / adversarial", () => {
     } as BeaconNodeArgs);
 
     expect(options.chain).toMatchObject({
+      adversarialActiveSlots: {from: 96, to: 319},
       adversarialReorgBuildOnEmpty: true,
       adversarialReorgOmitPtcAttestations: false,
       adversarialReorgDelayLastSlotProposal: true,

@@ -7,7 +7,7 @@ import {
 } from "@lodestar/beacon-node";
 import {CliCommandOptions} from "@lodestar/utils";
 import {ensure0xPrefix} from "../../util/format.js";
-import {YargsError} from "../../util/index.js";
+import {YargsError, parseAdversarialActiveSlots} from "../../util/index.js";
 import {AdversarialArgs} from "./adversarial.js";
 import {CircuitBreakerArgs} from "./builder.js";
 
@@ -92,6 +92,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs & AdversarialArgs
     persistOrphanedBlocksDir: undefined as any,
     proposerBoost: args["chain.proposerBoost"],
     proposerBoostReorg: args["chain.proposerBoostReorg"],
+    adversarialActiveSlots: parseAdversarialActiveSlots(args["adversarial.activeSlots"]),
     adversarialReorgBuildOnEmpty: args["adversarial.reorg.buildOnEmpty"],
     adversarialReorgOmitPtcAttestations: args["adversarial.reorg.omitPtcAttestations"],
     adversarialReorgDelayLastSlotProposal: args["adversarial.reorg.delayLastSlotProposal"],

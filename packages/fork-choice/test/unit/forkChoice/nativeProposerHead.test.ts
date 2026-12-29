@@ -6,7 +6,14 @@ import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transiti
 import {Slot, gloas, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {NotReorgedReason} from "../../../src/forkChoice/interface.js";
-import {ExecutionStatus, ForkChoiceOpts, NativeForkChoice, PayloadStatus, UpdateHeadOpt} from "../../../src/index.js";
+import {
+  ExecutionStatus,
+  ForkChoiceOpts,
+  NativeForkChoice,
+  PayloadStatus,
+  ProtoBlock,
+  UpdateHeadOpt,
+} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
 import {
   VALIDATOR_COUNT,
@@ -203,11 +210,10 @@ describe("NativeForkChoice getProposerHead", () => {
     });
     expect(head.blockRoot).toBe(toRootHex(votedRoot));
   });
-  it("applies the adversarial last-slot parent and build-on-empty overrides", () => {
+  it("applies the adversarial last-slot parent override in active slots only", () => {
     const proposalSlot = SLOTS_PER_EPOCH - 1;
     const forkChoice = createForkChoice(proposalSlot - 2, gloasConfig, makeStore(), {
       adversarialReorgBuildOnParentInLastSlot: true,
-      adversarialReorgBuildOnEmpty: true,
     });
     const state = stateWithUnrealizedJustified(genesisCheckpoint);
     const parentBlock = gloasBlock(proposalSlot - 2, genesisRoot);
@@ -234,6 +240,42 @@ describe("NativeForkChoice getProposerHead", () => {
     const {proposerHead, notReorgedReason} = forkChoice.getProposerHead(head, 0, proposalSlot);
     expect(proposerHead.blockRoot).toBe(parent.blockRoot);
     expect(notReorgedReason).toBeUndefined();
-    expect(forkChoice.shouldBuildOnFull(head, proposalSlot)).toBe(false);
+
+    Object.assign(forkChoice["opts"] as object, {adversarialActiveSlots: {from: 0, to: proposalSlot - 1}});
+    expect(forkChoice.getProposerHead(head, 0, proposalSlot).proposerHead.blockRoot).toBe(head.blockRoot);
+  });
+  it("reorgs the parent payload in active slots only", () => {
+    const activeSlot = genesisSlot + 3;
+    const forkChoice = createForkChoice(genesisSlot + 1, gloasConfig, makeStore(), {
+      adversarialActiveSlots: {from: activeSlot, to: activeSlot},
+      adversarialReorgBuildOnEmpty: true,
+    });
+    const block = gloasBlock(genesisSlot + 1, genesisRoot);
+    const {blockRoot, executionPayloadBlockHash} = forkChoice.onBlock(
+      block,
+      stateWithUnrealizedJustified(genesisCheckpoint),
+      0,
+      0,
+      genesisSlot + 1,
+      ExecutionStatus.Syncing,
+      DataAvailabilityStatus.Available
+    );
+    forkChoice.onExecutionPayload(
+      blockRoot,
+      executionPayloadBlockHash as string,
+      genesisSlot + 1,
+      30_000_000,
+      ExecutionStatus.Valid,
+      DataAvailabilityStatus.Available
+    );
+    const full = forkChoice.getBlockHex(blockRoot, PayloadStatus.FULL) as ProtoBlock;
+    const empty = forkChoice.getBlockHex(blockRoot, PayloadStatus.EMPTY) as ProtoBlock;
+
+    expect(forkChoice.shouldBuildOnFull(full, activeSlot)).toBe(false);
+    expect(forkChoice.isAdversarialBuildOnEmpty(full, activeSlot)).toBe(true);
+    // The honest rule builds on EMPTY here as well
+    expect(forkChoice.isAdversarialBuildOnEmpty(empty, activeSlot)).toBe(false);
+    expect(forkChoice.shouldBuildOnFull(full, activeSlot + 1)).toBe(true);
+    expect(forkChoice.isAdversarialBuildOnEmpty(full, activeSlot + 1)).toBe(false);
   });
 });

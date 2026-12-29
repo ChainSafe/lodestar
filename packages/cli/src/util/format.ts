@@ -1,5 +1,6 @@
 import {PublicKey} from "@lodestar/native/blst";
-import {fromHex} from "@lodestar/utils";
+import {AdversarialActiveSlots, fromHex} from "@lodestar/utils";
+import {YargsError} from "./errors.js";
 
 /**
  * 0x prefix a string if not prefixed already
@@ -46,6 +47,21 @@ export function parseRange(range: string): number[] {
   }
 
   return arr;
+}
+
+/**
+ * ADVERSARIAL (devnet test only): parse the inclusive slot range `<from>-<to>` of `--adversarial.activeSlots`
+ */
+export function parseAdversarialActiveSlots(range: string | undefined): AdversarialActiveSlots | undefined {
+  if (range === undefined) return undefined;
+
+  const match = /^(\d+)-(\d+)$/.exec(range);
+  const from = Number(match?.[1]);
+  const to = Number(match?.[2]);
+  if (match === null || from > to) {
+    throw new YargsError(`adversarial.activeSlots must be an inclusive slot range <from>-<to>, got '${range}'`);
+  }
+  return {from, to};
 }
 
 export function assertValidPubkeysHex(pubkeysHex: string[]): void {

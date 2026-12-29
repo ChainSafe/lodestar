@@ -289,6 +289,8 @@ export interface IForkChoice {
   shouldExtendPayload(blockRoot: RootHex): boolean;
   /** Spec: should_build_on_full(store, head, slot) */
   shouldBuildOnFull(head: ProtoBlock, slot: Slot): boolean;
+  /** ADVERSARIAL (devnet test only): buildOnEmpty reorgs a payload that the rule above would build on */
+  isAdversarialBuildOnEmpty(head: ProtoBlock, slot: Slot): boolean;
   /** Spec: is_proposer_equivocation(store, root) */
   isProposerEquivocation(block: ProtoBlock): boolean;
   getFinalizedBlock(): ProtoBlock;

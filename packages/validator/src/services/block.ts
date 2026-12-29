@@ -28,9 +28,11 @@ import {
   ssz,
 } from "@lodestar/types";
 import {
+  AdversarialActiveSlots,
   LodestarError,
   TimeoutError,
   extendError,
+  isAdversarialSlot,
   prettyBytes,
   prettyGweiToEth,
   prettyWeiToEth,
@@ -78,6 +80,7 @@ type BlockProposalOpts = {
   singleRequest?: boolean;
   /** The timeout of a request to the beacon node, if the client sets it */
   requestTimeoutMs?: number;
+  adversarialActiveSlots?: AdversarialActiveSlots;
   adversarialEquivocateBlockProposal?: boolean;
   adversarialEquivocateBuilderBlockPeersBps?: number;
   adversarialEquivocateBlockCount?: number;
@@ -368,7 +371,8 @@ export class BlockProposingService {
       blockRootHex: string;
       contents: BlockContents<ForkPostGloas> | null;
     }[] = [];
-    if (this.opts.adversarialEquivocateBlockProposal && !isSelfBuild) {
+    const isAdversarial = isAdversarialSlot(this.opts.adversarialActiveSlots, slot);
+    if (isAdversarial && this.opts.adversarialEquivocateBlockProposal && !isSelfBuild) {
       try {
         const selfBuildRes = await this.api.validator.produceBlockV4({
           slot,
@@ -511,7 +515,7 @@ export class BlockProposingService {
       ).assertOk();
       proposal?.published();
 
-      this.logger.warn("ADVERSARIAL: Published proposer equivocation split", {
+      this.logger.info("Published proposer equivocation split", {
         ...logCtx,
         canonicalBlockRoot: blockRootHex,
         builderBlockRoot: builderEquivocationBlockRootHex,
@@ -553,29 +557,31 @@ export class BlockProposingService {
     this.metrics?.blocksPublished.inc();
 
     if (isSelfBuild) {
-      if (this.opts.adversarialWithholdExecutionPayload) {
-        this.logger.warn("ADVERSARIAL: Withholding execution payload", {
-          ...logCtx,
-          blockRoot: blockRootHex,
+      if (isAdversarial && this.opts.adversarialWithholdExecutionPayload) {
+        this.logger.warn("ADVERSARIAL: withhold.executionPayload", {
+          slot,
+          root: blockRootHex,
+          validator: logCtx.validator,
         });
         return;
       }
 
-      if (this.opts.adversarialDelayExecutionPayload) {
+      if (isAdversarial && this.opts.adversarialDelayExecutionPayload) {
         const delayBps = this.opts.adversarialDelayExecutionPayloadBps ?? DEFAULT_EXECUTION_PAYLOAD_DELAY_BPS;
         const delay = Math.max(
           this.config.getSlotComponentDurationMs(this.config.getForkName(slot), delayBps) - this.clock.msFromSlot(slot),
           0
         );
-        this.logger.warn("ADVERSARIAL: Delaying execution payload reveal", {
-          ...logCtx,
-          blockRoot: blockRootHex,
-          delayBps,
-          delayMs: delay,
-          payloadDueBps: this.config.PAYLOAD_DUE_BPS,
-          payloadAttestationDueBps: this.config.PAYLOAD_ATTESTATION_DUE_BPS,
-        });
         if (delay > 0) {
+          this.logger.warn("ADVERSARIAL: delay.executionPayload", {
+            slot,
+            root: blockRootHex,
+            validator: logCtx.validator,
+            delayBps,
+            delayMs: delay,
+            payloadDueBps: this.config.PAYLOAD_DUE_BPS,
+            payloadAttestationDueBps: this.config.PAYLOAD_ATTESTATION_DUE_BPS,
+          });
           await sleep(delay);
         }
       }
@@ -695,7 +701,11 @@ export class BlockProposingService {
             (
               await this.api.beacon.publishExecutionPayloadEnvelope({signedEnvelopeOrContents, broadcastValidation})
             ).assertOk();
-            this.logger.warn("ADVERSARIAL: Revealed execution payload of equivocation sibling", siblingLogCtx);
+            this.logger.warn("ADVERSARIAL: equivocate.revealSiblingPayloads", {
+              slot,
+              root: sibling.blockRootHex,
+              validator: logCtx.validator,
+            });
           } catch (e) {
             this.logger.warn(
               "ADVERSARIAL: Failed to reveal execution payload of equivocation sibling",

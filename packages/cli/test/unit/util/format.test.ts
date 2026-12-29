@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {isValidatePubkeyHex, parseRange} from "../../../src/util/index.js";
+import {isValidatePubkeyHex, parseAdversarialActiveSlots, parseRange} from "../../../src/util/index.js";
 
 describe("util / format / parseRange", () => {
   const testCases: {range: string; res: number[]}[] = [
@@ -13,6 +13,18 @@ describe("util / format / parseRange", () => {
       expect(parseRange(range)).toEqual(res);
     });
   }
+});
+
+describe("util / format / parseAdversarialActiveSlots", () => {
+  it("parses an inclusive slot range", () => {
+    expect(parseAdversarialActiveSlots("96-319")).toEqual({from: 96, to: 319});
+    expect(parseAdversarialActiveSlots("191-191")).toEqual({from: 191, to: 191});
+    expect(parseAdversarialActiveSlots(undefined)).toBeUndefined();
+  });
+
+  it.each(["", "96", "96-", "-96", "96..319", "319-96", "96-319x", "9.5-10"])("rejects '%s'", (range) => {
+    expect(() => parseAdversarialActiveSlots(range)).toThrow("must be an inclusive slot range");
+  });
 });
 
 describe("util / format / isValidatePubkeyHex", () => {

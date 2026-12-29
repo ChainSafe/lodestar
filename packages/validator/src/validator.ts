@@ -16,7 +16,7 @@ import {
 } from "@lodestar/state-transition";
 import {BLSPubkey, phase0, ssz} from "@lodestar/types";
 import {Genesis} from "@lodestar/types/phase0";
-import {Logger, prettyGweiToEth, toPrintableUrl, toRootHex} from "@lodestar/utils";
+import {AdversarialActiveSlots, Logger, prettyGweiToEth, toPrintableUrl, toRootHex} from "@lodestar/utils";
 import {waitForGenesis} from "./genesis.js";
 import {Metrics} from "./metrics.js";
 import {MetaDataRepository} from "./repositories/metaDataRepository.js";
@@ -88,6 +88,7 @@ export type ValidatorOptions = {
   broadcastValidation?: routes.beacon.BroadcastValidation;
   blindedLocal?: boolean;
   payloadLocal?: boolean;
+  adversarialActiveSlots?: AdversarialActiveSlots;
   adversarialEquivocateBlockProposal?: boolean;
   adversarialEquivocateBuilderBlockPeersBps?: number;
   adversarialEquivocateBlockCount?: number;
@@ -295,6 +296,7 @@ export class Validator {
         payloadLocal: opts.payloadLocal ?? api.httpClient.urlsInits.length <= 1,
         singleRequest: api.httpClient.urlsInits.length === 1 && !api.httpClient.urlsInits[0].retries,
         requestTimeoutMs,
+        adversarialActiveSlots: opts.adversarialActiveSlots,
         adversarialEquivocateBlockProposal: opts.adversarialEquivocateBlockProposal ?? false,
         adversarialEquivocateBuilderBlockPeersBps: opts.adversarialEquivocateBuilderBlockPeersBps,
         adversarialEquivocateBlockCount: opts.adversarialEquivocateBlockCount,
@@ -332,7 +334,10 @@ export class Validator {
       chainHeaderTracker,
       syncingStatusTracker,
       metrics,
-      {adversarialPtcAttestAtDeadline: opts.adversarialPtcAttestAtDeadline ?? false}
+      {
+        adversarialActiveSlots: opts.adversarialActiveSlots,
+        adversarialPtcAttestAtDeadline: opts.adversarialPtcAttestAtDeadline ?? false,
+      }
     );
 
     const syncCommitteeService = new SyncCommitteeService(

@@ -35,7 +35,7 @@ import {
   phase0,
   ssz,
 } from "@lodestar/types";
-import {Logger, fromHex, toRootHex, withObservedDuration} from "@lodestar/utils";
+import {Logger, fromHex, isAdversarialSlot, toRootHex, withObservedDuration} from "@lodestar/utils";
 import {ForkChoiceMetrics} from "../metrics.js";
 import {ProtoArrayError, ProtoArrayErrorCode} from "../protoArray/errors.js";
 import {
@@ -427,24 +427,35 @@ export class NativeForkChoice implements IForkChoice {
     msFromSlot: number,
     slot: Slot
   ): {proposerHead: ProtoBlock; isHeadTimely: boolean; notReorgedReason?: NotReorgedReason} {
-    const isHeadTimely = headBlock.timeliness;
+    const result = this.getHonestProposerHead(headBlock, msFromSlot, slot);
 
     // ADVERSARIAL (devnet test only): same override as ForkChoice.getProposerHead
     if (
       this.opts?.adversarialReorgBuildOnParentInLastSlot &&
+      isAdversarialSlot(this.opts.adversarialActiveSlots, slot) &&
       slot % SLOTS_PER_EPOCH === SLOTS_PER_EPOCH - 1 &&
       headBlock.slot === slot - 1
     ) {
       const parentBlock = this.getParentNode(headBlock);
-      if (parentBlock !== undefined) {
-        this.logger?.warn("ADVERSARIAL: Building the epoch's last-slot block on the current head's parent", {
+      if (parentBlock !== undefined && parentBlock.blockRoot !== result.proposerHead.blockRoot) {
+        this.logger?.warn("ADVERSARIAL: reorg.buildOnParentInLastSlot", {
           slot,
-          proposerHead: parentBlock.blockRoot,
-          orphanedHead: headBlock.blockRoot,
+          parentRoot: parentBlock.blockRoot,
+          orphanedRoot: headBlock.blockRoot,
         });
-        return {proposerHead: parentBlock, isHeadTimely};
+        return {proposerHead: parentBlock, isHeadTimely: result.isHeadTimely};
       }
     }
+
+    return result;
+  }
+
+  private getHonestProposerHead(
+    headBlock: ProtoBlock,
+    msFromSlot: number,
+    slot: Slot
+  ): {proposerHead: ProtoBlock; isHeadTimely: boolean; notReorgedReason?: NotReorgedReason} {
+    const isHeadTimely = headBlock.timeliness;
 
     if (!this.opts?.proposerBoostReorg) {
       return {proposerHead: headBlock, isHeadTimely, notReorgedReason: NotReorgedReason.ProposerBoostReorgDisabled};
@@ -1377,9 +1388,21 @@ export class NativeForkChoice implements IForkChoice {
   }
 
   shouldBuildOnFull(head: ProtoBlock, slot: Slot): boolean {
-    // ADVERSARIAL (devnet test only): always reorg the parent payload by building on EMPTY.
-    // A pre-Gloas parent has no EMPTY variant, forcing it fails block production at the fork boundary
-    if (this.opts?.adversarialReorgBuildOnEmpty && isGloasBlock(head)) return false;
+    if (this.isAdversarialBuildOnEmpty(head, slot)) return false;
+    return this.honestShouldBuildOnFull(head, slot);
+  }
+
+  isAdversarialBuildOnEmpty(head: ProtoBlock, slot: Slot): boolean {
+    return (
+      this.opts?.adversarialReorgBuildOnEmpty === true &&
+      isAdversarialSlot(this.opts.adversarialActiveSlots, slot) &&
+      // A pre-Gloas parent has no EMPTY variant, forcing it fails block production at the fork boundary
+      isGloasBlock(head) &&
+      this.honestShouldBuildOnFull(head, slot)
+    );
+  }
+
+  private honestShouldBuildOnFull(head: ProtoBlock, slot: Slot): boolean {
     if (head.payloadStatus === PayloadStatus.PENDING) {
       throw new Error("shouldBuildOnFull called with PENDING head");
     }

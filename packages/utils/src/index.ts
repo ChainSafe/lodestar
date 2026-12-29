@@ -1,4 +1,5 @@
 export * from "#bytes";
+export * from "./adversarial.js";
 export * from "./assert.js";
 export * from "./base64.js";
 export * from "./command.js";

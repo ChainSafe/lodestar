@@ -771,7 +771,7 @@ export class ValidatorStore {
     const blockRoot = this.config.getForkTypes(block.slot).BeaconBlock.hashTreeRoot(block);
     const signingRoot = ssz.phase0.SigningData.hashTreeRoot({objectRoot: blockRoot, domain});
 
-    logger?.warn("ADVERSARIAL: Signing conflicting block proposal without slashing protection", {
+    logger?.debug("Signing conflicting block proposal without slashing protection", {
       slot: block.slot,
       blockRoot: toRootHex(blockRoot),
       signingRoot: toRootHex(signingRoot),

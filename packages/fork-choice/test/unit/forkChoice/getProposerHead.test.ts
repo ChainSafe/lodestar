@@ -471,5 +471,9 @@ describe("Forkchoice / GetProposerHead", () => {
 
     const {proposerHead: nonLastSlotProposerHead} = forkChoice.getProposerHead(headBlock, 0, proposalSlot - 1);
     expect(nonLastSlotProposerHead.blockRoot).toBe(headBlock.blockRoot);
+
+    Object.assign(forkChoice["opts"] as object, {adversarialActiveSlots: {from: 0, to: proposalSlot - 1}});
+    const {proposerHead: inactiveSlotProposerHead} = forkChoice.getProposerHead(headBlock, 0, proposalSlot);
+    expect(inactiveSlotProposerHead.blockRoot).toBe(headBlock.blockRoot);
   });
 });

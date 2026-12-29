@@ -68,6 +68,7 @@ import {
   defer,
   formatWeiToEth,
   fromHex,
+  isAdversarialSlot,
   prettyGweiToEth,
   prettyWeiToEth,
   resolveOrRacePromises,
@@ -301,8 +302,12 @@ export function getValidatorApi(
     // else, clock already in slot or slot is in the past
   }
 
-  async function delayAdversarialLastSlotProposal<T>(slot: Slot, response: T): Promise<T> {
-    if (!chain.opts.adversarialReorgDelayLastSlotProposal || slot % SLOTS_PER_EPOCH !== SLOTS_PER_EPOCH - 1) {
+  async function delayAdversarialLastSlotProposal<T>(slot: Slot, blockRoot: RootHex, response: T): Promise<T> {
+    if (
+      !chain.opts.adversarialReorgDelayLastSlotProposal ||
+      !isAdversarialSlot(chain.opts.adversarialActiveSlots, slot) ||
+      slot % SLOTS_PER_EPOCH !== SLOTS_PER_EPOCH - 1
+    ) {
       return response;
     }
 
@@ -310,7 +315,7 @@ export function getValidatorApi(
       chain.opts.adversarialReorgLastSlotProposalDelayBps ?? DEFAULT_ADVERSARIAL_REORG_LAST_SLOT_PROPOSAL_DELAY_BPS;
     const delay = config.getSlotComponentDurationMs(config.getForkName(slot), delayBps) - chain.clock.msFromSlot(slot);
     if (delay > 0) {
-      logger.warn("ADVERSARIAL: Delaying last-slot block proposal", {slot, delayBps, delayMs: delay});
+      logger.warn("ADVERSARIAL: reorg.delayLastSlotProposal", {slot, root: blockRoot, delayBps, delayMs: delay});
       await sleep(delay);
     }
 
@@ -1042,6 +1047,8 @@ export function getValidatorApi(
       );
 
       const isBuildingOnFull = chain.forkChoice.shouldBuildOnFull(parentBlock, slot);
+      const isAdversarialBuildOnEmpty =
+        chain.opts.adversarialReorgBuildOnEmpty && chain.forkChoice.isAdversarialBuildOnEmpty(parentBlock, slot);
       const bidParentBlockHash = isBuildingOnFull ? parentBlock.executionPayloadBlockHash : parentBlock.parentBlockHash;
       // Post-gloas every proposal parent has an execution payload hash
       if (bidParentBlockHash === null) {
@@ -1450,6 +1457,30 @@ export function getValidatorApi(
         );
       }
 
+      // ADVERSARIAL (devnet test only): logged here because the root of the own block is not known earlier
+      if (isAdversarialBuildOnEmpty) {
+        logger.warn("ADVERSARIAL: reorg.buildOnEmpty", {slot, root: blockRoot, parentRoot: parentBlockRootHex});
+      }
+      if (
+        chain.opts.adversarialReorgOmitPtcAttestations &&
+        isAdversarialSlot(chain.opts.adversarialActiveSlots, slot) &&
+        !isBuildingOnFull &&
+        (block as gloas.BeaconBlock).body.payloadAttestations?.length === 0
+      ) {
+        const omitted = chain.payloadAttestationPool.getPayloadAttestationsForBlock(
+          parentBlockRootHex,
+          slot - 1
+        ).length;
+        if (omitted > 0) {
+          logger.warn("ADVERSARIAL: reorg.omitPtcAttestations", {
+            slot,
+            root: blockRoot,
+            parentRoot: parentBlockRootHex,
+            omitted,
+          });
+        }
+      }
+
       // Include the payload for self-builds unless disabled (stateless flow)
       const isSelfBuild = source === ProducedBlockSource.engine;
       if (isSelfBuild && includePayload) {
@@ -1480,13 +1511,13 @@ export function getValidatorApi(
           chain.persistExecutionPayloadEnvelope(blockContents.executionPayloadEnvelope);
         }
 
-        return delayAdversarialLastSlotProposal(slot, {
+        return delayAdversarialLastSlotProposal(slot, blockRoot, {
           data: blockContents,
           meta: {version: fork, consensusBlockValue, executionPayloadValue, executionPayloadIncluded: true},
         });
       }
 
-      return delayAdversarialLastSlotProposal(slot, {
+      return delayAdversarialLastSlotProposal(slot, blockRoot, {
         data: block as gloas.BeaconBlock,
         meta: {
           version: fork,

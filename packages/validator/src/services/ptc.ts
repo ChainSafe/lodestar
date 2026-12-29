@@ -3,7 +3,7 @@ import {ChainForkConfig} from "@lodestar/config";
 import {isForkPostGloas} from "@lodestar/params";
 import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch, isIzarUpgradeEpoch} from "@lodestar/state-transition";
 import {Slot, gloas} from "@lodestar/types";
-import {prettyBytes, sleep, toRootHex} from "@lodestar/utils";
+import {AdversarialActiveSlots, isAdversarialSlot, prettyBytes, sleep, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
@@ -17,6 +17,8 @@ import {ValidatorStore} from "./validatorStore.js";
  * Service that sets up and handles validator Payload Timeliness Committee duties.
  */
 export type PtcServiceOpts = {
+  /** ADVERSARIAL (devnet test only): slots in which the adversarial behaviors are active, all if undefined */
+  adversarialActiveSlots?: AdversarialActiveSlots;
   /** ADVERSARIAL (devnet test only): attest at the PTC deadline instead of as soon as the payload is available */
   adversarialPtcAttestAtDeadline?: boolean;
 };
@@ -72,11 +74,12 @@ export class PtcService {
     const payloadAttestationDueMs = this.config.getPayloadAttestationDueMs(fork);
     // Submit as soon as the canonical head block's payload is available, or at the deadline
     const payloadAvailable = new AbortController();
+    // ADVERSARIAL (devnet test only): time in the slot at which an honest node would have attested before the deadline
+    let honestAttestMs: number | null = null;
     try {
-      if (this.opts.adversarialPtcAttestAtDeadline) {
-        this.logger.warn("ADVERSARIAL: Waiting for the PTC deadline before attesting", {
-          slot,
-          payloadAttestationDueMs,
+      if (this.opts.adversarialPtcAttestAtDeadline && isAdversarialSlot(this.opts.adversarialActiveSlots, slot)) {
+        void this.waitForCanonicalPayload(slot, payloadAvailable.signal).then(() => {
+          honestAttestMs = this.clock.msFromSlot(slot);
         });
         await sleep(payloadAttestationDueMs - this.clock.msFromSlot(slot), signal);
       } else {
@@ -109,6 +112,14 @@ export class PtcService {
         return;
       }
       await this.signAndPublishPayloadAttestations(slot, payloadAttestationData, duties);
+      if (honestAttestMs !== null) {
+        this.logger.warn("ADVERSARIAL: ptc.attestAtDeadline", {
+          slot,
+          root: toRootHex(payloadAttestationData.beaconBlockRoot),
+          honestAttestMs,
+          payloadAttestationDueMs,
+        });
+      }
     } catch (e) {
       this.logger.error("Error on PTC routine", {slot}, e as Error);
     }

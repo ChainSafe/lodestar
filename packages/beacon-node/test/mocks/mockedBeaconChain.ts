@@ -90,6 +90,7 @@ vi.mock("@lodestar/fork-choice", async (importActual) => {
       onAttestation: vi.fn(),
       getPtcQuorum: vi.fn(),
       shouldBuildOnFull: vi.fn(),
+      isAdversarialBuildOnEmpty: vi.fn(),
       getCanonicalPayloadCounts: vi.fn(),
     };
   });

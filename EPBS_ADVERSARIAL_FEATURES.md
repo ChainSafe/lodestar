@@ -26,6 +26,18 @@ Every adversarial behavior MUST be:
 2. Parameterized via CLI thresholds wherever the behavior has a tunable knob
    (probability, delay or timing offset, value cutoff, count, target subset),
    each with a sensible default. Never hardcode the knob.
+3. Active only in the slots of `--adversarial.activeSlots=<from>-<to>` (inclusive on
+   both ends, all slots if unset). The beacon node and the validator client both take the
+   flag, outside of the range they are honest. Check it with `isAdversarialSlot` and the
+   slot of the block, envelope or duty that the behavior changes, not with the current
+   slot. A run needs it to start with a clean chain and to show that the network recovers.
+4. Logged with one line per real action, so that a run can prove that the attack
+   happened: `ADVERSARIAL: <topic>.<behavior> slot=.., root=..`, at level `warn`, by the
+   process that acts. `root` is the own block or, for `ptc.*`, the attested block. Log only
+   if the behavior changed something: nothing is logged if the honest rule gives the same
+   result, e.g. with `reorg.buildOnEmpty` if the parent has no payload to reorg. Any other
+   line with the prefix `ADVERSARIAL: ` (`Failed to ..`, `Skipping ..`) is an action that
+   did not work.
 
 Naming: `adversarial.<topic>.<behavior>`, one sub-namespace per attack topic
 (`reorg`, `withhold`, `ptc`, `equivocate`, `censor`, `bid`, ...). The internal
@@ -74,6 +86,15 @@ if both are set; pair with `--adversarial.withhold.executionPayload`). Tenth:
 `--adversarial.ptc.attestAtDeadline` (Tier 1 #3b, as a PTC member always wait for
 the PTC deadline before attesting instead of attesting as soon as the payload is
 available; binary, default false).
+
+Log lines that differ from the scheme in 4:
+
+- `reorg.buildOnParentInLastSlot` and `bid.blockHashEqualsParent*` act before the own block
+  exists, their lines have the `parentRoot` it is built on instead of `root`.
+- `delay.blockAfterEnvelope` is logged when the block is gossiped, `envelopeFirst=false`
+  means that no envelope was revealed in time.
+- `equivocate.blockProposal` is logged by the beacon node, which knows how many peers got
+  each block, although its flag belongs to the validator client.
 
 ## Heze and Izar
 

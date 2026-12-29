@@ -6,6 +6,7 @@ import {config as defaultConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {gloas, ssz} from "@lodestar/types";
+import {LogLevel} from "@lodestar/utils";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
 import {ValidatorEventEmitter} from "../../../src/services/emitter.js";
 import {PtcService} from "../../../src/services/ptc.js";
@@ -109,6 +110,56 @@ describe("PtcService", () => {
     expect(api.beacon.submitPayloadAttestationMessages).toHaveBeenCalledWith({
       payloadAttestationMessages: [payloadAttestationMessage],
     });
+  });
+
+  it.each([
+    {name: "holds back the vote", payloadAvailable: true, activeSlots: {from: 0, to: 0}, waits: true, logs: true},
+    {name: "has nothing to hold back", payloadAvailable: false, activeSlots: undefined, waits: true, logs: false},
+    {name: "is not active", payloadAvailable: true, activeSlots: {from: 1, to: 1}, waits: false, logs: false},
+  ])("Should attest at the PTC deadline and log it only if it $name", async (testCase) => {
+    vi.useFakeTimers();
+    try {
+      const slot = 0;
+      const clock = new ClockMock();
+      const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0});
+      const ptcService = new PtcService(
+        config,
+        loggerVc,
+        api,
+        clock,
+        validatorStore,
+        emitter,
+        chainHeadTracker,
+        syncingStatusTracker,
+        null,
+        {adversarialActiveSlots: testCase.activeSlots, adversarialPtcAttestAtDeadline: true}
+      );
+      const warn = vi.spyOn(loggerVc, LogLevel.warn);
+      const duty: routes.validator.PtcDuty = {slot, validatorIndex: 0, pubkey: pubkeys[0]};
+      const data = ssz.gloas.PayloadAttestationData.defaultValue();
+      vi.spyOn(ptcService["dutiesService"], "getDutiesAtSlot").mockReturnValue([duty]);
+      ptcService["waitForCanonicalPayload"] = () =>
+        testCase.payloadAvailable ? Promise.resolve() : new Promise<void>(() => {});
+      api.validator.producePayloadAttestationData.mockResolvedValue(
+        mockApiResponse({data, meta: {version: config.getForkName(slot)}})
+      );
+      validatorStore.signPayloadAttestation.mockResolvedValue({validatorIndex: 0, data, signature: ZERO_HASH});
+      api.beacon.submitPayloadAttestationMessages.mockResolvedValue(mockApiResponse({}));
+
+      const tick = clock.tickSlotFns(slot, controller.signal);
+      const dueMs = config.getPayloadAttestationDueMs(config.getForkName(slot));
+      await vi.advanceTimersByTimeAsync(dueMs - 1);
+      expect(api.beacon.submitPayloadAttestationMessages).toHaveBeenCalledTimes(testCase.waits ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(1);
+      await tick;
+
+      expect(api.beacon.submitPayloadAttestationMessages).toHaveBeenCalledOnce();
+      expect(warn.mock.calls.map(([message]) => message)).toEqual(
+        testCase.logs ? ["ADVERSARIAL: ptc.attestAtDeadline"] : []
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Should skip submission when no beacon block has been seen for the assigned slot", async () => {

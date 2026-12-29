@@ -69,6 +69,7 @@ import {
   Logger,
   byteArrayEquals,
   fromHex,
+  isAdversarialSlot,
   prettyGweiToEth,
   prettyWeiToEth,
   sleep,
@@ -235,6 +236,7 @@ export async function produceBlockBody<T extends BlockType>(
     slot: blockSlot,
   };
   this.logger.verbose("Producing beacon block body", logMeta);
+  const isAdversarial = isAdversarialSlot(this.opts?.adversarialActiveSlots, blockSlot);
 
   if (builderBid !== undefined) {
     if (!isStatePostGloas(parentState)) {
@@ -261,7 +263,7 @@ export async function produceBlockBody<T extends BlockType>(
       // on-chain aggregate bits (e.g. Prysm) then fall back to their gossip-only count (< quorum) and
       // follow the reorg instead of rejecting it.
       gloasBody.payloadAttestations =
-        this.opts?.adversarialReorgOmitPtcAttestations && !isExtendingPayload
+        isAdversarial && this.opts?.adversarialReorgOmitPtcAttestations && !isExtendingPayload
           ? []
           : this.payloadAttestationPool.getPayloadAttestationsForBlock(parentBlock.blockRoot, blockSlot - 1);
     }
@@ -392,8 +394,8 @@ export async function produceBlockBody<T extends BlockType>(
     //    The assert passes, so the honest child IMPORTS but silently misclassifies the withheld parent
     //    as FULL, mis-settling its builder payment, availability bit, and withdrawals batch.
     // See EPBS_ADVERSARIAL_FEATURES.md #1b.
-    const bidStall = this.opts?.adversarialBidBlockHashEqualsParentStall === true;
-    const bidMisclassify = this.opts?.adversarialBidBlockHashEqualsParentMisclassify === true;
+    const bidStall = isAdversarial && this.opts?.adversarialBidBlockHashEqualsParentStall === true;
+    const bidMisclassify = isAdversarial && this.opts?.adversarialBidBlockHashEqualsParentMisclassify === true;
     const bidBlockHashEqualsParent = bidStall || bidMisclassify;
     const bidBlockHash = bidBlockHashEqualsParent ? parentBlockHash : executionPayload.blockHash;
     const bidExecutionRequestsRoot = bidStall
@@ -402,9 +404,9 @@ export async function produceBlockBody<T extends BlockType>(
         ? sszTypesFor(fork).ExecutionRequests.hashTreeRoot(sszTypesFor(fork).ExecutionRequests.defaultValue())
         : sszTypesFor(fork).ExecutionRequests.hashTreeRoot(executionRequests as ExecutionRequests<ForkPostGloas>);
     if (bidBlockHashEqualsParent) {
-      this.logger.warn("ADVERSARIAL: Setting bid block_hash equal to parent_block_hash", {
+      this.logger.warn(`ADVERSARIAL: bid.blockHashEqualsParent${bidStall ? "Stall" : "Misclassify"}`, {
         slot: blockSlot,
-        mode: bidStall ? "stall" : "misclassify",
+        parentRoot: parentBlock.blockRoot,
         parentBlockHash: toRootHex(parentBlockHash),
         realBlockHash: toRootHex(executionPayload.blockHash),
         bidExecutionRequestsRoot: toRootHex(bidExecutionRequestsRoot),
@@ -439,7 +441,7 @@ export async function produceBlockBody<T extends BlockType>(
       // ADVERSARIAL (devnet test only): withhold the reorged slot's PTC attestations when building on the
       // EMPTY parent variant (see note in the builder-bid branch above).
       gloasBody.payloadAttestations =
-        this.opts?.adversarialReorgOmitPtcAttestations && !isBuildingOnFull
+        isAdversarial && this.opts?.adversarialReorgOmitPtcAttestations && !isBuildingOnFull
           ? []
           : this.payloadAttestationPool.getPayloadAttestationsForBlock(parentBlock.blockRoot, blockSlot - 1);
     }

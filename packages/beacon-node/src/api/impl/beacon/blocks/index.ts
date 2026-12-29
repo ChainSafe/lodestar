@@ -40,7 +40,7 @@ import {
   isSignedExecutionPayloadEnvelopeContents,
   sszTypesFor,
 } from "@lodestar/types";
-import {fromHex, isRootHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
+import {fromHex, isAdversarialSlot, isRootHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
 import {BlockInputSource, isBlockInputColumns} from "../../../../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInputSource} from "../../../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ImportBlockOpts} from "../../../../chain/blocks/types.js";
@@ -112,39 +112,34 @@ export function getBeaconBlockApi(
   opts: ApiOptions,
   {chain, config, metrics, network, db}: Pick<ApiModules, "chain" | "config" | "metrics" | "network" | "db">
 ): ApplicationMethods<routes.beacon.block.Endpoints> {
-  // ADVERSARIAL (devnet test only): block gossip held back until the block's envelope was gossiped, by block root
-  const deferredBlockPublishes = new Map<RootHex, () => void>();
+  // ADVERSARIAL (devnet test only): called once the envelope of a block with held back gossip was gossiped, by block root
+  const deferredBlockReleases = new Map<RootHex, () => void>();
 
   const deferBlockPublish = (blockRoot: RootHex, signedBlock: SignedBeaconBlock<ForkAll>): number => {
+    const {slot} = signedBlock.message;
+    const deferredAtMs = Date.now();
+    let envelopeFirst = false;
     let published = false;
     const publish = (): void => {
       if (published) return;
       published = true;
-      deferredBlockPublishes.delete(blockRoot);
+      deferredBlockReleases.delete(blockRoot);
+      chain.logger.warn("ADVERSARIAL: delay.blockAfterEnvelope", {
+        slot,
+        root: blockRoot,
+        delayMs: Date.now() - deferredAtMs,
+        envelopeFirst,
+      });
       network.publishBeaconBlock(signedBlock).catch((e) => {
-        chain.logger.error("ADVERSARIAL: Failed to publish deferred block", {blockRoot}, e as Error);
+        chain.logger.error("ADVERSARIAL: Failed to publish deferred block", {slot, root: blockRoot}, e as Error);
       });
     };
-    deferredBlockPublishes.set(blockRoot, publish);
-    setTimeout(() => {
-      if (!published) {
-        chain.logger.warn("ADVERSARIAL: Envelope not revealed in time, publishing deferred block", {blockRoot});
-        publish();
-      }
-    }, DEFERRED_BLOCK_PUBLISH_FALLBACK_MS);
-    chain.logger.warn("ADVERSARIAL: Holding back block gossip until its envelope is gossiped", {
-      slot: signedBlock.message.slot,
-      blockRoot,
+    deferredBlockReleases.set(blockRoot, () => {
+      envelopeFirst = true;
+      setTimeout(publish, chain.opts.adversarialDelayBlockAfterEnvelopeMs ?? 0);
     });
+    setTimeout(publish, DEFERRED_BLOCK_PUBLISH_FALLBACK_MS);
     return 0;
-  };
-
-  const releaseDeferredBlockPublish = (blockRoot: RootHex): void => {
-    const publish = deferredBlockPublishes.get(blockRoot);
-    if (publish === undefined) return;
-    const delayMs = chain.opts.adversarialDelayBlockAfterEnvelopeMs ?? 0;
-    chain.logger.warn("ADVERSARIAL: Envelope gossiped, publishing deferred block", {blockRoot, delayMs});
-    setTimeout(publish, delayMs);
   };
 
   const publishBlockV2: ApplicationMethods<routes.beacon.block.Endpoints>["publishBlockV2"] = async (
@@ -427,6 +422,7 @@ export function getBeaconBlockApi(
       () =>
         // ADVERSARIAL (devnet test only): gossip own self-built blocks only after their envelope
         chain.opts.adversarialDelayBlockAfterEnvelope &&
+        isAdversarialSlot(chain.opts.adversarialActiveSlots, slot) &&
         isForkPostGloas(fork) &&
         (signedBlock as SignedBeaconBlock<ForkPostGloas>).message.body.signedExecutionPayloadBid.message
           .builderIndex === BUILDER_INDEX_SELF_BUILD
@@ -1035,7 +1031,11 @@ export function getBeaconBlockApi(
 
       // ADVERSARIAL (devnet test only): fill the target peers' queues of envelopes waiting for an unknown block right
       // before the real envelope, which reaches them ahead of its block with --adversarial.delay.blockAfterEnvelope
-      if (chain.opts.adversarialSpamUnknownRootEnvelopes && envelopeSpamTargets.peerIds.length > 0) {
+      if (
+        chain.opts.adversarialSpamUnknownRootEnvelopes &&
+        isAdversarialSlot(chain.opts.adversarialActiveSlots, slot) &&
+        envelopeSpamTargets.peerIds.length > 0
+      ) {
         const count = envelopeSpamTargets.count ?? chain.opts.adversarialSpamUnknownRootEnvelopesCount ?? 0;
         const spamEnvelopes = Array.from({length: count}, () => ({
           ...signedExecutionPayloadEnvelope,
@@ -1050,12 +1050,15 @@ export function getBeaconBlockApi(
             chain.logger.error("ADVERSARIAL: Failed to send unknown-root envelopes", valLogMeta, e as Error);
             return 0;
           });
-        chain.logger.warn("ADVERSARIAL: Sent unknown-root envelopes before reveal", {
-          ...valLogMeta,
-          count,
-          sent,
-          peers: envelopeSpamTargets.peerIds.join(","),
-        });
+        if (sent > 0) {
+          chain.logger.warn("ADVERSARIAL: spam.unknownRootEnvelopes", {
+            slot,
+            root: blockRootHex,
+            count,
+            sent,
+            peers: envelopeSpamTargets.peerIds.join(","),
+          });
+        }
       }
 
       chain.clTelemetry?.noteSubmission(signedExecutionPayloadEnvelope, null, cachedGloasResult !== undefined);
@@ -1063,7 +1066,7 @@ export function getBeaconBlockApi(
         // Gossip the signed execution payload envelope first
         async () => {
           const sentPeers = await network.publishSignedExecutionPayloadEnvelope(signedExecutionPayloadEnvelope);
-          releaseDeferredBlockPublish(blockRootHex);
+          deferredBlockReleases.get(blockRootHex)?.();
           return sentPeers;
         },
         // Publish all data column sidecars
