@@ -477,16 +477,14 @@ pub const RootContext = struct {
 pub const RootIndexMap = std.HashMapUnmanaged(Root, BlockIndex, RootContext, 80);
 pub const PayloadIndexMap = std.HashMapUnmanaged(Root, PayloadIndex, RootContext, 80);
 
-/// What the store keeps of a block `prune` dropped that was imported after the finalized block.
-/// The spec store keeps every block, so a vote for such a block still replaces the validator's
-/// earlier vote. A proto-array store keeps these blocks until a block imported after them is
-/// finalized, and the store forgets them at the same point.
+/// A block that `prune` dropped, remembered so that a later vote for it is not refused as
+/// unknown. Only blocks imported after the finalized block are remembered, as in the TS store.
 pub const PrunedBlock = struct {
     slot: Slot,
-    /// Root of the checkpoint block of the block's own epoch, null if an earlier prune dropped it.
+    /// The target a vote in the block's own epoch must name. Null if that block was already dropped.
     target_root: ?Root,
     payload_known: bool,
-    /// How many of the kept blocks were imported before this one.
+    /// Number of live blocks imported before this one. `prune` uses it to forget the block.
     kept_before: BlockIndex,
 };
 
@@ -1326,7 +1324,7 @@ pub const Store = struct {
         if (!std.mem.eql(u8, &self.blockRoot(checkpoint_block), &target.root)) return error.AttestationTargetNotInChain;
     }
 
-    /// The checks of `validateOnAttestation` for a vote on a block in `pruned_blocks`.
+    /// `validateOnAttestation` for a vote on a block in `pruned_blocks`.
     fn validatePrunedVote(self: *const Store, pruned: PrunedBlock, data: *const AttestationData) Error!void {
         const target = data.target;
         if (!self.hasBlock(target.root) and !self.pruned_blocks.contains(target.root)) return error.UnknownAttestationTarget;
@@ -1895,8 +1893,8 @@ pub const Store = struct {
 
     /// Drops every block other than the finalized block and its descendants and returns how many
     /// it dropped. Block indices held by callers are invalid afterwards. Latest messages for
-    /// dropped blocks keep their slot but lose their block. Dropped blocks imported after the
-    /// finalized block stay in `pruned_blocks`.
+    /// dropped blocks keep their slot but lose their block. `pruned_blocks` remembers the dropped
+    /// blocks imported after the finalized block.
     pub fn prune(self: *Store) !usize {
         const finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
         if (finalized == 0) return 0;
@@ -1973,8 +1971,8 @@ pub const Store = struct {
         return n - kept;
     }
 
-    /// Adds the blocks `prune` is about to drop that were imported after `finalized` to
-    /// `pruned_blocks` and removes those imported before it. Allocates before changing anything.
+    /// Called by `prune` before it drops blocks. Remembers the dropped blocks imported after
+    /// `finalized` and forgets the remembered ones imported before it. Only the first step allocates.
     fn rememberPruned(self: *Store, remap: []const BlockIndex, finalized: BlockIndex, kept: BlockIndex) !void {
         var dropped: u32 = 0;
         for (remap[finalized..]) |target| dropped += @intFromBool(target == NO_BLOCK);
@@ -1986,7 +1984,7 @@ pub const Store = struct {
                 self.pruned_blocks.removeByPtr(entry.key_ptr);
                 continue;
             }
-            // Kept blocks keep their order, so the first kept block from here on gives the count.
+            // The new index of the next live block is the number of live blocks before it.
             const first_kept = std.mem.findNone(BlockIndex, remap[pruned.kept_before..], &.{NO_BLOCK});
             pruned.kept_before = if (first_kept) |offset| remap[pruned.kept_before + offset] else kept;
         }
