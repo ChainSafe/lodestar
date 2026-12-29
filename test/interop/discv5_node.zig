@@ -32,7 +32,6 @@ const enr_text_size_max = enr_text_prefix.len +
 const Node = struct {
     transport: Transport,
     lookup_active: bool,
-    bootnode: ?enr.Record,
     /// Null without a bootnode: the node then only answers and maintains.
     lookup_due_ms: ?u64,
     peers_logged: usize,
@@ -115,19 +114,12 @@ const Node = struct {
         });
     }
 
-    fn addBootnode(self: *Node) !void {
-        const bootnode = if (self.bootnode) |*record| record else return;
-        const address = bootnode.endpointFor(self.transport.sockets.mode()) orelse return error.BootnodeUnreachable;
-        _ = try self.transport.engine.routing.addKnown(&.{ .node_id = bootnode.node_id, .address = address }, bootnode);
-    }
-
     fn maybeStartLookup(self: *Node, io: std.Io, now_ms: u64) !void {
         if (self.lookup_active) return;
         if (now_ms < (self.lookup_due_ms orelse return)) return;
         self.lookup_due_ms = now_ms +| lookup_interval_ms;
         var target: types.NodeId = undefined;
         try io.randomSecure(&target);
-        if (self.transport.engine.routing.count() == 0) try self.addBootnode();
         const seeds = try self.transport.startLookup(target, null, null);
         if (seeds == 0) return;
         self.lookup_active = true;
@@ -181,24 +173,23 @@ pub fn main(init: std.process.Init) !void {
     else
         try enr.Record.initTrusted(&key, 1, sockets.localAddress());
 
+    const bootnode: ?enr.Record = if (bootnode_text) |text| try enr.Record.initText(text) else null;
+    if (bootnode) |*value| {
+        if (value.endpointFor(sockets.mode()) == null) return error.BootnodeUnreachable;
+    }
+
     const node = try init.arena.allocator().create(Node);
     try node.transport.init(init.gpa, io, sockets, key, record, .{
         .address_votes = .{ .{ .enabled = true }, .{ .enabled = true } },
+        .bootnodes = if (bootnode) |*value| value[0..1] else &.{},
     });
     sockets_owned = false;
     defer node.transport.deinit(init.gpa, io);
     const now_ms = discv5.driver.monotonicMilliseconds(io);
     node.lookup_active = false;
-    node.bootnode = null;
-    node.lookup_due_ms = null;
+    node.lookup_due_ms = if (bootnode != null) now_ms +| lookup_interval_ms else null;
     node.peers_logged = 0;
     node.verified_logged = 0;
-
-    if (bootnode_text) |text| {
-        node.bootnode = try enr.Record.initText(text);
-        try node.addBootnode();
-        node.lookup_due_ms = now_ms +| lookup_interval_ms;
-    }
 
     var text: [enr_text_size_max]u8 = undefined;
     @memcpy(text[0..enr_text_prefix.len], enr_text_prefix);
