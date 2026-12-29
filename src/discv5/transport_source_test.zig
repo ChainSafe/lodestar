@@ -49,9 +49,9 @@ const Nodes = struct {
         const transport = &self.transports[node];
         try waitForDatagram(transport.sockets.primary());
         var ready: [2]bool = @splat(true);
-        const input = transport.receive(through, &ready);
+        const input = transport.sockets.receiveReadyDatagram(through, &transport.receive_buffer, &ready);
         const datagram = (try input).?;
-        result.* = try transport.advance(through, driver.monotonicMilliseconds(io), input);
+        result.* = transport.advanceWith(through, driver.monotonicMilliseconds(io), input);
         try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
         try std.testing.expect(result.datagram == .accepted);
         return datagram;

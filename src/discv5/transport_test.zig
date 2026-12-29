@@ -164,7 +164,7 @@ test "transport send failure releases lookup call ownership" {
         try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
         try std.testing.expectEqual(@as(usize, 1), try pair.transport_a.startLookup(pair.record_b.node_id, null, null));
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
-        const result = try pair.transport_a.advance(faults.io(), 1, null);
+        const result = pair.transport_a.advanceWith(faults.io(), 1, null);
         try std.testing.expectEqual(@as(usize, 1), faults.send_calls);
         try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&pair.transport_a.engine.calls));
         try std.testing.expect(!pair.transport_a.engine.calls.isPeerBusy(&pair.record_b.node_id));
@@ -172,7 +172,7 @@ test "transport send failure releases lookup call ownership" {
             try std.testing.expectEqual(Transport.FailureStage.outbound, result.failure.?.stage);
             try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);
             try std.testing.expect(result.lookup_finished == null);
-            const next = try pair.transport_a.advance(setup_io.io(), 2, null);
+            const next = pair.transport_a.advanceWith(setup_io.io(), 2, null);
             try std.testing.expectEqual(@as(?Transport.Failure, null), next.failure);
             try std.testing.expectEqual(.exhausted, next.lookup_finished.?.reason);
         } else {
@@ -191,7 +191,7 @@ test "transport drains outbound after a local receive failure" {
     try pair.transport_a.engine.routing.upsertVerified(&endpoint(&pair.record_b), &pair.record_b, 0);
     try std.testing.expectEqual(@as(usize, 1), try pair.transport_a.startLookup(pair.record_b.node_id, null, null));
     var host: fault_io = .{ .base = setup_io.io() };
-    const result = try pair.transport_a.advance(host.io(), 1, error.SystemResources);
+    const result = pair.transport_a.advanceWith(host.io(), 1, error.SystemResources);
     try std.testing.expectEqual(error.SystemResources, result.failure.?.cause);
     try std.testing.expectEqual(Transport.FailureStage.receive, result.failure.?.stage);
     try std.testing.expectEqual(@as(usize, 1), host.send_calls);
@@ -209,9 +209,9 @@ test "transport advance expires at supplied time without reading the host clock"
         .enr_sequence = 1,
     } }, 0, &output);
     var faults: fault_io = .{ .base = host.io(), .clock = .{} };
-    const before = try pair.transport_a.advance(faults.io(), 99, null);
+    const before = pair.transport_a.advanceWith(faults.io(), 99, null);
     try std.testing.expectEqual(@as(usize, 0), before.expired_calls);
-    const due = try pair.transport_a.advance(faults.io(), 100, error.Canceled);
+    const due = pair.transport_a.advanceWith(faults.io(), 100, error.Canceled);
     try std.testing.expectEqual(@as(u64, 100), due.now_ms);
     try std.testing.expectEqual(@as(usize, 1), due.expired_calls);
     try std.testing.expectEqual(error.Canceled, due.failure.?.cause);
