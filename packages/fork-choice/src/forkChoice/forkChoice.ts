@@ -364,10 +364,7 @@ export class ForkChoice implements IForkChoice {
       return {shouldOverrideFcu: false, reason: NotReorgedReason.ProposerBoostReorgDisabled};
     }
 
-    const parentBlock = this.protoArray.getBlock(
-      headBlock.parentRoot,
-      this.protoArray.getParentPayloadStatus(headBlock)
-    );
+    const parentBlock = this.protoArray.getParent(headBlock.parentRoot, headBlock.parentBlockHash) ?? undefined;
     const proposalSlot = headBlock.slot + 1;
 
     // No reorg if parentBlock isn't available
@@ -506,10 +503,7 @@ export class ForkChoice implements IForkChoice {
       return {proposerHead, isHeadTimely, notReorgedReason: NotReorgedReason.ProposerBoostReorgDisabled};
     }
 
-    const parentBlock = this.protoArray.getBlock(
-      headBlock.parentRoot,
-      this.protoArray.getParentPayloadStatus(headBlock)
-    );
+    const parentBlock = this.protoArray.getParent(headBlock.parentRoot, headBlock.parentBlockHash) ?? undefined;
 
     // No reorg if parentBlock isn't available
     if (parentBlock === undefined) {
