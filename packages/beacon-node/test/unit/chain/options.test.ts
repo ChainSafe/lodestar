@@ -17,6 +17,7 @@ describe("defaultChainOptions", () => {
     expect(defaultChainOptions.adversarialSpamUnknownRootEnvelopes).toBe(false);
     expect(defaultChainOptions.adversarialForkEnvelopeOnNextForkTopic).toBeUndefined();
     expect(defaultChainOptions.adversarialBlockInvalidBody).toBeUndefined();
+    expect(defaultChainOptions.adversarialReqrespWrongResponse).toBeUndefined();
     expect(defaultChainOptions.adversarialReorgLastSlotProposalDelayBps).toBe(
       DEFAULT_ADVERSARIAL_REORG_LAST_SLOT_PROPOSAL_DELAY_BPS
     );

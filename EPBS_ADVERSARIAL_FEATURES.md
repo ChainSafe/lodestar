@@ -1,8 +1,8 @@
 # ePBS (gloas) Adversarial Node: Potential Features
 
-Status: catalog. Sixteen features shipped so far (Tier 1 #1, #1b, #2, #2b, #2c, #3, #3b,
-#4, #4b, #4c, #4d, Tier 2 #6, #6b, and Tier 3 #10b, #12b, #12c, see Conventions); the rest
-are planned. #1b has no effect any more, the spec forbids its blocks.
+Status: catalog. Seventeen features shipped so far (Tier 1 #1, #1b, #2, #2b, #2c, #3, #3b,
+#4, #4b, #4c, #4d, Tier 2 #6, #6b, and Tier 3 #10b, #12b, #12c, #13, see Conventions); the
+rest are planned. #1b has no effect any more, the spec forbids its blocks.
 
 Purpose: a list of adversarial behaviors we could build into a test-only "deathstar"
 Lodestar build to stress the gloas (ePBS) fork on a devnet, find consensus
@@ -101,7 +101,10 @@ basis points, more than 10000 is after it; default off). Fifteenth:
 share of the peers first and to all others at `--adversarial.delay.otherPeersBps`, default
 8000; default off). Sixteenth:
 `--adversarial.block.invalidBody=wrongStateRoot|wrongVoteSignature` (Tier 3 #12c, propose
-blocks that pass gossip validation and are invalid; default off).
+blocks that pass gossip validation and are invalid; default off). Seventeenth:
+`--adversarial.reqresp.wrongResponse=<mode>` (Tier 3 #13, answer a share of the block,
+envelope and column requests of peers wrongly, sized by
+`--adversarial.reqresp.wrongResponseBps`, default 10000 = all; default off).
 
 Log lines that differ from the scheme in 4:
 
@@ -112,6 +115,8 @@ Log lines that differ from the scheme in 4:
   means that no envelope was revealed in time.
 - `equivocate.blockProposal` and `equivocate.selfBuilt` are logged by the beacon node, which
   knows how many peers got each block, although their flags belong to the validator client.
+- `reqresp.wrongResponse` is logged once per wrong answer, with the `slots` that are wrong in
+  it, the `method`, and the `peer` that asked.
 
 ## Heze and Izar
 
@@ -122,6 +127,7 @@ deadlines are the ones of Gloas, except for the following:
   for the features here.
 - #12c swaps two vote signatures on Izar and uses the RANDAO reveal as a vote signature
   before it.
+- #13 negates a BLS signature, and changes the last byte of an XMSS signature.
 - Izar blocks carry no payload attestations, PTC votes only reach other nodes over gossip.
   `--adversarial.reorg.omitPtcAttestations` (#4b) has no effect there.
 - In Izar all proposer messages are signed with XMSS keys. Each block and each envelope of
@@ -628,10 +634,43 @@ proposer and before they import it, so the block reaches every node.
   (#2c) the honest first peers deliver the block to all others and lose their peers instead.
   So check in each run that the honest nodes stay connected to each other.
 
-### 13. Req/resp griefing
+### 13. Wrong req/resp answers
 
-Never-respond or serve garbage on `ExecutionPayloadEnvelopesByRoot` and
-`ExecutionPayloadEnvelopesByRange`, stalling payload sync for late joiners.
+Implemented as the beacon node flag `--adversarial.reqresp.wrongResponse=<mode>`. The node
+serves its honest answer with some chunks changed or left out. Everything else about it stays
+honest (status, metadata, gossip, all other requests), so a peer can only hold the wrong
+answers against it. The target is a node that syncs: it has to find out which peer lied, ask
+another one, and must not blame the honest peers or keep the wrong data.
+
+| Mode | Requests | Wrong in the answer |
+|---|---|---|
+| `envelopeSignature` | envelopes by range, by root | signature of each envelope |
+| `envelopeGasLimit` | envelopes by range, by root | gas limit of each payload is 1 too high |
+| `missingEnvelope` | envelopes by range | one envelope that is neither the first nor the last of the answer is left out |
+| `blockSignature` | blocks by range, by root, by head | proposer signature of each block |
+| `missingColumns` | columns by range, by root | the first requested column of each block is left out |
+
+- Only blocks, envelopes and columns of a slot in `--adversarial.activeSlots` are wrong, the
+  time of the request does not matter. A range of a single slot gives one wrong chunk in an
+  otherwise correct answer. A client can have imported a part of the batch before it fails.
+- `--adversarial.reqresp.wrongResponseBps` is the share of the requests that are answered
+  wrongly, in basis points. It is drawn for each request, so a peer that asks again can get
+  the correct answer.
+- Wrong signatures still decode, only their verification fails. The block root and the block
+  hash stay the same, so all checks that compare the chunks with each other pass. The changed
+  gas limit fails against the bid and in the execution client, and makes the signature wrong
+  as well.
+- Injection point: `getReqRespHandlers` in
+  `packages/beacon-node/src/network/reqresp/handlers/index.ts`, the answers are changed by
+  `adversarialWrongResponse.ts` next to it.
+- By root an envelope may be missing in an honest answer, so `missingEnvelope` leaves these
+  requests alone. A missing envelope is only an error if the next block builds on the payload.
+- `missingColumns` needs blocks with blobs. A client that asks for a single column per peer
+  gets an empty answer.
+- The node must have the slots that are asked for: a finalized envelope is rebuilt with the
+  payload body of the own execution client.
+
+Not implemented: never answer, or answer so slowly that the peer runs into its timeout.
 
 ---
 

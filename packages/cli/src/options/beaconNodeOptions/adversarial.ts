@@ -33,6 +33,13 @@ export type AdversarialArgs = {
   "adversarial.spam.unknownRootEnvelopesCount"?: number;
   "adversarial.fork.envelopeOnNextForkTopic"?: "before" | "instead";
   "adversarial.block.invalidBody"?: "wrongStateRoot" | "wrongVoteSignature";
+  "adversarial.reqresp.wrongResponse"?:
+    | "envelopeSignature"
+    | "envelopeGasLimit"
+    | "missingEnvelope"
+    | "blockSignature"
+    | "missingColumns";
+  "adversarial.reqresp.wrongResponseBps"?: number;
 };
 
 export const options: CliCommandOptions<AdversarialArgs> = {
@@ -213,6 +220,31 @@ export const options: CliCommandOptions<AdversarialArgs> = {
     description:
       "ADVERSARIAL (devnet test only): propose invalid blocks that pass gossip validation, with a wrong state root or with genuine vote signatures that belong to other votes",
     defaultDescription: "off",
+    group: "adversarial",
+  },
+
+  "adversarial.reqresp.wrongResponse": {
+    hidden: true,
+    type: "string",
+    choices: ["envelopeSignature", "envelopeGasLimit", "missingEnvelope", "blockSignature", "missingColumns"],
+    description:
+      "ADVERSARIAL (devnet test only): answer req/resp requests of peers wrongly: execution payload envelopes with a wrong signature or gas limit, one envelope left out in the middle of a range, blocks with a wrong proposer signature, or the first requested data column of every block left out",
+    defaultDescription: "off",
+    group: "adversarial",
+  },
+
+  "adversarial.reqresp.wrongResponseBps": {
+    hidden: true,
+    type: "number",
+    description:
+      "ADVERSARIAL (devnet test only): share of the requests that --adversarial.reqresp.wrongResponse answers wrongly, in basis points, drawn for each request",
+    defaultDescription: String(defaultOptions.chain.adversarialReqrespWrongResponseBps),
+    coerce: (value: number): number => {
+      if (!Number.isInteger(value) || value < 0 || value > BASIS_POINTS) {
+        throw new YargsError(`adversarial.reqresp.wrongResponseBps must be an integer from 0 to ${BASIS_POINTS}`);
+      }
+      return value;
+    },
     group: "adversarial",
   },
 };

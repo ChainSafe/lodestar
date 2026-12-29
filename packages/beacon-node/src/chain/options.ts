@@ -19,6 +19,7 @@ export const DEFAULT_ADVERSARIAL_REORG_LAST_SLOT_PROPOSAL_DELAY_BPS = 4_000;
 export const DEFAULT_ADVERSARIAL_DELAY_BLOCK_AFTER_ENVELOPE_MS = 500;
 export const DEFAULT_ADVERSARIAL_DELAY_OTHER_PEERS_BPS = 8000;
 export const DEFAULT_ADVERSARIAL_SPAM_UNKNOWN_ROOT_ENVELOPES_COUNT = 64;
+export const DEFAULT_ADVERSARIAL_REQRESP_WRONG_RESPONSE_BPS = 10_000;
 
 export type IChainOptions = BlockProcessOpts &
   PoolOpts &
@@ -100,6 +101,15 @@ export type IChainOptions = BlockProcessOpts &
     adversarialForkEnvelopeOnNextForkTopic?: "before" | "instead";
     /** ADVERSARIAL (devnet test only): produce own blocks that pass gossip validation and fail in the import */
     adversarialBlockInvalidBody?: "wrongStateRoot" | "wrongVoteSignature";
+    /** ADVERSARIAL (devnet test only): answer req/resp requests wrongly */
+    adversarialReqrespWrongResponse?:
+      | "envelopeSignature"
+      | "envelopeGasLimit"
+      | "missingEnvelope"
+      | "blockSignature"
+      | "missingColumns";
+    /** Share of the requests that get the wrong answer, in basis points */
+    adversarialReqrespWrongResponseBps?: number;
     /** Length in slots of the first ban of a builder that did not deliver a valid payload, 0 disables builder bans */
     builderBanSlots?: number;
   };
@@ -180,6 +190,8 @@ export const defaultChainOptions: IChainOptions = {
   // ADVERSARIAL (devnet test only): enable with --adversarial.spam.unknownRootEnvelopes=true
   adversarialSpamUnknownRootEnvelopes: false,
   adversarialSpamUnknownRootEnvelopesCount: DEFAULT_ADVERSARIAL_SPAM_UNKNOWN_ROOT_ENVELOPES_COUNT,
+  // ADVERSARIAL (devnet test only): used with --adversarial.reqresp.wrongResponse
+  adversarialReqrespWrongResponseBps: DEFAULT_ADVERSARIAL_REQRESP_WRONG_RESPONSE_BPS,
   suggestedFeeRecipient: defaultValidatorOptions.suggestedFeeRecipient,
   graffitiAppend: true,
   serveHistoricalState: false,
