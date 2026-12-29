@@ -48,7 +48,7 @@ test "protocol stack composes simultaneous ping and meshsub on one connection" {
     const requests = &server.control_reqresp;
     const gossip = server.gossipsub;
     const handles = try support.connectPair(&pair);
-    _ = gossip.peerConnected(&pair.server, handles.server, false, pair.now);
+    try std.testing.expectEqual(gs.Gossipsub.ConnectionAdmission.admitted, gossip.peerConnected(&pair.server, handles.server, false, pair.now));
     var topic_buf: [topic_mod.topic_max_len]u8 = undefined;
     const topic = topic_mod.build(.{ 1, 2, 3, 4 }, "beacon_block", &topic_buf);
     try gossip_test.subscribe(gossip, topic);
@@ -93,6 +93,9 @@ test "protocol stack composes simultaneous ping and meshsub on one connection" {
         try pair.pump();
     }
     try std.testing.expect(pong);
+    const topic_index = gossip.overlay.findTopic(topic).?;
+    const session = gossip.sessions.find(handles.server).?;
+    try std.testing.expect(gossip.overlay.subscribers(topic_index).isSet(session));
 }
 
 test "protocol stack handles native stream events past empty request capacity" {
