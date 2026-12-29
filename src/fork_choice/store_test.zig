@@ -1493,7 +1493,7 @@ test "onBlockSummary applies a valid verdict to every block delivering the paylo
 
 test "onPayloadInvalid extends an earlier verdict to an older latest valid hash" {
     const config = gloasConfig();
-    // 0x50 is judged first, or is invalid only because it builds on 0x30.
+    // The earlier verdict names 0x50 itself, or only its parent 0x30.
     for ([_]u8{ 0x50, 0x30 }) |first| {
         for ([_]store_mod.InvalidJudged{ .from_block, .child_payload }) |judged| {
             var store = try bidOnlyStore(testing.allocator, &config);
@@ -1504,7 +1504,8 @@ test "onPayloadInvalid extends an earlier verdict to an older latest valid hash"
             try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 0x50)));
             try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x20)));
 
-            try testing.expectEqual(VerdictResult.already_applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), tagHash(0x30), .from_block));
+            const repeated: VerdictResult = if (first == 0x30) .contradiction else .already_applied;
+            try testing.expectEqual(repeated, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), tagHash(0x30), .from_block));
             try testing.expectEqual(VerdictResult.already_applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), null, judged));
             try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(fullOf(&store, 0x20)));
 

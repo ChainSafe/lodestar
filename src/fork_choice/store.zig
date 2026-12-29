@@ -1702,15 +1702,21 @@ pub const Store = struct {
         }
 
         var count: usize = 0;
+        var lvh_payload: PayloadIndex = NO_PAYLOAD;
         var chain = self.payloadChain(start);
         const lvh_found = if (latest_valid_hash) |lvh| while (chain.next()) |block| {
-            if (std.mem.eql(u8, &self.payloadHash(own_payloads[block]), &lvh)) break true;
+            if (std.mem.eql(u8, &self.payloadHash(own_payloads[block]), &lvh)) {
+                lvh_payload = own_payloads[block];
+                break true;
+            }
             count += 1;
         } else self.isRootBaseHash(&lvh) else false;
         if (!lvh_found) {
             if (start_status == .invalid) return .already_applied;
             if (judged == .child_payload) return .unusable_lvh;
             count = 1;
+        } else if (start_status == .invalid) {
+            _ = self.validWalk(lvh_payload) catch return .contradiction;
         }
 
         // Payloads in the justified checkpoint's chain are never invalidated. Starting from the
@@ -1734,8 +1740,9 @@ pub const Store = struct {
                 break;
             };
             const payload = own_payloads[block];
-            if (self.payloadStatus(payload) == .invalid) continue;
-            const conflict = self.payloadStatus(payload) != .syncing;
+            const status = self.payloadStatus(payload);
+            if (status == .invalid) continue;
+            const conflict = status != .syncing;
             const shares_justified_payload = payload < PRE_MERGE_PAYLOAD and justified_payloads.isSet(payload);
             // A justified anchor ancestor has no known payloads, so protect the anchor and its ancestors directly.
             const protected = (self.anchor_ancestor_count > 0 and block <= self.anchor_ancestor_count) or
@@ -1751,6 +1758,7 @@ pub const Store = struct {
         const parents = self.payloads.items(.parent);
         var lowest = self.nearestPayload(start);
         for (1..count) |_| lowest = parents[lowest];
+        // An invalid payload at or below `lowest` already makes the whole range invalid.
         _ = self.validWalk(lowest) catch return .already_applied;
 
         var previous: PayloadIndex = NO_PAYLOAD;
