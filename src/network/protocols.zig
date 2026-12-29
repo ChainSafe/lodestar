@@ -170,7 +170,10 @@ pub const Protocols = struct {
             else => {},
         };
         self.identify.transportEvents(engine, events);
-        if (self.applications_open) self.gossipsub.transportEvents(&self.router, engine, events, now);
+        for (events) |event| {
+            if (!self.applications_open or event == .connected) continue;
+            self.gossipsub.transportEvents(&self.router, engine, &.{event}, now);
+        }
 
         self.negotiate(engine, now);
     }
