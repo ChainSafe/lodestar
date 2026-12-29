@@ -25,7 +25,7 @@ pub const Protocols = struct {
         router: Router.Options = .{},
         reqresp: reqresp_mod.ReqResp.Options,
         control_reqresp: reqresp_mod.ReqResp.Options,
-        gossipsub: gossip_mod.Gossipsub.Options = .{},
+        gossipsub: gossip_mod.Gossipsub.Options,
     };
     pub const Outputs = struct { application: []reqresp_mod.ReqResp.Event = &.{}, control: []reqresp_mod.ReqResp.Event = &.{}, identify: []identify_mod.Handler.Result = &.{} };
     pub const OutputCounts = struct { application: usize, control: usize, identify: usize };
@@ -116,6 +116,7 @@ pub const Protocols = struct {
         );
     }
 
+    /// Both ReqResp instances must have enough connection slots to cover `conn.index`.
     pub fn connectionOpened(self: *Protocols, conn: Engine.ConnectionHandle, identity: *const PeerId, endpoint: *const @import("udp").Address, now: types.Now) void {
         self.reqresp.connectionOpened(conn, identity, endpoint, now);
         self.control_reqresp.connectionOpened(conn, identity, endpoint, now);
@@ -169,10 +170,7 @@ pub const Protocols = struct {
             else => {},
         };
         self.identify.transportEvents(engine, events);
-        for (events) |event| {
-            if (!self.applications_open or event == .connected) continue;
-            self.gossipsub.transportEvents(&self.router, engine, &.{event}, now);
-        }
+        if (self.applications_open) self.gossipsub.transportEvents(&self.router, engine, events, now);
 
         self.negotiate(engine, now);
     }
@@ -205,7 +203,7 @@ pub const Protocols = struct {
             switch (owner) {
                 .identify => self.identify.negotiationResult(&self.router, engine, outcome, now),
                 .reqresp => |which| {
-                    if (reqresp_mod.Protocol.Set.control.contains(which)) {
+                    if (which.isControl()) {
                         self.control_reqresp.negotiationResult(&self.router, engine, outcome, now);
                     } else if (!self.applications_open and outcome.direction == .inbound) {
                         engine.closeStream(outcome.stream, 0);

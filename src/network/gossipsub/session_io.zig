@@ -41,6 +41,7 @@ pub fn peerConnected(self: *Gossipsub, engine: *Engine, conn: Handle, direct: bo
     return .admitted;
 }
 
+/// The caller admits peers explicitly through `peerConnected` after applying peer policy.
 pub fn transportEvents(
     self: *Gossipsub,
     router: *Router,
@@ -50,9 +51,6 @@ pub fn transportEvents(
 ) void {
     self.last_now_ms = @max(self.last_now_ms, now.millis());
     for (events) |event| switch (event) {
-        .connected => |connected| {
-            _ = peerConnected(self, engine, connected.conn, false, now);
-        },
         .path_changed => |changed| self.peers.migrate(changed.conn, changed.peer),
         .closed => |closed| retireConnection(self, router, engine, closed.conn, now),
         else => {},
