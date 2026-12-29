@@ -32,7 +32,7 @@ pub const priority = [_]Kind{ .beacon_block, .execution_payload, .data_column_si
 
 comptime {
     std.debug.assert(priority.len == kind_count);
-    var seen = std.StaticBitSet(kind_count).empty;
+    var seen = std.bit_set.Static(kind_count).empty;
     for (priority) |kind| {
         std.debug.assert(!seen.isSet(@backingInt(kind)));
         seen.set(@backingInt(kind));

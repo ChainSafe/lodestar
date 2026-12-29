@@ -185,7 +185,7 @@ pub const Overlay = struct {
         workspace.desired = .empty;
         workspace.now_ms = @max(context.now, now_ms);
         workspace.slot = slot;
-        var boundaries = std.StaticBitSet(topic_policy.boundary_max).empty;
+        var boundaries = std.bit_set.Static(topic_policy.boundary_max).empty;
         var count: usize = 0;
         for (subscriptions) |*subscription| {
             const ns = &self.namespace;

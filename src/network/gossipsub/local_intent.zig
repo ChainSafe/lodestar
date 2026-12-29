@@ -28,7 +28,7 @@ pub const Boundary = struct {
 };
 /// Private scratch between preparation and commit in one serialized owner call.
 pub const Workspace = struct {
-    desired: std.StaticBitSet(policy.topic_max) = .empty,
+    desired: std.bit_set.Static(policy.topic_max) = .empty,
     now_ms: u64 = 0,
     slot: u64 = 0,
     prepared: bool = false,

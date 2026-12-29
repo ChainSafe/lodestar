@@ -14,7 +14,7 @@ const assert = std.debug.assert;
 const Handle = Engine.ConnectionHandle;
 const StreamHandle = Engine.StreamHandle;
 const MessageId = [constants.message_id_length]u8;
-pub const PeerSet = std.StaticBitSet(constants.peers_cap);
+pub const PeerSet = std.bit_set.Static(constants.peers_cap);
 
 pub const Version = @import("protocol.zig").Version;
 
