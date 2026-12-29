@@ -547,6 +547,9 @@ test "reqresp request start hard capacity refusal preserves an available start w
         try exchange.pumps(20);
         try std.testing.expectEqual(@as(u64, 1), refusals(owner, .data_column_sidecars_by_root_v1, .connection_capacity));
         try std.testing.expectEqual(@as(?rr.Failure, .{ .peer_error = .{ .code = 139, .message_len = "Rate limited: connection receive capacity exhausted".len } }), exchange.client_failure);
+        const reasons = &setup.shared.client.reqresp.outgoing_error_reasons;
+        try std.testing.expectEqual(1, reasons[@backingInt(rr.metrics.ErrorReason.RESPONSE_ERROR_RATE_LIMITED)]);
+        try std.testing.expectEqual(0, reasons[@backingInt(rr.metrics.ErrorReason.REQUEST_ERROR_UNKNOWN_ERROR_STATUS)]);
         try std.testing.expect(owner.cancel(&setup.shared.pair.server, &setup.shared.server.router, held, setup.shared.pair.now));
         try exchange.pumps(10);
         exchange.client_failure = null;

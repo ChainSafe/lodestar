@@ -17,10 +17,12 @@ pub const ErrorReason = enum {
     REQUEST_ERROR_UNKNOWN_ERROR_STATUS,
     REQUEST_ERROR_REQUEST_ERROR,
     REQUEST_ERROR_EMPTY_RESPONSE,
+    RESPONSE_ERROR_RATE_LIMITED,
 
-    pub fn fromFailure(reason: rr.Failure, phase: rr.RequestPhase) ErrorReason {
-        return switch (reason) {
-            .timeout => switch (phase) {
+    /// Only outbound failures carry the request phase needed to classify timeouts.
+    pub fn fromFailure(failed: *const rr.Event.Failed) ErrorReason {
+        return switch (failed.reason) {
+            .timeout => switch (failed.phase.?) {
                 .negotiation => .REQUEST_ERROR_DIAL_TIMEOUT,
                 .request => .REQUEST_ERROR_REQUEST_TIMEOUT,
                 .response => .REQUEST_ERROR_RESP_TIMEOUT,
@@ -29,11 +31,20 @@ pub const ErrorReason = enum {
             .negotiation_rejected => .REQUEST_ERROR_DIAL_ERROR,
             .invalid_response, .too_many_chunks, .unknown_context => .REQUEST_ERROR_INVALID_RESPONSE_SSZ,
             .empty_response => .REQUEST_ERROR_EMPTY_RESPONSE,
-            .peer_error => |err| switch (err.code) {
-                constants.result_invalid_request => .REQUEST_ERROR_INVALID_REQUEST,
-                constants.result_server_error => .REQUEST_ERROR_SERVER_ERROR,
-                constants.result_resource_unavailable => .RESOURCE_UNAVAILABLE_ERROR,
-                else => .REQUEST_ERROR_UNKNOWN_ERROR_STATUS,
+            .peer_error => |err| {
+                // Peers signal rate limiting with different status codes.
+                const message = failed.errorMessage();
+                if (std.ascii.findIgnoreCase(message, "rate limit") != null or
+                    std.ascii.startsWithIgnoreCase(message, "wait ") or
+                    (err.code == constants.result_server_error and std.mem.eql(u8, message, "REQUEST_ERROR_RATE_LIMITED")))
+                    return .RESPONSE_ERROR_RATE_LIMITED;
+
+                return switch (err.code) {
+                    constants.result_invalid_request => .REQUEST_ERROR_INVALID_REQUEST,
+                    constants.result_server_error => .REQUEST_ERROR_SERVER_ERROR,
+                    constants.result_resource_unavailable => .RESOURCE_UNAVAILABLE_ERROR,
+                    else => .REQUEST_ERROR_UNKNOWN_ERROR_STATUS,
+                };
             },
             else => .REQUEST_ERROR_REQUEST_ERROR,
         };
@@ -66,13 +77,35 @@ pub const ProtocolCounters = struct {
 };
 
 test "request error labels match host timeout phases and response status mapping" {
-    try std.testing.expectEqual(ErrorReason.REQUEST_ERROR_DIAL_ERROR, ErrorReason.fromFailure(.negotiation_rejected, .negotiation));
-    try std.testing.expectEqual(ErrorReason.REQUEST_ERROR_DIAL_ERROR, ErrorReason.fromFailure(.{ .negotiation_failed = .malformed }, .negotiation));
-    try std.testing.expectEqual(ErrorReason.REQUEST_ERROR_DIAL_TIMEOUT, ErrorReason.fromFailure(.timeout, .negotiation));
-    try std.testing.expectEqual(ErrorReason.REQUEST_ERROR_DIAL_TIMEOUT, ErrorReason.fromFailure(.{ .negotiation_failed = .timeout }, .negotiation));
-    try std.testing.expectEqual(ErrorReason.REQUEST_ERROR_REQUEST_TIMEOUT, ErrorReason.fromFailure(.timeout, .request));
-    try std.testing.expectEqual(ErrorReason.REQUEST_ERROR_RESP_TIMEOUT, ErrorReason.fromFailure(.timeout, .response));
-    try std.testing.expectEqual(ErrorReason.REQUEST_ERROR_SERVER_ERROR, ErrorReason.fromFailure(.{ .peer_error = .{ .code = 2, .message_len = 0 } }, .response));
-    try std.testing.expectEqual(ErrorReason.REQUEST_ERROR_UNKNOWN_ERROR_STATUS, ErrorReason.fromFailure(.{ .peer_error = .{ .code = 255, .message_len = 0 } }, .response));
-    try std.testing.expectEqual(ErrorReason.REQUEST_ERROR_EMPTY_RESPONSE, ErrorReason.fromFailure(.empty_response, .response));
+    const request: rr.RequestHandle = .{ .index = 0, .generation = 1, .direction = .outbound };
+
+    for ([_]struct { rr.Failure, rr.RequestPhase, ErrorReason }{
+        .{ .negotiation_rejected, .negotiation, .REQUEST_ERROR_DIAL_ERROR },
+        .{ .{ .negotiation_failed = .malformed }, .negotiation, .REQUEST_ERROR_DIAL_ERROR },
+        .{ .timeout, .negotiation, .REQUEST_ERROR_DIAL_TIMEOUT },
+        .{ .{ .negotiation_failed = .timeout }, .negotiation, .REQUEST_ERROR_DIAL_TIMEOUT },
+        .{ .timeout, .request, .REQUEST_ERROR_REQUEST_TIMEOUT },
+        .{ .timeout, .response, .REQUEST_ERROR_RESP_TIMEOUT },
+        .{ .empty_response, .response, .REQUEST_ERROR_EMPTY_RESPONSE },
+    }) |case| {
+        const reason, const phase, const expected = case;
+        const failed: rr.Event.Failed = .{ .request = request, .reason = reason, .phase = phase };
+        try std.testing.expectEqual(expected, ErrorReason.fromFailure(&failed));
+    }
+
+    for ([_]struct { u8, []const u8, ErrorReason }{
+        .{ 1, "Peer has been RATE LIMITED", .RESPONSE_ERROR_RATE_LIMITED },
+        .{ 2, "REQUEST_ERROR_RATE_LIMITED", .RESPONSE_ERROR_RATE_LIMITED },
+        .{ 139, "Wait 2.816488536s", .RESPONSE_ERROR_RATE_LIMITED },
+        .{ 1, "REQUEST_ERROR_RATE_LIMITED", .REQUEST_ERROR_INVALID_REQUEST },
+        .{ 2, "cannot wait longer", .REQUEST_ERROR_SERVER_ERROR },
+        .{ 139, "", .REQUEST_ERROR_UNKNOWN_ERROR_STATUS },
+        .{ 255, "", .REQUEST_ERROR_UNKNOWN_ERROR_STATUS },
+    }) |case| {
+        const code, const message, const expected = case;
+        const reason: rr.Failure = .{ .peer_error = .{ .code = code, .message_len = @intCast(message.len) } };
+        var failed: rr.Event.Failed = .{ .request = request, .reason = reason, .phase = .response };
+        @memcpy(failed.message[0..message.len], message);
+        try std.testing.expectEqual(expected, ErrorReason.fromFailure(&failed));
+    }
 }

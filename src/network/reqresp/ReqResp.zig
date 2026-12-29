@@ -747,11 +747,11 @@ pub fn complete(owner: *ReqResp, engine: *Engine, router: *Router, record: *Requ
         std.log.scoped(.network_reqresp_errors).debug("request_error_response request={d}:{d} connection={d}:{d} method={s} code={d} detail={s} chunks={d} elapsed_ms={d}", .{ index, record.generation, record.stream.conn.index, record.stream.conn.generation, @tagName(record.protocol), info.result_code, if (info.rejection) |err| @errorName(err) else "", record.chunks, duration_ms });
     } else if (event != .failed) std.log.scoped(.network_reqresp).debug("request_completed direction={s} request={d}:{d} connection={d}:{d} method={s} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.stream.conn.index, record.stream.conn.generation, @tagName(record.protocol), record.chunks, duration_ms });
     if (record.direction == .outbound) counts.outgoing_time.observe(duration_ms) else counts.incoming_time.observe(duration_ms);
-    if (event == .failed) owner.recordFailure(record, index, event, info, duration_ms);
+    if (terminal == .failed) owner.recordFailure(record, index, &terminal.failed, info, duration_ms);
 }
 
-fn recordFailure(owner: *ReqResp, record: *const RequestState, index: u16, event: Event, info: CompletionInfo, duration_ms: u64) void {
-    const reason = event.failed.reason;
+fn recordFailure(owner: *ReqResp, record: *const RequestState, index: u16, failed: *const Event.Failed, info: CompletionInfo, duration_ms: u64) void {
+    const reason = failed.reason;
     const counts = &owner.protocol_counters[@backingInt(record.protocol)];
     const request_detail = info.rejection;
     if (reason == .cancelled) {
@@ -766,7 +766,8 @@ fn recordFailure(owner: *ReqResp, record: *const RequestState, index: u16, event
         std.log.scoped(.network_reqresp_errors).debug("request_failed direction={s} request={d}:{d} connection={d}:{d} method={s} phase={s} reason={s} detail={s} request_detail={s} peer_code={d} chunks={d} elapsed_ms={d}", .{ @tagName(record.direction), index, record.generation, record.stream.conn.index, record.stream.conn.generation, @tagName(record.protocol), info.phase_name, @tagName(reason), detail, if (request_detail) |err| @errorName(err) else "", peer_code, record.chunks, duration_ms });
         if (record.direction == .outbound) {
             counts.outgoing_errors +|= 1;
-            owner.outgoing_error_reasons[@backingInt(metrics.ErrorReason.fromFailure(reason, event.failed.phase.?))] +|= 1;
+            const label = metrics.ErrorReason.fromFailure(failed);
+            owner.outgoing_error_reasons[@backingInt(label)] +|= 1;
         } else counts.incoming_errors +|= 1;
     }
 }
