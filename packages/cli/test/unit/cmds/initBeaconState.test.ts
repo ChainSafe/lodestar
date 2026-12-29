@@ -291,6 +291,40 @@ describe("initBeaconState", () => {
     expect(await db.stateArchive.keys()).toEqual([dbStale.state.slot]);
   });
 
+  describe.each(["checkpointState", "unsafeCheckpointState"] as const)("--%s", (option) => {
+    it("rejects a state advanced to a missed mid-epoch slot before writing to the database", async () => {
+      const db = await createDb();
+      const state = checkpointFresh.state.clone();
+      state.slot += 2;
+      state.latestBlockHeader.slot = state.slot - 1;
+      state.latestBlockHeader.stateRoot = new Uint8Array(32).fill(1);
+      const input = toFixture("invalidCheckpoint", state);
+
+      await expect(init(db, {[option]: input.file})).rejects.toMatchObject({
+        type: {code: StateInitializationErrorCode.INVALID_CHECKPOINT_STATE},
+      });
+      expect(await db.earliestAvailableSlot.get()).toBeNull();
+      expect(await db.stateArchive.keys()).toEqual([]);
+    });
+
+    it("accepts the checkpoint block post-state and the boundary state after multiple missed slots", async () => {
+      const state = checkpointFresh.state.clone();
+      state.slot -= 2;
+      state.latestBlockHeader.slot = state.slot;
+      const block = toFixture("checkpointBlock", state);
+      const boundary = state.clone();
+      boundary.slot += 2;
+      boundary.latestBlockHeader.stateRoot = state.hashTreeRoot();
+      const skipped = toFixture("skippedBoundary", boundary);
+
+      const blockDb = await createDb();
+      const boundaryDb = await createDb();
+      const isFinalized = option === "checkpointState";
+      expect(await init(blockDb, {[option]: block.file})).toEqual(anchorOf(block, isFinalized));
+      expect(await init(boundaryDb, {[option]: skipped.file})).toEqual(anchorOf(skipped, isFinalized));
+    });
+  });
+
   it("starts from last persisted checkpoint state as unfinalized without archiving it", async () => {
     const db = await createDb({persistedCheckpoint});
     const result = await init(db, {lastPersistedCheckpointState: true, genesisStateFile: genesis.file});

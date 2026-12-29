@@ -48,14 +48,16 @@ export const beaconExtraOptions: CliCommandOptions<BeaconExtraArgs> = {
   },
 
   checkpointState: {
-    description: "File path or url to finalized checkpoint state to start syncing from",
+    description:
+      "Path or URL to a finalized checkpoint state. Supply the epoch boundary state or the checkpoint block's post-state",
     type: "string",
     group: "weak subjectivity",
   },
 
   unsafeCheckpointState: {
     hidden: true,
-    description: "File path or url to unfinalized checkpoint state to start syncing from",
+    description:
+      "Path or URL to an unfinalized checkpoint state. Supply the epoch boundary state or the checkpoint block's post-state",
     type: "string",
     group: "weak subjectivity",
   },
