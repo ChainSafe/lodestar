@@ -92,6 +92,9 @@ export const defaultSkipOpts: SkipOpts = {
     // Legacy blob sidecars are not tracked for these forks, so the runner does not load the blobs and the
     // block imports successfully. See https://github.com/ChainSafe/lodestar/issues/9956
     /^(deneb|electra)\/fork_choice\/on_block\/pyspec_tests\/invalid_(incorrect_proof|data_unavailable|wrong_blobs_length|wrong_proofs_length)$/,
+    // v1.7.3 vectors skip a BLS credential deposit queued before Heze. Re-enable after updating the vectors past
+    // v1.7.3, which will include the fix from https://github.com/ethereum/consensus-specs/pull/6107
+    /^heze\/transition\/core\/pyspec_tests\/transition_bls_deposit_queued_before_fork_is_skipped$/,
   ],
   skippedRunners: [],
   // Gossip handlers not implemented in the spec runner.

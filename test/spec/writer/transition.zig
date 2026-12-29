@@ -47,6 +47,24 @@ const test_template =
     \\
 ;
 
+const skip_template =
+    \\// Skipped: {s}
+    \\test "{s} transition {s}" {{
+    \\    return error.SkipZigTest;
+    \\}}
+    \\
+    \\
+;
+
+/// v1.7.3 vectors skip a BLS credential deposit queued before Heze. Remove after updating the vectors
+/// past v1.7.3, which will include the fix from https://github.com/ethereum/consensus-specs/pull/6107
+fn skipReason(fork: ForkSeq, test_case_name: []const u8) ?[]const u8 {
+    if (fork == .heze and std.mem.eql(u8, test_case_name, "transition_bls_deposit_queued_before_fork_is_skipped")) {
+        return "superseded by consensus-specs#6107";
+    }
+    return null;
+}
+
 pub fn writeHeader(writer: *std.Io.Writer) !void {
     try writer.print(header, .{});
 }
@@ -57,6 +75,10 @@ pub fn writeTest(
     handler: Handler,
     test_case_name: []const u8,
 ) !void {
+    if (skipReason(fork, test_case_name)) |reason| {
+        try writer.print(skip_template, .{ reason, @tagName(fork), test_case_name });
+        return;
+    }
     const execute_call = std.heap.page_allocator.print("try Transition(.{s}).execute(allocator, test_dir);", .{@tagName(fork)}) catch unreachable;
     defer std.heap.page_allocator.free(execute_call);
     try writer.print(test_template, .{
