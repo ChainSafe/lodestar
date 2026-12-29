@@ -195,10 +195,10 @@ pub const Discovery = struct {
             self.startLookup(io, now_ms) catch |err| {
                 start_failure = .{ .cause = err, .stage = .outbound };
                 self.query_due_ms = now_ms +| self.options.local_retry_ms;
+                if (err == error.Canceled) return .{ .cancelled = true, .failure = start_failure };
             };
         }
-        const input: d.Transport.Input = if (start_failure != null and start_failure.?.cause == error.Canceled) error.Canceled else self.transport.receive(io, ready);
-        const progress = try self.transport.advance(io, now_ms, input);
+        const progress = self.transport.advance(io, now_ms, ready);
         var result = self.consume(&progress, out);
         result.failure = start_failure orelse result.failure;
         return result;

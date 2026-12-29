@@ -941,6 +941,24 @@ test "discovery keeps the lookup start failure when receive then cancels" {
     try std.testing.expectEqual(@as(usize, 0), faults.send_calls);
 }
 
+test "discovery does no socket work after a cancelled lookup start" {
+    var network: Network = .{};
+    var node: Node = undefined;
+    try node.init(network.io(), 1, 9001, &.{});
+    defer node.deinit();
+    try node.owner.request(.{ .general = true });
+    var faults: fault_io = .{ .base = network.io(), .entropy = .{}, .entropy_failure = error.Canceled };
+    var candidates: [1]adapter.Candidate = undefined;
+    var ready: [2]bool = @splat(true);
+    const result = try node.owner.advance(faults.io(), 0, &ready, &candidates);
+    try std.testing.expect(result.cancelled);
+    try std.testing.expectEqual(error.Canceled, result.failure.?.cause);
+    try std.testing.expectEqual(.outbound, result.failure.?.stage);
+    try std.testing.expectEqual(node.owner.options.local_retry_ms, node.owner.query_due_ms);
+    try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
+    try std.testing.expectEqual(@as(usize, 0), faults.send_calls);
+}
+
 fn rejectionCount(owner: *const discovery.Discovery) u64 {
     var count: u64 = 0;
     for (owner.rejections) |value| count += value;
