@@ -80,6 +80,13 @@ export interface INetworkCore extends INetworkCorePublic {
     minorityData: Uint8Array[],
     minorityBps: number
   ): Promise<{majorityPeers: number; minorityPeers: number[]}>;
+  /** ADVERSARIAL (devnet test only): send the message to a share of the topic's flood peers at once, to all others later */
+  publishGossipToFirstPeers(
+    topic: string,
+    data: Uint8Array,
+    firstPeersBps: number,
+    delayMs: number
+  ): Promise<{firstPeers: number; otherPeers: number}>;
   /** ADVERSARIAL (devnet test only): send messages to the given peers only, never cached or advertised */
   publishGossipToPeers(topic: string, dataList: Uint8Array[], peerIds: string[]): Promise<number>;
 
@@ -139,6 +146,13 @@ export type NetworkWorkerApi = INetworkCorePublic & {
     minorityData: Uint8Array[],
     minorityBps: number
   ): Promise<{majorityPeers: number; minorityPeers: number[]}>;
+  /** ADVERSARIAL (devnet test only): send the message to a share of the topic's flood peers at once, to all others later */
+  publishGossipToFirstPeers(
+    topic: string,
+    data: Uint8Array,
+    firstPeersBps: number,
+    delayMs: number
+  ): Promise<{firstPeers: number; otherPeers: number}>;
   /** ADVERSARIAL (devnet test only): send messages to the given peers only, never cached or advertised */
   publishGossipToPeers(topic: string, dataList: Uint8Array[], peerIds: string[]): Promise<number>;
 

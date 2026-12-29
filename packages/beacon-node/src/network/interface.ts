@@ -48,7 +48,7 @@ import {
 } from "../util/types.js";
 import {INetworkCorePublic} from "./core/types.js";
 import {INetworkEventBus} from "./events.js";
-import {GossipType} from "./gossip/interface.js";
+import {GossipType, GossipTypeMap} from "./gossip/interface.js";
 import {PeerAction} from "./peers/index.js";
 import {PeerSyncMeta} from "./peers/peersData.js";
 import {PendingGossipsubMessage} from "./processor/types.js";
@@ -113,6 +113,17 @@ export interface INetwork extends INetworkCorePublic {
     minorityBlocks: SignedBeaconBlock<ForkAll>[],
     minorityBps: number
   ): Promise<{majorityPeers: number; minorityPeers: number[]}>;
+  /**
+   * ADVERSARIAL (devnet test only): gossip an own block or envelope to `firstPeersBps` of the peers at once, to all
+   * others after `delayMs`
+   */
+  publishToFirstPeers<K extends GossipType.beacon_block | GossipType.execution_payload>(
+    type: K,
+    object: GossipTypeMap[K],
+    slot: Slot,
+    firstPeersBps: number,
+    delayMs: number
+  ): Promise<{firstPeers: number; otherPeers: number}>;
   publishBeaconAggregateAndProof(aggregateAndProof: SignedAggregateAndProof): Promise<number>;
   publishBeaconAttestation(
     attestation: SingleAttestation,

@@ -278,6 +278,7 @@ export async function validatorHandler(
       adversarialWithholdExecutionPayload: args["adversarial.withhold.executionPayload"],
       adversarialDelayExecutionPayload: args["adversarial.delay.executionPayload"],
       adversarialDelayExecutionPayloadBps: args["adversarial.delay.executionPayloadBps"],
+      adversarialDelayBlockBps: args["adversarial.delay.blockBps"],
       adversarialPtcAttestAtDeadline: args["adversarial.ptc.attestAtDeadline"],
       adversarialPtcVote: args["adversarial.ptc.vote"],
       externalSigner: {

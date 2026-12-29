@@ -152,6 +152,8 @@ const libp2pWorkerApi: NetworkWorkerApi = {
   publishGossipObserved: (topic, data, opts) => core.publishGossipObserved(topic, data, opts),
   publishGossipPartition: (topic, majorityData, minorityData, minorityBps) =>
     core.publishGossipPartition(topic, majorityData, minorityData, minorityBps),
+  publishGossipToFirstPeers: (topic, data, firstPeersBps, delayMs) =>
+    core.publishGossipToFirstPeers(topic, data, firstPeersBps, delayMs),
   publishGossipToPeers: (topic, dataList, peerIds) => core.publishGossipToPeers(topic, dataList, peerIds),
 
   setTargetGroupCount: (count) => core.setTargetGroupCount(count),

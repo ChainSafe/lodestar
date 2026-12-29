@@ -60,6 +60,7 @@ describe("BlockDutiesService", () => {
     adversarialWithholdExecutionPayload?: boolean;
     adversarialDelayExecutionPayload?: boolean;
     adversarialDelayExecutionPayloadBps?: number;
+    adversarialDelayBlockBps?: number;
     adversarialEquivocateSelfBuilt?: boolean;
     adversarialEquivocateBlockCount?: number;
     adversarialEquivocateRevealSiblingPayloads?: boolean;
@@ -646,11 +647,10 @@ describe("BlockDutiesService", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("Should publish a self-built execution payload at the configured point in the slot", async () => {
+  it.each([8000, 25_000])("Should publish a self-built execution payload at %d bps of the slot", async (delayBps) => {
     vi.useFakeTimers();
     try {
       const slot = 1;
-      const delayBps = 8000;
       const {blockService, clock} = setupGloasSelfBuild({
         adversarialDelayExecutionPayload: true,
         adversarialDelayExecutionPayloadBps: delayBps,
@@ -662,12 +662,35 @@ describe("BlockDutiesService", () => {
       await vi.advanceTimersByTimeAsync(999);
 
       expect(api.beacon.publishBlockV2).toHaveBeenCalledOnce();
+      // Fetched before the delay, the beacon node does not keep it for long
+      expect(api.validator.getExecutionPayloadEnvelope).toHaveBeenCalledOnce();
       expect(api.beacon.publishExecutionPayloadEnvelope).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1);
       await proposal;
 
-      expect(api.validator.getExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+      expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Should publish a block at the configured point in the slot and its payload after it", async () => {
+    vi.useFakeTimers();
+    try {
+      const slot = 1;
+      const delayBps = 6000;
+      const {blockService, clock} = setupGloasSelfBuild({adversarialDelayBlockBps: delayBps});
+      const targetMs = config.getSlotComponentDurationMs(config.getForkName(slot), delayBps);
+      vi.spyOn(clock, "msFromSlot").mockReturnValue(targetMs - 1000);
+
+      const proposal = blockService["createAndPublishBlockGloas"](pubkeys[0], slot);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(api.beacon.publishBlockV2).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await proposal;
+      expect(api.beacon.publishBlockV2).toHaveBeenCalledOnce();
       expect(api.beacon.publishExecutionPayloadEnvelope).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();

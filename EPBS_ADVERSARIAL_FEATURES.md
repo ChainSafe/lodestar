@@ -1,7 +1,8 @@
 # ePBS (gloas) Adversarial Node: Potential Features
 
-Status: catalog. Thirteen features shipped so far (Tier 1 #1, #1b, #2, #3, #3b, #4, #4b,
-#4c, #4d, Tier 2 #6, #6b, and Tier 3 #10b, #12b, see Conventions); the rest are planned.
+Status: catalog. Fifteen features shipped so far (Tier 1 #1, #1b, #2, #2b, #2c, #3, #3b,
+#4, #4b, #4c, #4d, Tier 2 #6, #6b, and Tier 3 #10b, #12b, see Conventions); the rest are
+planned. #1b has no effect any more, the spec forbids its blocks.
 
 Purpose: a list of adversarial behaviors we could build into a test-only "deathstar"
 Lodestar build to stress the gloas (ePBS) fork on a devnet, find consensus
@@ -76,13 +77,14 @@ beacon block but never its execution payload envelope; default false). Seventh:
 `--adversarial.delay.executionPayload` (Tier 1 #2, publish a self-built beacon
 block immediately but hold its envelope until
 `--adversarial.delay.executionPayloadBps`, default 8000 basis points into the
-slot; default false). Eighth and ninth: `--adversarial.bid.blockHashEqualsParentStall` and
+slot, more than 10000 is after it; default false). Eighth and ninth: `--adversarial.bid.blockHashEqualsParentStall` and
 `--adversarial.bid.blockHashEqualsParentMisclassify` (Tier 1 #1b, two beacon-node
 chain flags that set a self-built bid's `block_hash` equal to its
 `parent_block_hash`, differing only in the committed `execution_requests_root` —
 a non-empty sentinel to stall the branch, or the empty root to let the honest
 child import and misclassify the parent; both binary, default false, stall wins
-if both are set; pair with `--adversarial.withhold.executionPayload`). Tenth:
+if both are set; pair with `--adversarial.withhold.executionPayload`; no effect any more
+except that the proposer misses its slot, see the spec status of #1b). Tenth:
 `--adversarial.ptc.attestAtDeadline` (Tier 1 #3b, as a PTC member always wait for
 the PTC deadline before attesting instead of attesting as soon as the payload is
 available; binary, default false). Eleventh:
@@ -92,12 +94,18 @@ Twelfth: `--adversarial.ptc.vote=flip|silent` (Tier 1 #3, as a PTC member vote t
 opposite of what was observed or do not vote; default off). Thirteenth:
 `--adversarial.equivocate.selfBuilt` (Tier 2 #6b, the same equivocation as #6 for a
 proposer that selects its own payload, all conflicting blocks are self-built; default
-false). It uses the other `equivocate.*` flags of #6.
+false). It uses the other `equivocate.*` flags of #6. Fourteenth:
+`--adversarial.delay.blockBps` (Tier 1 #2b, publish own blocks at this time of the slot, in
+basis points, more than 10000 is after it; default off). Fifteenth:
+`--adversarial.delay.firstPeersBps` (Tier 1 #2c, gossip own blocks and envelopes to this
+share of the peers first and to all others at `--adversarial.delay.otherPeersBps`, default
+8000; default off).
 
 Log lines that differ from the scheme in 4:
 
 - `reorg.buildOnParentInLastSlot` and `bid.blockHashEqualsParent*` act before the own block
   exists, their lines have the `parentRoot` it is built on instead of `root`.
+- `delay.firstPeersBps` is logged once for the block and once for its envelope (`message`).
 - `delay.blockAfterEnvelope` is logged when the block is gossiped, `envelopeFirst=false`
   means that no envelope was revealed in time.
 - `equivocate.blockProposal` and `equivocate.selfBuilt` are logged by the beacon node, which
@@ -259,6 +267,47 @@ exercises the race where PTC members vote before the envelope arrives.
   proposer should extend EMPTY even though the late FULL payload remains locally
   available. Targets near either timing boundary can additionally stress
   inconsistent arrival views across nodes.
+- A target of 10000 or more reveals the payload after the slot, when the next block may
+  already build on the EMPTY variant. The validator client fetches and signs the envelope
+  before it waits. The beacon node takes the blobs of the payload from its cache of the last
+  few produced blocks, so a payload with blobs can not be revealed any more after about four
+  further proposals of the same node.
+
+### 2b. Late block
+
+Implemented as the validator-client flag `--adversarial.delay.blockBps`. The block is
+produced and signed as usual and published at this time of the slot, also after the slot
+with 10000 or more. Its payload is revealed right after it, or at the time of #2 if that is
+later. All blocks of an equivocation (#6, #6b) are published at this time. For a delay of
+only the last block of an epoch see #4c, it holds back the unsigned block instead.
+
+- Injection point: before the publish call in `packages/validator/src/services/block.ts`.
+- Effect: after `ATTESTATION_DUE_BPS` the attesters of the slot vote for the parent and the
+  block gets no proposer boost, so the next proposer may orphan it. The PTC can only vote on
+  a block that arrives before `PAYLOAD_ATTESTATION_DUE_BPS`. The own validators do not see
+  the block earlier either, because the own beacon node gets it at the same time.
+
+### 2c. Delivery to a part of the peers
+
+Implemented as the beacon node flag `--adversarial.delay.firstPeersBps`. Own blocks and
+envelopes first go to this share of the peers, rounded down, and to all others at
+`--adversarial.delay.otherPeersBps`, unless that time is already over. The first peers are
+always the same ones as long as the peers do not change. The time of the first send comes
+from #2 and #2b.
+
+- Injection point: `publishToFirstPeers` in
+  `packages/beacon-node/src/network/gossip/gossipsub.ts`. The node does not advertise the
+  message to the other peers before it sends it to them.
+- Honest peers forward the message at once, so the others get it one hop later. The view of
+  the network splits if a deadline lies between the first send and that hop, so choose a time
+  of #2 or #2b shortly before `ATTESTATION_DUE_BPS` or `PAYLOAD_DUE_BPS`. The hop takes 5 to
+  40 ms on a local network: blocks and envelopes sent 10 to 25 ms before the deadline split
+  the votes in some slots. Compare the arrival times in the debug logs.
+- `--adversarial.delay.firstPeersBps=0` with a late `otherPeersBps` is a late block or
+  envelope of which only the own node knows before that time, so its own validators already
+  vote for it.
+- Data columns still go to all peers at once. The blocks of an equivocation and a block held
+  back by `--adversarial.delay.blockAfterEnvelope` do not use it.
 
 ### 3. Dishonest PTC voting
 

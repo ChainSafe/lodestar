@@ -27,6 +27,8 @@ export type AdversarialArgs = {
   "adversarial.bid.blockHashEqualsParentMisclassify"?: boolean;
   "adversarial.delay.blockAfterEnvelope"?: boolean;
   "adversarial.delay.blockAfterEnvelopeMs"?: number;
+  "adversarial.delay.firstPeersBps"?: number;
+  "adversarial.delay.otherPeersBps"?: number;
   "adversarial.spam.unknownRootEnvelopes"?: boolean;
   "adversarial.spam.unknownRootEnvelopesCount"?: number;
   "adversarial.fork.envelopeOnNextForkTopic"?: "before" | "instead";
@@ -133,6 +135,36 @@ export const options: CliCommandOptions<AdversarialArgs> = {
     coerce: (value: number): number => {
       if (!Number.isInteger(value) || value < 0) {
         throw new YargsError("adversarial.delay.blockAfterEnvelopeMs must be a non-negative integer");
+      }
+      return value;
+    },
+    group: "adversarial",
+  },
+
+  "adversarial.delay.firstPeersBps": {
+    hidden: true,
+    type: "number",
+    description:
+      "ADVERSARIAL (devnet test only): gossip own Gloas blocks and execution payload envelopes to this share of the peers (basis points) first, and to all others at --adversarial.delay.otherPeersBps",
+    defaultDescription: "off",
+    coerce: (value: number): number => {
+      if (!Number.isInteger(value) || value < 0 || value > BASIS_POINTS) {
+        throw new YargsError(`adversarial.delay.firstPeersBps must be an integer from 0 to ${BASIS_POINTS}`);
+      }
+      return value;
+    },
+    group: "adversarial",
+  },
+
+  "adversarial.delay.otherPeersBps": {
+    hidden: true,
+    type: "number",
+    description:
+      "ADVERSARIAL (devnet test only): time at which --adversarial.delay.firstPeersBps gossips to all other peers, in basis points of the slot duration from the start of the slot; 10000 or more is after the slot",
+    defaultDescription: String(defaultOptions.chain.adversarialDelayOtherPeersBps),
+    coerce: (value: number): number => {
+      if (!Number.isInteger(value) || value < 0) {
+        throw new YargsError("adversarial.delay.otherPeersBps must be a non-negative integer");
       }
       return value;
     },

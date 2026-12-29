@@ -404,6 +404,52 @@ export class Eth2Gossipsub {
     return sent;
   }
 
+  /**
+   * ADVERSARIAL (devnet test only): send the message to `firstPeersBps` of the peers this topic would flood to at
+   * once, and to all others after `delayMs`. Until then it is not in the message cache, so that the others do not
+   * learn about it from this node. Peers forward it as usual, the others mostly get it from the first ones. Uses the
+   * same seams as `publishToPeers`.
+   */
+  async publishToFirstPeers(
+    topic: TopicStr,
+    data: Uint8Array,
+    firstPeersBps: number,
+    delayMs: number
+  ): Promise<{firstPeers: number; otherPeers: number}> {
+    // biome-ignore lint/suspicious/noExplicitAny: reaching into gossipsub-internal methods by design
+    const gossipsub = this.gossipsub as any;
+    const selectPeersToPublish = gossipsub.selectPeersToPublish;
+    const mcachePut = gossipsub.mcache.put;
+    // Sorted so that the same peers are always the first ones
+    const allPeers = Array.from(selectPeersToPublish.call(gossipsub, topic).tosend as Set<string>).sort();
+    const split = Math.min(allPeers.length, Math.floor((allPeers.length * firstPeersBps) / BASIS_POINTS));
+    const firstPeers = new Set(allPeers.slice(0, split));
+    const otherPeers = allPeers.slice(split);
+
+    let sendToOthers: (() => void) | undefined;
+    gossipsub.selectPeersToPublish = (t: TopicStr) =>
+      t === topic
+        ? {tosend: firstPeers, tosendCount: {direct: 0, floodsub: 0, mesh: firstPeers.size, fanout: 0}}
+        : selectPeersToPublish.call(gossipsub, t);
+    gossipsub.mcache.put = (messageId: unknown, rawMsg: {topic: string}, validated?: boolean) => {
+      if (rawMsg.topic !== topic) return mcachePut.call(gossipsub.mcache, messageId, rawMsg, validated);
+      sendToOthers = () => {
+        gossipsub.mcache.put(messageId, rawMsg, validated);
+        for (const peer of otherPeers) {
+          gossipsub.sendRpc(peer, {subscriptions: [], messages: [rawMsg]});
+        }
+      };
+    };
+    try {
+      const {recipients} = await this.gossipsub.publish(topic, data, {allowPublishToZeroTopicPeers: true});
+      if (sendToOthers !== undefined) setTimeout(sendToOthers, delayMs);
+      return {firstPeers: recipients.length, otherPeers: otherPeers.length};
+    } finally {
+      gossipsub.selectPeersToPublish = selectPeersToPublish;
+      gossipsub.mcache.put = mcachePut;
+    }
+  }
+
   dumpPeerScoreStats(): PeerScoreStatsDump {
     return this.gossipsub.dumpPeerScoreStats();
   }

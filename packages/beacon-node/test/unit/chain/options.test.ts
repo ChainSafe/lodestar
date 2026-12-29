@@ -13,6 +13,7 @@ describe("defaultChainOptions", () => {
     expect(defaultChainOptions.adversarialBidBlockHashEqualsParentStall).toBe(false);
     expect(defaultChainOptions.adversarialBidBlockHashEqualsParentMisclassify).toBe(false);
     expect(defaultChainOptions.adversarialDelayBlockAfterEnvelope).toBe(false);
+    expect(defaultChainOptions.adversarialDelayFirstPeersBps).toBeUndefined();
     expect(defaultChainOptions.adversarialSpamUnknownRootEnvelopes).toBe(false);
     expect(defaultChainOptions.adversarialForkEnvelopeOnNextForkTopic).toBeUndefined();
     expect(defaultChainOptions.adversarialReorgLastSlotProposalDelayBps).toBe(

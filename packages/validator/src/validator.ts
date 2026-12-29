@@ -97,6 +97,7 @@ export type ValidatorOptions = {
   adversarialWithholdExecutionPayload?: boolean;
   adversarialDelayExecutionPayload?: boolean;
   adversarialDelayExecutionPayloadBps?: number;
+  adversarialDelayBlockBps?: number;
   adversarialPtcAttestAtDeadline?: boolean;
   adversarialPtcVote?: "flip" | "silent";
   externalSigner?: ExternalSignerOptions;
@@ -307,6 +308,7 @@ export class Validator {
         adversarialWithholdExecutionPayload: opts.adversarialWithholdExecutionPayload ?? false,
         adversarialDelayExecutionPayload: opts.adversarialDelayExecutionPayload ?? false,
         adversarialDelayExecutionPayloadBps: opts.adversarialDelayExecutionPayloadBps,
+        adversarialDelayBlockBps: opts.adversarialDelayBlockBps,
       },
       proposalDutyObserver
     );

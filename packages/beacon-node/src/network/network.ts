@@ -409,6 +409,22 @@ export class Network implements INetwork {
     return result;
   }
 
+  async publishToFirstPeers<K extends GossipType.beacon_block | GossipType.execution_payload>(
+    type: K,
+    object: GossipTypeMap[K],
+    slot: Slot,
+    firstPeersBps: number,
+    delayMs: number
+  ): Promise<{firstPeers: number; otherPeers: number}> {
+    const topic = {type, boundary: this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot))} as GossipTopicMap[K];
+    const topicStr = stringifyGossipTopic(this.config, topic);
+    const sszType = getGossipSSZType(topic);
+    const data = (sszType.serialize as (object: GossipTypeMap[GossipType]) => Uint8Array)(object);
+    const result = await this.core.publishGossipToFirstPeers(topicStr, data, firstPeersBps, delayMs);
+    this.logger.verbose("Publish to first peers", {topic: topicStr, ...result, delayMs});
+    return result;
+  }
+
   async publishDataColumnSidecar(
     dataColumnSidecar: DataColumnSidecar
   ): Promise<{sentPeers: number; alreadyPublished: boolean}> {

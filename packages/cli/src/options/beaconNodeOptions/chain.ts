@@ -102,6 +102,8 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs & AdversarialArgs
     adversarialBidBlockHashEqualsParentMisclassify: args["adversarial.bid.blockHashEqualsParentMisclassify"],
     adversarialDelayBlockAfterEnvelope: args["adversarial.delay.blockAfterEnvelope"],
     adversarialDelayBlockAfterEnvelopeMs: args["adversarial.delay.blockAfterEnvelopeMs"],
+    adversarialDelayFirstPeersBps: args["adversarial.delay.firstPeersBps"],
+    adversarialDelayOtherPeersBps: args["adversarial.delay.otherPeersBps"],
     adversarialSpamUnknownRootEnvelopes: args["adversarial.spam.unknownRootEnvelopes"],
     adversarialSpamUnknownRootEnvelopesCount: args["adversarial.spam.unknownRootEnvelopesCount"],
     adversarialForkEnvelopeOnNextForkTopic: args["adversarial.fork.envelopeOnNextForkTopic"],

@@ -1,5 +1,4 @@
 import {WireFormat, defaultInit} from "@lodestar/api";
-import {BASIS_POINTS} from "@lodestar/params";
 import {CliCommandOptions} from "@lodestar/utils";
 import {defaultOptions} from "@lodestar/validator";
 import {coerceCors, enabledAllBashFriendly} from "../../options/beaconNodeOptions/api.js";
@@ -66,6 +65,7 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     "adversarial.withhold.executionPayload"?: boolean;
     "adversarial.delay.executionPayload"?: boolean;
     "adversarial.delay.executionPayloadBps"?: number;
+    "adversarial.delay.blockBps"?: number;
     "adversarial.ptc.attestAtDeadline"?: boolean;
     "adversarial.ptc.vote"?: "flip" | "silent";
 
@@ -451,11 +451,26 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     hidden: true,
     type: "number",
     description:
-      "ADVERSARIAL (devnet test only): target time within the slot for delayed execution payload publication, in basis points of the slot duration",
+      "ADVERSARIAL (devnet test only): target time for delayed execution payload publication, in basis points of the slot duration from the start of the slot; 10000 or more is after the slot",
     default: 8000,
     coerce: (value: number): number => {
-      if (!Number.isInteger(value) || value < 0 || value >= BASIS_POINTS) {
-        throw new YargsError(`adversarial.delay.executionPayloadBps must be an integer from 0 to ${BASIS_POINTS - 1}`);
+      if (!Number.isInteger(value) || value < 0) {
+        throw new YargsError("adversarial.delay.executionPayloadBps must be a non-negative integer");
+      }
+      return value;
+    },
+    group: "adversarial",
+  },
+
+  "adversarial.delay.blockBps": {
+    hidden: true,
+    type: "number",
+    description:
+      "ADVERSARIAL (devnet test only): publish own Gloas blocks at this time, in basis points of the slot duration from the start of the slot; 10000 or more is after the slot",
+    defaultDescription: "off",
+    coerce: (value: number): number => {
+      if (!Number.isInteger(value) || value < 0) {
+        throw new YargsError("adversarial.delay.blockBps must be a non-negative integer");
       }
       return value;
     },

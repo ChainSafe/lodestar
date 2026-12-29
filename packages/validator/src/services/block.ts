@@ -89,6 +89,7 @@ type BlockProposalOpts = {
   adversarialWithholdExecutionPayload?: boolean;
   adversarialDelayExecutionPayload?: boolean;
   adversarialDelayExecutionPayloadBps?: number;
+  adversarialDelayBlockBps?: number;
 };
 
 /** ADVERSARIAL (devnet test only): self-built block that conflicts with the canonical own block */
@@ -460,6 +461,22 @@ export class BlockProposingService {
     proposal?.reached("signing");
     const signedBlock = await this.validatorStore.signBlock(pubkey, block, slot, this.logger);
 
+    // ADVERSARIAL (devnet test only): hold back the signed block, the payload is revealed after it
+    if (isAdversarial && this.opts.adversarialDelayBlockBps !== undefined) {
+      const delayBps = this.opts.adversarialDelayBlockBps;
+      const delayMs = this.msUntilBpsOfSlot(slot, delayBps);
+      if (delayMs > 0) {
+        this.logger.warn("ADVERSARIAL: delay.blockBps", {
+          slot,
+          root: blockRootHex,
+          validator: logCtx.validator,
+          delayBps,
+          delayMs,
+        });
+        await sleep(delayMs);
+      }
+    }
+
     const [firstSibling, ...otherSiblings] = [
       ...(signedBuilderEquivocation !== null ? [signedBuilderEquivocation] : []),
       ...extraEquivocations.map(({signedBlock}) => signedBlock),
@@ -540,25 +557,25 @@ export class BlockProposingService {
         return;
       }
 
-      if (isAdversarial && this.opts.adversarialDelayExecutionPayload) {
+      // ADVERSARIAL (devnet test only): called with the signed envelope, because the beacon node only keeps the last
+      // few produced blocks and the delay can be longer than a slot, and because signing takes a varying time
+      const delayExecutionPayload = async (): Promise<void> => {
+        if (!isAdversarial || !this.opts.adversarialDelayExecutionPayload) return;
         const delayBps = this.opts.adversarialDelayExecutionPayloadBps ?? DEFAULT_EXECUTION_PAYLOAD_DELAY_BPS;
-        const delay = Math.max(
-          this.config.getSlotComponentDurationMs(this.config.getForkName(slot), delayBps) - this.clock.msFromSlot(slot),
-          0
-        );
-        if (delay > 0) {
+        const delayMs = this.msUntilBpsOfSlot(slot, delayBps);
+        if (delayMs > 0) {
           this.logger.warn("ADVERSARIAL: delay.executionPayload", {
             slot,
             root: blockRootHex,
             validator: logCtx.validator,
             delayBps,
-            delayMs: delay,
+            delayMs,
             payloadDueBps: this.config.PAYLOAD_DUE_BPS,
             payloadAttestationDueBps: this.config.PAYLOAD_ATTESTATION_DUE_BPS,
           });
-          await sleep(delay);
+          await sleep(delayMs);
         }
-      }
+      };
 
       // Self-build: proposer is responsible for building and publishing the execution payload envelope
       const flow = executionPayloadIncluded ? "stateless" : "stateful";
@@ -577,6 +594,7 @@ export class BlockProposingService {
           slot,
           this.logger
         );
+        await delayExecutionPayload();
 
         (
           await this.api.beacon
@@ -617,6 +635,7 @@ export class BlockProposingService {
           slot,
           this.logger
         );
+        await delayExecutionPayload();
 
         (
           await this.api.beacon
@@ -697,6 +716,11 @@ export class BlockProposingService {
         blockRoot: blockRootHex,
       });
     }
+  }
+
+  /** ADVERSARIAL (devnet test only): more than 10000 basis points are a time after the slot */
+  private msUntilBpsOfSlot(slot: Slot, bps: number): number {
+    return this.config.getSlotComponentDurationMs(this.config.getForkName(slot), bps) - this.clock.msFromSlot(slot);
   }
 
   /**

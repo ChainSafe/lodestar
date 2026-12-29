@@ -17,6 +17,7 @@ export {ArchiveMode, DEFAULT_ARCHIVE_MODE};
 
 export const DEFAULT_ADVERSARIAL_REORG_LAST_SLOT_PROPOSAL_DELAY_BPS = 4_000;
 export const DEFAULT_ADVERSARIAL_DELAY_BLOCK_AFTER_ENVELOPE_MS = 500;
+export const DEFAULT_ADVERSARIAL_DELAY_OTHER_PEERS_BPS = 8000;
 export const DEFAULT_ADVERSARIAL_SPAM_UNKNOWN_ROOT_ENVELOPES_COUNT = 64;
 
 export type IChainOptions = BlockProcessOpts &
@@ -87,6 +88,10 @@ export type IChainOptions = BlockProcessOpts &
     adversarialDelayBlockAfterEnvelope?: boolean;
     /** Delay between gossiping the own envelope and its block */
     adversarialDelayBlockAfterEnvelopeMs?: number;
+    /** ADVERSARIAL (devnet test only): share of the peers in basis points that get own blocks and envelopes first */
+    adversarialDelayFirstPeersBps?: number;
+    /** Time at which all other peers get them, in basis points of the slot duration from the start of the slot */
+    adversarialDelayOtherPeersBps?: number;
     /** ADVERSARIAL (devnet test only): before revealing an own envelope, send copies with random block roots to target peers */
     adversarialSpamUnknownRootEnvelopes?: boolean;
     /** Number of unknown-root envelope copies sent per reveal, unless set at runtime */
@@ -168,6 +173,8 @@ export const defaultChainOptions: IChainOptions = {
   // ADVERSARIAL (devnet test only): enable with --adversarial.delay.blockAfterEnvelope=true
   adversarialDelayBlockAfterEnvelope: false,
   adversarialDelayBlockAfterEnvelopeMs: DEFAULT_ADVERSARIAL_DELAY_BLOCK_AFTER_ENVELOPE_MS,
+  // ADVERSARIAL (devnet test only): used with --adversarial.delay.firstPeersBps
+  adversarialDelayOtherPeersBps: DEFAULT_ADVERSARIAL_DELAY_OTHER_PEERS_BPS,
   // ADVERSARIAL (devnet test only): enable with --adversarial.spam.unknownRootEnvelopes=true
   adversarialSpamUnknownRootEnvelopes: false,
   adversarialSpamUnknownRootEnvelopesCount: DEFAULT_ADVERSARIAL_SPAM_UNKNOWN_ROOT_ENVELOPES_COUNT,

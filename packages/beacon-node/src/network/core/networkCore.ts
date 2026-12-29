@@ -406,6 +406,15 @@ export class NetworkCore implements INetworkCore {
     return this.gossip.publishPartition(topic, majorityData, minorityData, minorityBps);
   }
 
+  async publishGossipToFirstPeers(
+    topic: string,
+    data: Uint8Array,
+    firstPeersBps: number,
+    delayMs: number
+  ): Promise<{firstPeers: number; otherPeers: number}> {
+    return this.gossip.publishToFirstPeers(topic, data, firstPeersBps, delayMs);
+  }
+
   async publishGossipToPeers(topic: string, dataList: Uint8Array[], peerIds: string[]): Promise<number> {
     return this.gossip.publishToPeers(topic, dataList, peerIds);
   }

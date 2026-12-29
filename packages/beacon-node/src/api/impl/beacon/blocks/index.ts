@@ -32,6 +32,7 @@ import {
   SignedBlindedBeaconBlock,
   SignedBlockContents,
   SignedExecutionPayloadEnvelope,
+  Slot,
   WithOptionalBytes,
   deneb,
   fulu,
@@ -69,6 +70,7 @@ import {validateGossipBlock, verifyBlockProposerSignature} from "../../../../cha
 import {validateGossipExecutionPayloadBid} from "../../../../chain/validation/executionPayloadBid.js";
 import {validateApiExecutionPayloadEnvelope} from "../../../../chain/validation/executionPayloadEnvelope.js";
 import {OpSource} from "../../../../chain/validatorMonitor.js";
+import {GossipType, GossipTypeMap} from "../../../../network/gossip/interface.js";
 import {
   computePreFuluKzgCommitmentsInclusionProof,
   kzgCommitmentToVersionedHash,
@@ -140,6 +142,43 @@ export function getBeaconBlockApi(
     });
     setTimeout(publish, DEFERRED_BLOCK_PUBLISH_FALLBACK_MS);
     return 0;
+  };
+
+  /**
+   * ADVERSARIAL (devnet test only): gossip an own block or envelope to a share of the peers first. Returns null if it has
+   * to be gossiped to all peers at once.
+   */
+  const publishToFirstPeers = <K extends GossipType.beacon_block | GossipType.execution_payload>(
+    type: K,
+    object: GossipTypeMap[K],
+    slot: Slot,
+    root: RootHex
+  ): Promise<number> | null => {
+    const {adversarialDelayFirstPeersBps: firstPeersBps, adversarialDelayOtherPeersBps: otherPeersBps} = chain.opts;
+    if (
+      firstPeersBps === undefined ||
+      otherPeersBps === undefined ||
+      !isAdversarialSlot(chain.opts.adversarialActiveSlots, slot)
+    ) {
+      return null;
+    }
+    const delayMs =
+      config.getSlotComponentDurationMs(config.getForkName(slot), otherPeersBps) - chain.clock.msFromSlot(slot);
+    if (delayMs <= 0) return null;
+
+    return network.publishToFirstPeers(type, object, slot, firstPeersBps, delayMs).then(({firstPeers, otherPeers}) => {
+      if (otherPeers > 0) {
+        chain.logger.warn("ADVERSARIAL: delay.firstPeersBps", {
+          slot,
+          root,
+          message: type,
+          firstPeers,
+          otherPeers,
+          delayMs,
+        });
+      }
+      return firstPeers;
+    });
   };
 
   const publishBlockV2: ApplicationMethods<routes.beacon.block.Endpoints>["publishBlockV2"] = async (
@@ -427,7 +466,8 @@ export function getBeaconBlockApi(
         (signedBlock as SignedBeaconBlock<ForkPostGloas>).message.body.signedExecutionPayloadBid.message
           .builderIndex === BUILDER_INDEX_SELF_BUILD
           ? Promise.resolve(deferBlockPublish(blockRoot, signedBlock))
-          : network.publishBeaconBlock(signedBlock),
+          : (publishToFirstPeers(GossipType.beacon_block, signedBlock, slot, blockRoot) ??
+            network.publishBeaconBlock(signedBlock)),
       ...dataColumnSidecars.map((dataColumnSidecar) => () => network.publishDataColumnSidecar(dataColumnSidecar)),
       () =>
         // there is no rush to persist block since we published it to gossip anyway
@@ -1097,7 +1137,12 @@ export function getBeaconBlockApi(
       const publishPromises = [
         // Gossip the signed execution payload envelope first
         async () => {
-          const sentPeers = await network.publishSignedExecutionPayloadEnvelope(signedExecutionPayloadEnvelope);
+          const sentPeers = await (publishToFirstPeers(
+            GossipType.execution_payload,
+            signedExecutionPayloadEnvelope,
+            slot,
+            blockRootHex
+          ) ?? network.publishSignedExecutionPayloadEnvelope(signedExecutionPayloadEnvelope));
           deferredBlockReleases.get(blockRootHex)?.();
           return sentPeers;
         },
