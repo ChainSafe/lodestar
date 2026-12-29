@@ -180,17 +180,17 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     } }, 0, &output);
     var faults: fault_io = .{ .receive = .{} };
     var eligible: [2]bool = @splat(false);
-    const result = try pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), pair.transport_a.receive(faults.io(), &eligible));
+    const result = pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expect(result.failure == null);
     try std.testing.expectEqual(@as(usize, 1), result.expired_calls);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
     try pair.transport_b.sockets.sendTo(std.testing.io, pair.transport_a.sockets.localAddress(), null, &.{0xff}, 1280);
-    const late = try pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), pair.transport_a.receive(faults.io(), &eligible));
+    const late = pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expect(late.datagram == .none and late.failure == null);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
     try waitForDatagram(pair.transport_a.sockets.primary());
     eligible = .{ true, false };
-    const next = try pair.transport_a.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), pair.transport_a.receive(std.testing.io, &eligible));
+    const next = pair.transport_a.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), &eligible);
     try std.testing.expect(next.datagram == .rejected and next.failure == null);
     try std.testing.expectEqual(@as(usize, 0), next.expired_calls);
 }
@@ -212,16 +212,16 @@ test "discovery ready steps retain one family mask through the drain" {
     }
     var faults: fault_io = .{ .receive = .{ .socket = transport.sockets.values[1].?.handle } };
     var eligible: [2]bool = .{ true, false };
-    const first = try transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
+    const first = transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expect(first.datagram == .rejected and first.failure == null);
-    const empty = try transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
+    const empty = transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expect(empty.datagram == .none and empty.failure == null);
     try std.testing.expectEqual([2]bool{ false, false }, eligible);
     const reads = faults.receive_calls;
-    _ = try transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
+    _ = transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expectEqual(reads, faults.receive_calls);
     eligible = .{ false, true };
-    const next = try transport.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), transport.receive(std.testing.io, &eligible));
+    const next = transport.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), &eligible);
     try std.testing.expect(next.datagram == .rejected and next.failure == null);
 }
 

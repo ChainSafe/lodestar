@@ -12,6 +12,7 @@ send: ?Trigger = null,
 send_failure: std.Io.net.Socket.SendError = error.AddressFamilyUnsupported,
 clock: ?Trigger = null,
 entropy: ?Trigger = null,
+entropy_failure: std.Io.RandomSecureError = error.EntropyUnavailable,
 receive_calls: usize = 0,
 send_calls: usize = 0,
 clock_calls: usize = 0,
@@ -76,7 +77,7 @@ fn clockHook(userdata: ?*anyopaque, clock: std.Io.Clock) std.Io.Timestamp {
 fn entropyHook(userdata: ?*anyopaque, bytes: []u8) std.Io.RandomSecureError!void {
     const self = context(userdata);
     self.entropy_calls += 1;
-    if (self.entropy) |trigger| if (trigger.matches(self.entropy_calls, null)) return error.EntropyUnavailable;
+    if (self.entropy) |trigger| if (trigger.matches(self.entropy_calls, null)) return self.entropy_failure;
     return self.base.vtable.randomSecure(self.base.userdata, bytes);
 }
 
