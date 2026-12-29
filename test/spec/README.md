@@ -48,3 +48,7 @@ Ensure the new runner follows the spec test formats and integrates with existing
 - Generated files are auto-created; do not edit manually.
 - Skips unsupported or incomplete test cases (e.g., certain operations or runners).
 - Relies on external spec test data in SSZ format.
+
+## Random State Transition Test
+
+`random_stf/` compares random chains with the pyspec instead of fixed vectors, see [its README](random_stf/README.md).

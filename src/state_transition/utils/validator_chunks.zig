@@ -10,10 +10,11 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const active_preset = @import("preset").active_preset;
 
-/// Small in tests so that unit and spec test states, which have far fewer validators than
-/// mainnet, still span several chunks and exercise the per-chunk offsets and merges.
-pub const validators_per_task: usize = if (builtin.is_test) 32 else 1 << 16;
+/// Small in tests and in the minimal preset so that their states, which have far fewer validators
+/// than mainnet, still span several chunks and exercise the per-chunk offsets and merges.
+pub const validators_per_task: usize = if (builtin.is_test or active_preset == .minimal) 32 else 1 << 16;
 
 pub const Chunk = struct {
     index: usize,

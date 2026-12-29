@@ -3,7 +3,7 @@ const ForkSeq = @import("config").ForkSeq;
 const spec_test_options = @import("spec_test_options");
 const RunnerKind = @import("./runner_kind.zig").RunnerKind;
 
-const supported_forks = [_]ForkSeq{
+pub const supported_forks = [_]ForkSeq{
     .phase0,
     .altair,
     .bellatrix,

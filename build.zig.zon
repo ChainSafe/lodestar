@@ -379,6 +379,12 @@
                 .imports = .{ .spec_test_options, .config, .preset, .consensus_types, .state_transition },
             },
         },
+        .random_stf_server = .{
+            .root_module = .{
+                .root_source_file = "test/spec/random_stf_server.zig",
+                .imports = .{ .config, .preset, .fork_types, .persistent_merkle_tree, .state_transition },
+            },
+        },
         .write_ssz_generic_spec_tests = .{
             .root_module = .{
                 .root_source_file = "test/spec/ssz/write_generic_tests.zig",
