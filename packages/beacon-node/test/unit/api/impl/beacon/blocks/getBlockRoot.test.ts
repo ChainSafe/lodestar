@@ -151,4 +151,12 @@ describe("getBlockRoot", () => {
     expect(modules.chain.getCanonicalBlockAtSlot).toHaveBeenCalledWith(1);
     expect(res.meta).toEqual({executionOptimistic: true, finalized: true});
   });
+
+  it.each(["9007199254740992", "18446744073709551615", "36893488147419103232", "-1", "3.5", "3abc"])(
+    "rejects invalid or out-of-range numeric block id %s with 400",
+    async (blockId) => {
+      await expect(api.getBlockRoot({blockId})).rejects.toMatchObject({statusCode: 400});
+      expect(modules.chain.getCanonicalBlockAtSlot).not.toHaveBeenCalled();
+    }
+  );
 });

@@ -657,14 +657,8 @@ export function getBeaconBlockApi(
 
     async getBlockRoot({blockId}) {
       // Fast path: From head state already available in memory get historical blockRoot.
-      // A 0x id is a root. parseInt() accepts that prefix as hex and can return a slot.
-      const slot =
-        typeof blockId === "number"
-          ? blockId
-          : blockId.toLowerCase().startsWith("0x")
-            ? Number.NaN
-            : parseInt(blockId, 10);
-      if (!Number.isNaN(slot)) {
+      const slot = typeof blockId === "number" ? blockId : /^\d+$/.test(blockId) ? Number(blockId) : Number.NaN;
+      if (Number.isSafeInteger(slot) && slot >= 0) {
         const head = chain.forkChoice.getHead();
         // The head can be the FULL variant, a block reports the status of the payload it builds on
         const executionOptimistic = isOptimisticBlock(
