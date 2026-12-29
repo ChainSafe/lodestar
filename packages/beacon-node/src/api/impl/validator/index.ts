@@ -98,6 +98,7 @@ import {BuilderStatus, NoBidReceived} from "../../../execution/builder/http.js";
 import {getBuilderBidTotalGwei, validateBuilderApiExecutionPayloadBid} from "../../../execution/builder/validateBid.js";
 import {validateGossipFnRetryUnknownRoot} from "../../../network/processor/gossipHandlers.js";
 import {CommitteeSubscription} from "../../../network/subnets/index.js";
+import {isValidAddress} from "../../../util/address.js";
 import {callInNextEventLoop} from "../../../util/eventLoop.js";
 import {isOptimisticBlock} from "../../../util/forkChoice.js";
 import {getBlockGraffiti, toGraffitiBytes} from "../../../util/graffiti.js";
@@ -2150,6 +2151,12 @@ export function getValidatorApi(
           410,
           "prepareBeaconProposer is no longer supported from gloas, submit signed proposer preferences via POST /eth/v1/validator/proposer_preferences instead"
         );
+      }
+
+      for (const {validatorIndex, feeRecipient} of proposers) {
+        if (!isValidAddress(feeRecipient)) {
+          throw new ApiError(400, `Invalid feeRecipient=${feeRecipient} for validatorIndex=${validatorIndex}`);
+        }
       }
 
       await chain.updateBeaconProposerData(chain.clock.currentEpoch, proposers);
