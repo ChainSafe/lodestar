@@ -2,7 +2,7 @@ import {BitArray} from "@chainsafe/ssz";
 import {EFFECTIVE_BALANCE_INCREMENT, GENESIS_EPOCH, GENESIS_SLOT, PTC_SIZE} from "@lodestar/params";
 import {DataAvailabilityStatus, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
-import {bitCount, toRootHex} from "@lodestar/utils";
+import {MapDef, bitCount, toRootHex} from "@lodestar/utils";
 import {ForkChoiceError, ForkChoiceErrorCode} from "../forkChoice/errors.js";
 import {ExecutionStatusTransition, ProtoArrayError, ProtoArrayErrorCode} from "./errors.js";
 import {
@@ -99,6 +99,10 @@ export class ProtoArray {
    * Note: undefined array elements indicate that variant doesn't exist for this block
    */
   indices = new Map<RootHex, VariantIndices>();
+
+  // A pruned block can still prove equivocation for a retained block. Only a
+  // PTC-timely proposal counts when deciding whether to withhold proposer boost.
+  private readonly prunedProposals = new MapDef<Slot, Map<ValidatorIndex, boolean>>(() => new Map());
 
   private previousProposerBoost: ProposerBoost | null = null;
   /** Root read by shouldExtendPayload(), set even while the boost weight is withheld */
@@ -1466,12 +1470,22 @@ export class ProtoArray {
       return [];
     }
 
+    const finalizedSlot = this.nodes[finalizedIndex].slot;
+    for (const slot of this.prunedProposals.keys()) {
+      if (slot < finalizedSlot) this.prunedProposals.delete(slot);
+    }
+
     // Collect all block roots that will be pruned
     const prunedRoots = new Set<RootHex>();
     for (let i = 0; i < finalizedIndex; i++) {
       const node = this.nodes[i];
       if (node === undefined) {
         throw new ProtoArrayError({code: ProtoArrayErrorCode.INVALID_NODE_INDEX, index: i});
+      }
+      // Blocks on a different branch may have been imported out of slot order.
+      if (node.slot >= finalizedSlot && !prunedRoots.has(node.blockRoot)) {
+        const proposals = this.prunedProposals.getOrDefault(node.slot);
+        proposals.set(node.proposerIndex, node.ptcTimeliness || proposals.get(node.proposerIndex) === true);
       }
       prunedRoots.add(node.blockRoot);
     }
@@ -2168,6 +2182,10 @@ export class ProtoArray {
     excludeRoot: RootHex,
     ptcTimelyOnly: boolean
   ): boolean {
+    const wasTimely = this.prunedProposals.get(slot)?.get(proposerIndex);
+    if (wasTimely !== undefined && (!ptcTimelyOnly || wasTimely) && this.indices.has(excludeRoot)) {
+      return true;
+    }
     for (const root of this.indices.keys()) {
       if (root === excludeRoot) {
         continue;

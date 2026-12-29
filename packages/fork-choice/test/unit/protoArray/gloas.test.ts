@@ -2481,6 +2481,29 @@ describe("Gloas Fork Choice", () => {
       });
     });
 
+    it.each([true, false])("keeps equivocation evidence across successive prunes (PTC timely: %s)", (ptcTimeliness) => {
+      const slot = computeStartSlotAtEpoch(gloasForkEpoch + 2) - 1;
+      const other = createTestBlock(slot, "0x02", genesisRoot, genesisRoot);
+      other.ptcTimeliness = ptcTimeliness;
+      const finalized = createTestBlock(gloasForkSlot, "0x03", genesisRoot, genesisRoot);
+      const next = createTestBlock(computeStartSlotAtEpoch(gloasForkEpoch + 1), "0x04", "0x03", "0x03");
+      const head = createTestBlock(slot, "0x05", next.blockRoot, next.blockRoot);
+      // The conflicting proposal arrived before we synced the finalized branch.
+      protoArray.onBlock(other, slot, null);
+      protoArray.onBlock(finalized, slot, null);
+      protoArray.onBlock(next, slot, null);
+      protoArray.onBlock(head, slot, null);
+      protoArray.maybePrune(finalized.blockRoot);
+      protoArray.maybePrune(next.blockRoot);
+
+      expect(protoArray.hasBlock(other.blockRoot)).toBe(false);
+      expect(protoArray.hasBlock(head.blockRoot)).toBe(true);
+      expect(protoArray.hasEquivocatingBlock(head.proposerIndex, slot, head.blockRoot, false)).toBe(true);
+      expect(protoArray.hasEquivocatingBlock(head.proposerIndex, slot, head.blockRoot, true)).toBe(ptcTimeliness);
+      expect(protoArray.hasEquivocatingBlock(head.proposerIndex + 1, slot, head.blockRoot, false)).toBe(false);
+      expect(protoArray.hasEquivocatingBlock(next.proposerIndex, next.slot, next.blockRoot, false)).toBe(false);
+    });
+
     it("should prune all Gloas variants (PENDING/EMPTY/FULL) before finalized index", () => {
       // Build a chain: block1 → block2 → block3
       // When we prune at block2, block1 and all its variants (PENDING/EMPTY/FULL) are removed.

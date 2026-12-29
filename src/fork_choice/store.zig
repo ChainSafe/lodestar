@@ -477,6 +477,8 @@ pub const RootContext = struct {
 pub const RootIndexMap = std.HashMapUnmanaged(Root, BlockIndex, RootContext, 80);
 pub const PayloadIndexMap = std.HashMapUnmanaged(Root, PayloadIndex, RootContext, 80);
 
+const PrunedProposals = std.AutoHashMapUnmanaged(struct { slot: Slot, proposer: ValidatorIndex }, bool);
+
 pub const Store = struct {
     allocator: Allocator,
     config: *const BeaconConfig,
@@ -491,6 +493,9 @@ pub const Store = struct {
     equivocating_indices: std.bit_set.Dynamic,
     blocks: std.MultiArrayList(Block),
     index_by_root: RootIndexMap,
+    /// For each pruned proposal, whether any such block was PTC-timely. A retained
+    /// block with the same slot and proposer necessarily has a different root.
+    pruned_proposals: PrunedProposals = .empty,
     /// Delivered payloads in delivery order, so a payload's parent has a smaller index.
     payloads: std.MultiArrayList(Payload),
     /// Every payload with a non-zero hash. A zero hash names no payload, so a payload delivered
@@ -747,6 +752,7 @@ pub const Store = struct {
         self.ptc_votes.deinit(self.allocator);
         self.payload_by_hash.deinit(self.allocator);
         self.payloads.deinit(self.allocator);
+        self.pruned_proposals.deinit(self.allocator);
         self.index_by_root.deinit(self.allocator);
         self.blocks.deinit(self.allocator);
         self.equivocating_indices.deinit(self.allocator);
@@ -1852,6 +1858,21 @@ pub const Store = struct {
 
     // --- prune ------------------------------------------------------------------------
 
+    /// Reorgs count any other proposal, whereas Gloas proposer boost only counts PTC-timely ones.
+    pub fn hasEquivocatingBlock(self: *const Store, block: BlockIndex, ptc_timely_only: bool) bool {
+        const slots = self.blocks.items(.slot);
+        const proposers = self.blocks.items(.proposer_index);
+        const timely = self.blocks.items(.timely);
+        const slot = slots[block];
+        const proposer = proposers[block];
+        for (slots, proposers, 0..) |s, p, i| {
+            if (i == block or s != slot or p != proposer) continue;
+            if (!ptc_timely_only or timely[i][PTC_TIMELINESS_INDEX]) return true;
+        }
+        const was_timely = self.pruned_proposals.get(.{ .slot = slot, .proposer = proposer }) orelse return false;
+        return !ptc_timely_only or was_timely;
+    }
+
     /// Drops every block other than the finalized block and its descendants and returns how many
     /// it dropped. Block indices held by callers are invalid afterwards. Latest messages for
     /// dropped blocks keep their slot but lose their block.
@@ -1869,17 +1890,38 @@ pub const Store = struct {
         defer self.allocator.free(delivered_by);
         const parents = self.blocks.items(.parent);
         const own_payloads = self.blocks.items(.own_payload);
+        // No retained or future block can be older than the finalized block.
+        // Stage the replacement before mutating the store so allocation failure leaves it intact.
+        const first_slot = self.blockSlot(finalized);
+        var proposals: PrunedProposals = .empty;
+        errdefer proposals.deinit(self.allocator);
+        var it = self.pruned_proposals.iterator();
+        while (it.next()) |entry| {
+            if (entry.key_ptr.slot >= first_slot) try proposals.put(self.allocator, entry.key_ptr.*, entry.value_ptr.*);
+        }
+
         @memset(delivered_by, NO_BLOCK);
         var kept: BlockIndex = 0;
         for (0..n) |i| {
             const parent = parents[i];
             const keep = i == finalized or (parent != NO_BLOCK and i > finalized and remap[parent] != NO_BLOCK);
             remap[i] = if (keep) kept else NO_BLOCK;
-            if (!keep) continue;
+            if (!keep) {
+                const slot = self.blocks.items(.slot)[i];
+                if (slot < first_slot or i < self.anchor_ancestor_count) continue;
+                const proposer = self.blocks.items(.proposer_index)[i];
+                const entry = try proposals.getOrPut(self.allocator, .{ .slot = slot, .proposer = proposer });
+                const timely = self.blocks.items(.timely)[i][PTC_TIMELINESS_INDEX];
+                entry.value_ptr.* = timely or (entry.found_existing and entry.value_ptr.*);
+                continue;
+            }
             const payload = own_payloads[i];
             if (payload < PRE_MERGE_PAYLOAD and delivered_by[payload] == NO_BLOCK) delivered_by[payload] = kept;
             kept += 1;
         }
+        self.pruned_proposals.deinit(self.allocator);
+        self.pruned_proposals = proposals;
+
         var kept_payloads: PayloadIndex = 0;
         for (delivered_by, payload_remap) |block, *target| {
             target.* = if (block == NO_BLOCK) NO_PAYLOAD else kept_payloads;

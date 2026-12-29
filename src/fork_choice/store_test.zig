@@ -18,6 +18,7 @@ const NO_BLOCK = store_mod.NO_BLOCK;
 const VerdictResult = store_mod.VerdictResult;
 const distinct_votes_mod = @import("distinct_votes.zig");
 const head_mod = @import("head.zig");
+const proposer_head = @import("proposer_head.zig");
 const FastConfirmation = @import("fast_confirmation.zig").FastConfirmation;
 
 const validator_count = 64;
@@ -1643,6 +1644,42 @@ test "onPayloadInvalid finds a latest valid hash at the payload the root builds 
     try testing.expectEqual(VerdictResult.applied, try pruned.onPayloadInvalid(tagRoot(0x40), tagHash(0x40), tagHash(0x20), .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&pruned, 0x40));
     try testing.expectEqual(ExecutionStatus.syncing, try pruned.executionStatus(pendingOf(&pruned, 0x40)));
+}
+
+test "pruning an equivocating proposal preserves reorg and PTC timeliness decisions" {
+    const config = gloasConfig();
+    const boundary = 3 * preset.SLOTS_PER_EPOCH;
+    const finalized: Checkpoint = .{ .epoch = 1, .root = tagRoot(2) };
+    for ([_]bool{ true, false }) |ptc_timely| {
+        const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas });
+        var store = try Store.initFromSummary(testing.allocator, &config, 0, anchor, 0, Provider.stateProvider());
+        defer store.deinit();
+        try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH));
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 2, .parent = 1, .slot = preset.SLOTS_PER_EPOCH, .fork = .gloas }));
+        try store.onTick(store.slotStartMs(boundary - 1));
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 3, .parent = 2, .slot = boundary - 1, .fork = .gloas }));
+        var other = optimisticSummary(.{ .tag = 4, .parent = 1, .slot = boundary - 1, .fork = .gloas });
+        other.arrival_ms_into_slot = if (ptc_timely) 0 else store.payloadAttestationDueMs();
+        try store.onBlockSummary(other);
+        try store.onTick(store.slotStartMs(boundary));
+        try store.updateCheckpoints(finalized, finalized);
+
+        _ = try store.prune();
+        try testing.expect(!store.hasBlock(tagRoot(4)));
+        const head = pendingOf(&store, 3);
+        try testing.expect(proposer_head.isProposerEquivocation(&store, head.block));
+        try testing.expectEqual(pendingOf(&store, 2).block, (try proposer_head.getProposerHead(&store, head, boundary)).block);
+
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 5, .parent = 3, .slot = boundary, .fork = .gloas }));
+        try testing.expectEqual(tagRoot(5), store.proposer_boost_root);
+        const expected_weight: u64 = if (ptc_timely) 0 else store.proposerScore();
+        try testing.expectEqual(expected_weight, try store.getWeight(pendingOf(&store, 5)));
+
+        const next: Checkpoint = .{ .epoch = 3, .root = tagRoot(5) };
+        try store.updateCheckpoints(next, next);
+        _ = try store.prune();
+        try testing.expectEqual(0, store.pruned_proposals.count());
+    }
 }
 
 test "prune drops payloads no kept block delivers" {

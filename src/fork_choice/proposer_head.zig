@@ -105,11 +105,5 @@ pub fn isProposingOnTime(store: *const Store, time_into_slot_ms: u64) bool {
 
 /// Spec `is_proposer_equivocation`.
 pub fn isProposerEquivocation(store: *const Store, block: BlockIndex) bool {
-    const slots = store.blocks.items(.slot);
-    const proposers = store.blocks.items(.proposer_index);
-    var matching: usize = 0;
-    for (slots, proposers) |slot, proposer| {
-        if (slot == slots[block] and proposer == proposers[block]) matching += 1;
-    }
-    return matching > 1;
+    return store.hasEquivocatingBlock(block, false);
 }

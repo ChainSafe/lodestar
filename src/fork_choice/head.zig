@@ -450,13 +450,7 @@ fn shouldApplyProposerBoost(store: *Store) !bool {
     const slot = slots[boosted];
     if (slots[parent] + 1 < slot) return true;
     if (!try isHeadWeak(store, parent)) return true;
-    const proposers = store.blocks.items(.proposer_index);
-    const timely = store.blocks.items(.timely);
-    for (0..store.blocks.len) |i| {
-        if (i == parent) continue;
-        if (timely[i][store_mod.PTC_TIMELINESS_INDEX] and proposers[i] == proposers[parent] and slots[i] + 1 == slot) return false;
-    }
-    return true;
+    return !store.hasEquivocatingBlock(parent, true);
 }
 
 /// Spec `is_head_weak`. Needs the attestation scores from `compute`.
