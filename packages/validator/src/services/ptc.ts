@@ -21,6 +21,8 @@ export type PtcServiceOpts = {
   adversarialActiveSlots?: AdversarialActiveSlots;
   /** ADVERSARIAL (devnet test only): attest at the PTC deadline instead of as soon as the payload is available */
   adversarialPtcAttestAtDeadline?: boolean;
+  /** ADVERSARIAL (devnet test only): vote the opposite of what was observed, or do not vote at all */
+  adversarialPtcVote?: "flip" | "silent";
 };
 
 export class PtcService {
@@ -111,8 +113,32 @@ export class PtcService {
         this.logger.debug("Skipping payload attestation, no beacon block seen for slot", {slot});
         return;
       }
-      await this.signAndPublishPayloadAttestations(slot, payloadAttestationData, duties);
-      if (honestAttestMs !== null) {
+
+      // ADVERSARIAL (devnet test only): the honest vote is replaced before it is signed, a key never signs both
+      const voteMode = isAdversarialSlot(this.opts.adversarialActiveSlots, slot)
+        ? this.opts.adversarialPtcVote
+        : undefined;
+      const {payloadPresent, blobDataAvailable} = payloadAttestationData;
+      if (voteMode === "flip") {
+        payloadAttestationData.payloadPresent = !payloadPresent;
+        payloadAttestationData.blobDataAvailable = !blobDataAvailable;
+      }
+      const votes =
+        voteMode === "silent"
+          ? duties.length
+          : await this.signAndPublishPayloadAttestations(slot, payloadAttestationData, duties);
+      if (voteMode !== undefined && votes > 0) {
+        this.logger.warn("ADVERSARIAL: ptc.vote", {
+          slot,
+          root: toRootHex(payloadAttestationData.beaconBlockRoot),
+          mode: voteMode,
+          votes,
+          observedPayloadPresent: payloadPresent,
+          observedBlobDataAvailable: blobDataAvailable,
+        });
+      }
+
+      if (honestAttestMs !== null && voteMode !== "silent") {
         this.logger.warn("ADVERSARIAL: ptc.attestAtDeadline", {
           slot,
           root: toRootHex(payloadAttestationData.beaconBlockRoot),
@@ -146,11 +172,12 @@ export class PtcService {
     });
   }
 
+  /** Returns the number of published votes */
   private async signAndPublishPayloadAttestations(
     slot: Slot,
     payloadAttestationData: gloas.PayloadAttestationData,
     duties: routes.validator.PtcDuty[]
-  ): Promise<void> {
+  ): Promise<number> {
     const payloadAttestationMessages: gloas.PayloadAttestationMessage[] = [];
     const beaconBlockRootHex = toRootHex(payloadAttestationData.beaconBlockRoot);
 
@@ -189,10 +216,12 @@ export class PtcService {
           count: payloadAttestationMessages.length,
         });
         this.metrics?.publishedPayloadAttestations.inc(payloadAttestationMessages.length);
+        return payloadAttestationMessages.length;
       } catch (e) {
         this.metrics?.ptcError.inc({error: "publish"});
         this.logger.error("Error publishing payload attestation messages", {slot}, e as Error);
       }
     }
+    return 0;
   }
 }

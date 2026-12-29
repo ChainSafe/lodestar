@@ -97,6 +97,7 @@ export type ValidatorOptions = {
   adversarialDelayExecutionPayload?: boolean;
   adversarialDelayExecutionPayloadBps?: number;
   adversarialPtcAttestAtDeadline?: boolean;
+  adversarialPtcVote?: "flip" | "silent";
   externalSigner?: ExternalSignerOptions;
   clock?: ClockOptions;
   createProposalDutyObserver?: CreateProposalDutyObserver;
@@ -337,6 +338,7 @@ export class Validator {
       {
         adversarialActiveSlots: opts.adversarialActiveSlots,
         adversarialPtcAttestAtDeadline: opts.adversarialPtcAttestAtDeadline ?? false,
+        adversarialPtcVote: opts.adversarialPtcVote,
       }
     );
 

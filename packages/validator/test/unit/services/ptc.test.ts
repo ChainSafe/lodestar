@@ -162,6 +162,54 @@ describe("PtcService", () => {
     }
   });
 
+  it.each<{mode: "flip" | "silent"; activeSlots?: {from: number; to: number}; vote: boolean | null; logs: boolean}>([
+    {mode: "flip", vote: false, logs: true},
+    {mode: "silent", vote: null, logs: true},
+    {mode: "flip", activeSlots: {from: 1, to: 1}, vote: true, logs: false},
+    {mode: "silent", activeSlots: {from: 1, to: 1}, vote: true, logs: false},
+  ])("Should sign at most one vote with adversarial vote %o", async ({mode, activeSlots, vote, logs}) => {
+    const slot = 0;
+    const clock = new ClockMock();
+    const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0});
+    const ptcService = new PtcService(
+      config,
+      loggerVc,
+      api,
+      clock,
+      validatorStore,
+      emitter,
+      chainHeadTracker,
+      syncingStatusTracker,
+      null,
+      {adversarialActiveSlots: activeSlots, adversarialPtcVote: mode}
+    );
+    const warn = vi.spyOn(loggerVc, LogLevel.warn);
+    const duty: routes.validator.PtcDuty = {slot, validatorIndex: 0, pubkey: pubkeys[0]};
+    const data = {...ssz.gloas.PayloadAttestationData.defaultValue(), payloadPresent: true, blobDataAvailable: true};
+    vi.spyOn(ptcService["dutiesService"], "getDutiesAtSlot").mockReturnValue([duty]);
+    ptcService["waitForCanonicalPayload"] = vi.fn().mockResolvedValue(undefined);
+    api.validator.producePayloadAttestationData.mockResolvedValue(
+      mockApiResponse({data, meta: {version: config.getForkName(slot)}})
+    );
+    validatorStore.signPayloadAttestation.mockImplementation(async (_duty, data) => ({
+      validatorIndex: 0,
+      data,
+      signature: ZERO_HASH,
+    }));
+    api.beacon.submitPayloadAttestationMessages.mockResolvedValue(mockApiResponse({}));
+
+    await clock.tickSlotFns(slot, controller.signal);
+
+    const published = api.beacon.submitPayloadAttestationMessages.mock.calls.flatMap(
+      ([{payloadAttestationMessages}]) => payloadAttestationMessages
+    );
+    expect(validatorStore.signPayloadAttestation).toHaveBeenCalledTimes(vote === null ? 0 : 1);
+    expect(published.map(({data}) => [data.payloadPresent, data.blobDataAvailable])).toEqual(
+      vote === null ? [] : [[vote, vote]]
+    );
+    expect(warn.mock.calls.map(([message]) => message)).toEqual(logs ? ["ADVERSARIAL: ptc.vote"] : []);
+  });
+
   it("Should skip submission when no beacon block has been seen for the assigned slot", async () => {
     const slot = 0;
     const clock = new ClockMock();

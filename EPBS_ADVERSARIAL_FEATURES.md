@@ -1,7 +1,7 @@
 # ePBS (gloas) Adversarial Node: Potential Features
 
-Status: catalog. Eleven features shipped so far (Tier 1 #1, #1b, #2, #3b, #4, #4b, #4c, #4d,
-Tier 2 #6, and Tier 3 #10b, #12b, see Conventions); the rest are planned.
+Status: catalog. Twelve features shipped so far (Tier 1 #1, #1b, #2, #3, #3b, #4, #4b, #4c,
+#4d, Tier 2 #6, and Tier 3 #10b, #12b, see Conventions); the rest are planned.
 
 Purpose: a list of adversarial behaviors we could build into a test-only "deathstar"
 Lodestar build to stress the gloas (ePBS) fork on a devnet, find consensus
@@ -88,6 +88,8 @@ the PTC deadline before attesting instead of attesting as soon as the payload is
 available; binary, default false). Eleventh:
 `--adversarial.fork.envelopeOnNextForkTopic=before|instead` (Tier 3 #12b, gossip own
 envelopes on the topic of the next fork with the types of that fork; default off).
+Twelfth: `--adversarial.ptc.vote=flip|silent` (Tier 1 #3, as a PTC member vote the
+opposite of what was observed or do not vote; default off).
 
 Log lines that differ from the scheme in 4:
 
@@ -256,15 +258,22 @@ exercises the race where PTC members vote before the envelope arrives.
 
 ### 3. Dishonest PTC voting
 
-When acting as a PTC member, set `payloadPresent` and/or `blobDataAvailable` to
-the opposite of what was actually observed.
+Implemented as the validator-client flag `--adversarial.ptc.vote=flip|silent`. `flip` sets
+both `payloadPresent` and `blobDataAvailable` to the opposite of what the own beacon node
+reports, `silent` does not sign a vote at all. Without a block in the slot there is nothing
+to vote on and both modes are honest. A key signs one vote per slot at most.
 
-- Injection point: override the attestation data flags in
-  `packages/validator/src/services/ptc.ts` before signing.
-- Effect: with enough malicious PTC weight (>50 percent) this flips
-  `shouldExtendPayload`, forcing FULL when the payload was withheld or EMPTY when
-  it was present. Direct control of head selection via
-  `protoArray.shouldExtendPayload` and `getPayloadStatusTiebreaker`.
+- Injection point: `runPtcTasks` in `packages/validator/src/services/ptc.ts`, before
+  signing. The time of the vote does not change, combine it with #3b for a late vote.
+- Effect: with enough malicious PTC seats this flips `shouldExtendPayload` and
+  `shouldBuildOnFull`, forcing EMPTY when the payload was present or FULL when it was late.
+  A withheld payload can not become FULL, no node has it.
+- What the attacker may win depends on its seats and not on its validators: a validator can
+  have several seats of a PTC. If all other votes are honest and in time, the next proposer
+  builds on EMPTY only if more than half of the seats say no. To overrule a proposer that
+  builds on EMPTY anyway, more than half of the seats have to say yes, from Izar on with a
+  margin over the no votes of `PROPOSER_SCORE_BOOST` percent of the seats.
+- No mode sends different votes to different peers. That needs two votes of one validator.
 
 ### 3b. PTC attestation at the deadline
 

@@ -66,6 +66,7 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     "adversarial.delay.executionPayload"?: boolean;
     "adversarial.delay.executionPayloadBps"?: number;
     "adversarial.ptc.attestAtDeadline"?: boolean;
+    "adversarial.ptc.vote"?: "flip" | "silent";
 
     importKeystores?: string[];
     importKeystoresPassword?: string;
@@ -423,6 +424,16 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     description:
       "ADVERSARIAL (devnet test only): submit payload attestations at the PTC deadline instead of as soon as the payload is available, emulating clients that attest at the deadline",
     default: false,
+    group: "adversarial",
+  },
+
+  "adversarial.ptc.vote": {
+    hidden: true,
+    type: "string",
+    choices: ["flip", "silent"],
+    description:
+      "ADVERSARIAL (devnet test only): as a PTC member, vote the opposite of what was observed or do not vote at all",
+    defaultDescription: "off",
     group: "adversarial",
   },
 
