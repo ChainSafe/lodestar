@@ -43,10 +43,11 @@ pub const Node = struct {
         };
         const record = try adapter.build(&key, 1, &local, &options.fork);
         const now = d.driver.monotonicMilliseconds(io);
-        try self.owner.initBound(std.testing.allocator, io, sockets, &key, &record, &options.fork, options.bootstrap, now, options.discovery, .{
+        try self.owner.initBound(std.testing.allocator, io, sockets, &key, &record, &options.fork, now, options.discovery, .{
             .session_capacity = 8,
             .call_capacity = 8,
             .address_votes = options.address_votes,
+            .bootnodes = options.bootstrap,
         });
         self.transport = &self.owner.transport;
     }

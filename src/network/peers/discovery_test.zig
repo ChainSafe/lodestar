@@ -30,7 +30,7 @@ test "peer discovery seeds the configured list without claiming reachability or 
     defer if (sockets_owned) sockets.close(io);
     const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{1}));
     const local_record = try d.identity.enr.Record.initTrusted(&key, 1, sockets.localAddress());
-    try owner.initBound(std.testing.allocator, io, sockets, &key, &local_record, &context, &records, now, .{}, .{ .session_capacity = 8, .call_capacity = 8 });
+    try owner.initBound(std.testing.allocator, io, sockets, &key, &local_record, &context, now, .{}, .{ .session_capacity = 8, .call_capacity = 8, .bootnodes = &records });
     sockets_owned = false;
     defer owner.deinit(io);
     const controller = &owner;
@@ -874,7 +874,7 @@ fn constructOwner(allocator: std.mem.Allocator) !void {
     const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{119}));
     const record = try d.identity.enr.Record.initTrusted(&key, 1, sockets.localAddress());
     var owner: discovery.Discovery = undefined;
-    try owner.initBound(allocator, io, sockets, &key, &record, &context, &.{record}, 0, .{}, .{ .session_capacity = 8, .call_capacity = 8 });
+    try owner.initBound(allocator, io, sockets, &key, &record, &context, 0, .{}, .{ .session_capacity = 8, .call_capacity = 8, .bootnodes = &.{record} });
     sockets_owned = false;
     defer owner.deinit(io);
     try owner.request(.{ .general = true });
@@ -890,10 +890,10 @@ test "peer discovery validates complete bootstrap list before taking sockets" {
     const record = try d.identity.enr.Record.initTrusted(&key, 1, sockets.localAddress());
     const no_endpoint = try adapter.build(&key, 1, &.{ .fork = .{ .digest = context.digest, .next_version = @splat(0), .next_epoch = 0 } }, &context);
     var owner: discovery.Discovery = undefined;
-    try std.testing.expectError(error.InvalidBootstrap, owner.initBound(std.testing.allocator, io, sockets, &key, &record, &context, &.{ record, no_endpoint }, 0, .{}, .{}));
-    try std.testing.expectError(error.InvalidOptions, owner.initBound(std.testing.allocator, io, sockets, &key, &record, &context, &.{}, 0, .{ .query_interval_ms = 0 }, .{}));
+    try std.testing.expectError(error.InvalidBootnode, owner.initBound(std.testing.allocator, io, sockets, &key, &record, &context, 0, .{}, .{ .bootnodes = &.{ record, no_endpoint } }));
+    try std.testing.expectError(error.InvalidOptions, owner.initBound(std.testing.allocator, io, sockets, &key, &record, &context, 0, .{ .query_interval_ms = 0 }, .{}));
     var excess: [discovery.Discovery.bootstrap_max + 1]d.identity.enr.Record = undefined;
-    try std.testing.expectError(error.TooManyBootstraps, owner.initBound(std.testing.allocator, io, sockets, &key, &record, &context, &excess, 0, .{}, .{}));
+    try std.testing.expectError(error.TooManyBootnodes, owner.initBound(std.testing.allocator, io, sockets, &key, &record, &context, 0, .{}, .{ .bootnodes = &excess }));
 }
 
 test "peer discovery prepares its advertisement before replacing local state" {
