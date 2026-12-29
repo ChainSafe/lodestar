@@ -761,9 +761,9 @@ export class ValidatorStore {
 
     this.assertDoppelgangerSafe(pubkey);
 
-    const pubkeyHex = toPubkeyHex(pubkey);
-    const signer = this.validators.get(pubkeyHex)?.signer;
-    if (signer?.type !== SignerType.Local) {
+    // A remote signer has its own slashing protection
+    const signer = this.validators.get(toPubkeyHex(pubkey))?.signer;
+    if (signer === undefined || signer.type === SignerType.Remote) {
       throw Error("ADVERSARIAL: Proposer equivocation requires a local signer");
     }
 
@@ -777,7 +777,11 @@ export class ValidatorStore {
       signingRoot: toRootHex(signingRoot),
     });
 
-    return {message: block, signature: signer.secretKey.sign(signingRoot).toBytes()} as SignedBeaconBlock<ForkAll>;
+    const signableMessage: SignableMessage = {type: SignableMessageType.BLOCK_V2, data: block as BeaconBlock};
+    return {
+      message: block,
+      signature: await this.getSignature(pubkey, signingRoot, block.slot, signableMessage),
+    } as SignedBeaconBlock<ForkAll>;
   }
 
   async signExecutionPayloadEnvelope(

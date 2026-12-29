@@ -157,6 +157,27 @@ describe("ValidatorStore with XMSS keys", () => {
     expect(xmssVerify(xmssPubkey, xmssMessage(ptcSigningRoot), message.signature)).toBe(true);
   });
 
+  it("signs an equivocating block at its own leaf", async () => {
+    const store = await initStore();
+    const config = createBeaconConfig(izarAtGenesis, Buffer.alloc(32, 0xdd));
+    const domain = config.getDomain(slot, DOMAIN_BEACON_PROPOSER);
+    const [block, sibling] = [1, 2].map((byte) => {
+      const value = ssz.izar.BeaconBlock.defaultValue();
+      value.slot = slot;
+      value.body.graffiti = Buffer.alloc(32, byte);
+      return value;
+    });
+
+    const signedSibling = await store.signBlockForEquivocation(pubkey, sibling, slot);
+    const signedBlock = await store.signBlock(pubkey, block, slot);
+
+    for (const {message, signature} of [signedSibling, signedBlock]) {
+      const signingRoot = computeSigningRoot(ssz.izar.BeaconBlock, message as izar.BeaconBlock, domain);
+      expect(xmssVerify(xmssPubkey, xmssMessage(signingRoot), signature)).toBe(true);
+    }
+    expect(await leafStore.nextLeaf(xmssPubkey, 0, 63)).toBe(3);
+  });
+
   it("reveals the VRF proof of the slot as the RANDAO reveal", async () => {
     const store = await initStore();
     const proof = store.getVrfProof(pubkey, slot);
