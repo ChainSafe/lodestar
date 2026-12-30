@@ -211,10 +211,19 @@ export class PersistedKeysBackend implements IPersistedKeysBackend {
 
   /** Returns true if it was actually deleted */
   deleteRemoteKey(pubkey: PubkeyHex): boolean {
-    const {definitionFilepath} = this.getDefinitionPaths(pubkey);
+    const {remoteKeysDir} = this.paths;
+    if (!fs.existsSync(remoteKeysDir)) {
+      return false;
+    }
 
-    // Attempt to delete everything, retaining each status
-    return unlinkSyncMaybe(definitionFilepath);
+    const key = pubkey.toLowerCase();
+    let deleted = false;
+    for (const filename of fs.readdirSync(remoteKeysDir)) {
+      if (filename.toLowerCase() === key) {
+        deleted = unlinkSyncMaybe(this.getDefinitionPaths(filename).definitionFilepath) || deleted;
+      }
+    }
+    return deleted;
   }
 
   private getDefinitionPaths(pubkey: PubkeyHex): {definitionFilepath: string} {

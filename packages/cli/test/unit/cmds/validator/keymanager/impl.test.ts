@@ -68,9 +68,9 @@ describe("KeymanagerApi", () => {
     expect(() => JSON.stringify(response)).not.toThrow();
   });
 
-  it("imports a remote key repeated in one request once and reports the repeat as duplicate", async () => {
+  it("imports a repeated remote key only once regardless of case", async () => {
     const pubkeyA = `0x${"11".repeat(48)}` as PubkeyHex;
-    const pubkeyB = `0x${"22".repeat(48)}` as PubkeyHex;
+    const pubkeyB = `0x${"Ab".repeat(48)}`;
     const url = "http://localhost:9000";
     const signers = new Set<string>();
     const validator = {
@@ -78,7 +78,7 @@ describe("KeymanagerApi", () => {
         hasVotingPubkey: vi.fn().mockImplementation((pubkey: string) => signers.has(pubkey)),
         addSigner: vi.fn().mockImplementation(async ({pubkey}: {pubkey: string}) => {
           await new Promise((resolve) => setTimeout(resolve, 0));
-          signers.add(pubkey);
+          signers.add(pubkey.toLowerCase());
         }),
       },
     } as unknown as Validator;
@@ -90,6 +90,7 @@ describe("KeymanagerApi", () => {
         {pubkey: pubkeyA, url},
         {pubkey: pubkeyB, url},
         {pubkey: pubkeyB, url},
+        {pubkey: pubkeyB.toLowerCase(), url},
       ],
     });
 
@@ -97,8 +98,11 @@ describe("KeymanagerApi", () => {
       {status: ImportRemoteKeyStatus.imported},
       {status: ImportRemoteKeyStatus.imported},
       {status: ImportRemoteKeyStatus.duplicate},
+      {status: ImportRemoteKeyStatus.duplicate},
     ]);
+    expect(validator.validatorStore.addSigner).toHaveBeenCalledWith({type: SignerType.Remote, pubkey: pubkeyB, url});
     expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledTimes(2);
+    expect(persistedKeysBackend.writeRemoteKey).toHaveBeenCalledWith({pubkey: pubkeyB, url, persistIfDuplicate: true});
   });
 
   it("imports a repeated remote key again when the first import of it fails", async () => {
@@ -152,8 +156,6 @@ describe("KeymanagerApi", () => {
       validatorStore: {
         getSigner: (pubkey: PubkeyHex) => signers.get(pubkey),
         removeSigner: (pubkey: PubkeyHex) => signers.delete(pubkey),
-        hasVotingPubkey: (pubkey: PubkeyHex) => signers.has(pubkey),
-        votingPubkeys: () => Array.from(signers.keys()),
       },
       removeDutiesForKey: vi.fn(),
       exportInterchange,
@@ -197,30 +199,11 @@ describe("KeymanagerApi", () => {
     await expect(api.listFeeRecipient({pubkey: pubkey.toUpperCase()})).rejects.toMatchObject({statusCode: 400});
   });
 
-  it("finds a remote signer added with a mixed-case pubkey", async () => {
-    const mixedCasePubkey = `0x${"Ab".repeat(48)}`;
-    const ethaddress = `0x${"11".repeat(20)}`;
-    const recipients = new Map([[mixedCasePubkey, ethaddress]]);
-    const validator = {
-      validatorStore: {
-        hasVotingPubkey: (key: PubkeyHex) => recipients.has(key),
-        votingPubkeys: () => Array.from(recipients.keys()),
-        getFeeRecipient: (key: PubkeyHex) => recipients.get(key),
-      },
-    } as unknown as Validator;
-    const api = new KeymanagerApi(validator, {} as IPersistedKeysBackend, new AbortController().signal);
-
-    await expect(api.listFeeRecipient({pubkey: mixedCasePubkey.toLowerCase()})).resolves.toEqual({
-      data: {pubkey: mixedCasePubkey, ethaddress},
-    });
-  });
-
   it("returns 404 when deleting the builder boost factor for an unknown pubkey", async () => {
     const pubkey = `0x${"ab".repeat(48)}`;
     const validator = {
       validatorStore: {
         hasVotingPubkey: vi.fn().mockReturnValue(false),
-        votingPubkeys: () => [],
         deleteBuilderBoostFactor: vi.fn(() => {
           throw Error(`Validator pubkey ${pubkey} not known`);
         }),
@@ -262,8 +245,6 @@ describe("KeymanagerApi", () => {
     const validator = {
       validatorStore: {
         getSigner: vi.fn().mockReturnValue(undefined),
-        hasVotingPubkey: () => false,
-        votingPubkeys: () => [],
       },
       exportInterchange: vi.fn().mockImplementation(async (pubkeys: Uint8Array[]) => ({
         metadata: {interchange_format_version: "5", genesis_validators_root: `0x${"00".repeat(32)}`},

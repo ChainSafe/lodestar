@@ -21,7 +21,12 @@ import {
   computeStartSlotAtEpoch,
 } from "@lodestar/state-transition";
 import {bellatrix, ssz} from "@lodestar/types";
-import {ValidatorProposerConfig, ValidatorStore, defaultOptions} from "../../src/services/validatorStore.js";
+import {
+  SignerType,
+  ValidatorProposerConfig,
+  ValidatorStore,
+  defaultOptions,
+} from "../../src/services/validatorStore.js";
 import {InvalidAttestationErrorCode, InvalidBlockErrorCode} from "../../src/slashingProtection/index.js";
 import {getApiClientStub, mockApiResponse} from "../utils/apiStub.js";
 import {getMockedLogger} from "../utils/logger.js";
@@ -97,6 +102,31 @@ describe("ValidatorStore", () => {
       expect(signedBlock.message).toEqual(block);
       expect(signedBlock.signature).toHaveLength(96);
     });
+  });
+
+  it("stores a mixed-case remote signer under one lowercase voting pubkey", async () => {
+    const store = await initValidatorStore([], api);
+    const mixedCasePubkey = `0x${"Ab".repeat(48)}`;
+    const pubkey = mixedCasePubkey.toLowerCase();
+    const url = "http://localhost:9000";
+    await store.addSigner({type: SignerType.Remote, pubkey: mixedCasePubkey, url});
+    expect(store.hasVotingPubkey(pubkey)).toBe(true);
+
+    await store.addSigner({type: SignerType.Remote, pubkey, url});
+    expect(store.votingPubkeys()).toEqual([pubkey]);
+    expect(store.getRemoteSignerPubkeys(url)).toEqual([pubkey]);
+    expect(store.getSigner(pubkey)).toEqual({type: SignerType.Remote, pubkey: mixedCasePubkey, url});
+  });
+
+  it("applies proposer config keyed by a mixed-case pubkey at startup", async () => {
+    const pubkey = toHexString(pubkeys[0]);
+    const mixedCasePubkey = pubkey.replace(/[a-f]/, (c) => c.toUpperCase());
+    const store = await initValidatorStore(secretKeys, api, chainConfig, {
+      defaultConfig: {},
+      proposerConfig: {[mixedCasePubkey]: {graffiti: "configured"}},
+    });
+
+    expect(store.getGraffiti(pubkey)).toBe("configured");
   });
 
   it("Should validate graffiti,feeRecipient etc. from valProposerConfig and ValidatorStore", async () => {

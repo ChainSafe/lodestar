@@ -45,14 +45,16 @@ export function pollExternalSignerPubkeys(
       logger.debug("Local public keys stored for external signer", {url: printableUrl, count: localPubkeys.length});
 
       const localPubkeysSet = new Set(localPubkeys);
+      const externalPubkeysSet = new Set<string>();
       for (const pubkey of externalPubkeys) {
-        if (!localPubkeysSet.has(pubkey)) {
+        const key = pubkey.toLowerCase();
+        externalPubkeysSet.add(key);
+        if (!localPubkeysSet.has(key)) {
           await validatorStore.addSigner({type: SignerType.Remote, pubkey, url: externalSignerUrl});
           logger.info("Added remote signer", {pubkey, url: printableUrl});
         }
       }
 
-      const externalPubkeysSet = new Set(externalPubkeys);
       for (const pubkey of localPubkeys) {
         if (!externalPubkeysSet.has(pubkey)) {
           validatorStore.removeSigner(pubkey);
