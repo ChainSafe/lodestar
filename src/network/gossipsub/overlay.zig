@@ -570,7 +570,8 @@ pub const Overlay = struct {
         const count = self.candidates(context, topic, &candidates_buf, false, context.peers.scores.params.gossip_threshold);
         var n: usize = 0;
         for (candidates_buf[0..count]) |peer| {
-            if (self.fanoutMembers(topic).isSet(peer)) continue;
+            // Subscribed topics forward only to the mesh, so their fanout peers still need IHAVE.
+            if (!self.subscribed(topic) and self.fanoutMembers(topic).isSet(peer)) continue;
             candidates_buf[n] = peer;
             n += 1;
         }
