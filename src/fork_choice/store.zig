@@ -1852,11 +1852,14 @@ pub const Store = struct {
 
     // --- prune ------------------------------------------------------------------------
 
-    /// Drops every block other than the finalized block and its descendants and returns how many
-    /// it dropped. Block indices held by callers are invalid afterwards. Latest messages for
-    /// dropped blocks keep their slot but lose their block.
-    pub fn prune(self: *Store) !usize {
-        const finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
+    /// Drops every block other than `finalized_root` and its descendants and returns how many it
+    /// dropped. `finalized_root` is the current finalized block or an ancestor of it. Block indices
+    /// held by callers are invalid afterwards. Latest messages for dropped blocks keep their slot
+    /// but lose their block.
+    pub fn prune(self: *Store, finalized_root: Root) !usize {
+        const finalized = self.blockIndex(finalized_root) orelse return error.UnknownBlock;
+        const latest_finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
+        if (!self.isAncestor(pendingNode(latest_finalized), pendingNode(finalized))) return error.NotFinalized;
         if (finalized == 0) return 0;
         try head_mod.ensureComputed(self);
         const n = self.blocks.len;

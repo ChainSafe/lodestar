@@ -261,10 +261,10 @@ test "store tracks blocks, votes, equivocations and pruning on a two-branch chai
     try testing.expectError(error.NotSlashableAttestationData, store.onAttesterSlashing(.{ .electra = &not_slashable }));
 
     // Pruning at the anchor does nothing; finalizing `a` drops the anchor and the sibling.
-    try testing.expectEqual(@as(usize, 0), try store.prune());
+    try testing.expectEqual(@as(usize, 0), try store.prune(store.finalized_checkpoint.root));
     store.finalized_checkpoint = .{ .epoch = target.epoch, .root = a.root };
     store.justified_checkpoint = store.finalized_checkpoint;
-    try testing.expectEqual(@as(usize, 2), try store.prune());
+    try testing.expectEqual(@as(usize, 2), try store.prune(store.finalized_checkpoint.root));
     try testing.expectEqual(@as(usize, 2), store.blockCount());
     try testing.expectEqual(@as(?u32, 0), store.blockIndex(a.root));
     try testing.expectEqual(@as(?u32, 1), store.blockIndex(b.root));
@@ -464,7 +464,7 @@ test "getHead keeps incremental vote weights equal to a full recount" {
             finalized_root[8] = 1;
             const finalized: Checkpoint = .{ .epoch = 1, .root = finalized_root };
             try store.updateCheckpoints(.{ .epoch = epoch + 2, .root = finalized_root }, finalized);
-            try testing.expect(try store.prune() > 0);
+            try testing.expect(try store.prune(store.finalized_checkpoint.root) > 0);
             branches = 1;
             try expectVoteWeightsMatchRecount(&store);
 
@@ -1555,7 +1555,7 @@ test "onPayloadValid stops at a pre-merge block and leaves the root's base" {
     try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
     store.finalized_checkpoint = .{ .epoch = 1, .root = tagRoot(0x20) };
     store.justified_checkpoint = store.finalized_checkpoint;
-    try testing.expectEqual(@as(usize, 1), try store.prune());
+    try testing.expectEqual(@as(usize, 1), try store.prune(store.finalized_checkpoint.root));
     try testing.expectEqual(ExecutionStatus.syncing, store.root_base_status);
 
     try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 2));
@@ -1637,12 +1637,34 @@ test "onPayloadInvalid finds a latest valid hash at the payload the root builds 
     try pruned.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2, .fork = .gloas, .bid_parent = 0x20 }));
     pruned.finalized_checkpoint = .{ .epoch = 1, .root = tagRoot(0x30) };
     pruned.justified_checkpoint = pruned.finalized_checkpoint;
-    try testing.expectEqual(@as(usize, 2), try pruned.prune());
+    try testing.expectEqual(@as(usize, 2), try pruned.prune(pruned.finalized_checkpoint.root));
     try pruned.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x30, .slot = preset.SLOTS_PER_EPOCH + 1, .fork = .gloas, .bid_parent = 0x20 }));
     try pruned.onExecutionPayloadEnvelope(tagRoot(0x40), .syncing);
     try testing.expectEqual(VerdictResult.applied, try pruned.onPayloadInvalid(tagRoot(0x40), tagHash(0x40), tagHash(0x20), .child_payload));
     try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&pruned, 0x40));
     try testing.expectEqual(ExecutionStatus.syncing, try pruned.executionStatus(pendingOf(&pruned, 0x40)));
+}
+
+test "prune to an older finalized block keeps the later ones" {
+    const config = gloasConfig();
+    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas });
+    var store = try Store.initFromSummary(testing.allocator, &config, 0, anchor, 0, Provider.stateProvider());
+    defer store.deinit();
+    try store.onTick(store.slotStartMs(4 * preset.SLOTS_PER_EPOCH));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 2, .parent = 1, .slot = preset.SLOTS_PER_EPOCH, .fork = .gloas }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 3, .parent = 2, .slot = 2 * preset.SLOTS_PER_EPOCH, .fork = .gloas }));
+    try store.onBlockSummary(optimisticSummary(.{ .tag = 4, .parent = 3, .slot = 2 * preset.SLOTS_PER_EPOCH + 1, .fork = .gloas }));
+    const finalized: Checkpoint = .{ .epoch = 2, .root = tagRoot(3) };
+    try store.updateCheckpoints(finalized, finalized);
+
+    try testing.expectError(error.UnknownBlock, store.prune(tagRoot(9)));
+    try testing.expectError(error.NotFinalized, store.prune(tagRoot(4)));
+    try testing.expectEqual(@as(usize, 1), try store.prune(tagRoot(2)));
+    try testing.expectEqual(@as(?store_mod.BlockIndex, 0), store.blockIndex(tagRoot(2)));
+    try testing.expect(store.hasBlock(tagRoot(3)));
+    try testing.expectEqual(@as(usize, 1), try store.prune(tagRoot(3)));
+    try testing.expectEqual(@as(?store_mod.BlockIndex, 0), store.blockIndex(tagRoot(3)));
+    try testing.expect(store.hasBlock(tagRoot(4)));
 }
 
 test "prune drops payloads no kept block delivers" {
@@ -1653,7 +1675,7 @@ test "prune drops payloads no kept block delivers" {
 
     store.finalized_checkpoint = .{ .epoch = 1, .root = tagRoot(0x20) };
     store.justified_checkpoint = store.finalized_checkpoint;
-    try testing.expectEqual(@as(usize, 3), try store.prune());
+    try testing.expectEqual(@as(usize, 3), try store.prune(store.finalized_checkpoint.root));
     try testing.expectEqual(@as(usize, 2), store.payloads.len);
     try expectPayloadsConsistent(&store);
     try testing.expectEqual(VerdictResult.unknown_lvh, store.onPayloadValid(tagHash(1)));
@@ -1776,7 +1798,7 @@ test "onTick applies queued votes once their slot is past" {
     try store.onAttestation(.{ .electra = &vote_3 }, false);
     store.finalized_checkpoint = .{ .epoch = 0, .root = tagRoot(0x30) };
     store.justified_checkpoint = store.finalized_checkpoint;
-    try testing.expectEqual(@as(usize, 2), try store.prune());
+    try testing.expectEqual(@as(usize, 2), try store.prune(store.finalized_checkpoint.root));
     try store.onTick(store.slotStartMs(7));
     try testing.expectEqual(NO_BLOCK, store.latestMessage(3).?.block);
     try testing.expectEqual(@as(u64, 6), store.latestMessage(3).?.slot);
@@ -1807,7 +1829,7 @@ test "a queued vote for a block pruned before the drain takes the weight off the
     try store.onAttestation(.{ .electra = &vote_epoch_1 }, false);
     store.finalized_checkpoint = .{ .epoch = 0, .root = tagRoot(0x30) };
     store.justified_checkpoint = store.finalized_checkpoint;
-    try testing.expectEqual(@as(usize, 2), try store.prune());
+    try testing.expectEqual(@as(usize, 2), try store.prune(store.finalized_checkpoint.root));
     try testing.expectEqual(store.blockIndex(tagRoot(0x40)).?, (try store.getHead()).block);
 
     try store.onTick(store.slotStartMs(preset.SLOTS_PER_EPOCH + 1));
@@ -1929,7 +1951,7 @@ test "prune keeps the status a Gloas root inherited from dropped ancestors" {
 
     store.finalized_checkpoint = .{ .epoch = 0, .root = tagRoot(0x30) };
     store.justified_checkpoint = store.finalized_checkpoint;
-    try testing.expectEqual(@as(usize, 2), try store.prune());
+    try testing.expectEqual(@as(usize, 2), try store.prune(store.finalized_checkpoint.root));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x30)));
     try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x40)));
     try testing.expect(try store.isOptimistic(pendingOf(&store, 0x40)));
@@ -1971,7 +1993,7 @@ test "initFromUnfinalizedSummary keeps the state's checkpoints and lets the anch
     try testing.expectEqual(unfinalized_finalized, store.finalized_checkpoint);
     try testing.expectEqual(unfinalized_anchor_slot, store.currentSlot());
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
-    try testing.expectEqual(@as(usize, 0), try store.prune());
+    try testing.expectEqual(@as(usize, 0), try store.prune(store.finalized_checkpoint.root));
 
     // A sibling of the anchor takes the head once it has the votes: the anchor is not final.
     try store.onTick(store.slotStartMs(unfinalized_anchor_slot + 2));
@@ -1996,7 +2018,7 @@ test "initFromUnfinalizedSummary keeps the state's checkpoints and lets the anch
     finalizing.unrealized_finalized_checkpoint = finalizing.finalized_checkpoint;
     try store.onBlockSummary(finalizing);
     try testing.expectEqual(unfinalized_justified, store.finalized_checkpoint);
-    try testing.expectEqual(@as(usize, 1), try store.prune());
+    try testing.expectEqual(@as(usize, 1), try store.prune(store.finalized_checkpoint.root));
     try testing.expectEqual(@as(?store_mod.BlockIndex, 0), store.blockIndex(unfinalized_justified.root));
     try testing.expectEqual(pendingOf(&store, 0x22), try store.getHead());
 }
@@ -2120,7 +2142,7 @@ test "onPayloadInvalid does not reach an unfinalized anchor's ancestors when the
     finalizing.finalized_checkpoint = unfinalized_justified;
     finalizing.unrealized_finalized_checkpoint = unfinalized_justified;
     try store.onBlockSummary(finalizing);
-    try testing.expectEqual(@as(usize, 1), try store.prune());
+    try testing.expectEqual(@as(usize, 1), try store.prune(store.finalized_checkpoint.root));
     try testing.expectEqual(VerdictResult.unusable_lvh, try store.onPayloadInvalid(tagRoot(0x21), tagHash(0x21), ZERO, .child_payload));
     try testing.expectEqual(pendingOf(&store, 0x21), try store.getHead());
 }
@@ -2160,7 +2182,7 @@ test "onPayloadValid validates the payload an unfinalized Gloas anchor builds on
     finalizing.finalized_checkpoint = unfinalized_justified;
     finalizing.unrealized_finalized_checkpoint = unfinalized_justified;
     try pruned.onBlockSummary(finalizing);
-    try testing.expectEqual(@as(usize, 1), try pruned.prune());
+    try testing.expectEqual(@as(usize, 1), try pruned.prune(pruned.finalized_checkpoint.root));
     try testing.expectEqual(ExecutionStatus.syncing, try pruned.executionStatus(pendingOf(&pruned, 0x20)));
     try testing.expectEqual(VerdictResult.applied, pruned.onPayloadValid(tagHash(0x0b)));
     try testing.expectEqual(ExecutionStatus.valid, try pruned.executionStatus(pendingOf(&pruned, 0x20)));
