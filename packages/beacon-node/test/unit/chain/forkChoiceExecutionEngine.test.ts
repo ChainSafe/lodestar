@@ -142,14 +142,15 @@ describe("ForkChoiceExecutionEngine", () => {
       expect(recomputeHeadAfterELInvalidResponse).toHaveBeenCalledOnce();
     });
 
-    it("INVALID on an already invalid head is a no-op", async () => {
+    it("INVALID on an already invalid head still reaches fork choice", async () => {
       const {engine, validateLatestHash, recomputeHeadAfterELInvalidResponse} = setup(
         ExecutionStatus.Invalid,
         fcuResult(ExecutionPayloadStatus.INVALID, latestValidHash)
       );
+      validateLatestHash.mockReturnValue({applied: false, reason: LVHNotAppliedReason.AlreadyApplied});
 
       expect(await notifyFcu(engine)).toBeNull();
-      expect(validateLatestHash).not.toHaveBeenCalled();
+      expect(validateLatestHash).toHaveBeenCalledWith(invalidLvh);
       expect(recomputeHeadAfterELInvalidResponse).not.toHaveBeenCalled();
     });
 

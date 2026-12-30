@@ -3,6 +3,7 @@ import {Transfer, expose} from "@chainsafe/threads/worker";
 import {chainConfigFromJson, createBeaconConfig} from "@lodestar/config";
 import {LevelDbController} from "@lodestar/db/controller/level";
 import {getNodeLogger} from "@lodestar/logger/node";
+import {init as initNativeMetrics, scrapeMetrics as scrapeNativeMetrics} from "@lodestar/native/metrics";
 import {BeaconDb} from "../../../db/index.js";
 import {RegistryMetricCreator, collectNodeJSMetrics} from "../../../metrics/index.js";
 import {JobFnQueue} from "../../../util/queue/fnQueue.js";
@@ -40,7 +41,13 @@ if (metricsRegister) {
   const closeMetrics = collectNodeJSMetrics(metricsRegister, "lodestar_historical_state_worker_");
   abortController.signal.addEventListener("abort", closeMetrics, {once: true});
 
-  historicalStateRegenMetrics = createHistoricalStateRegenMetrics(metricsRegister);
+  if (workerData.nativeStateTransition) {
+    initNativeMetrics({historical: true});
+  }
+
+  historicalStateRegenMetrics = createHistoricalStateRegenMetrics(metricsRegister, {
+    includeStateTransitionMetrics: !workerData.nativeStateTransition,
+  });
   queueMetrics = createHistoricalStateQueueMetrics(metricsRegister);
 }
 
@@ -58,7 +65,19 @@ const api: HistoricalStateWorkerApi = {
     abortController.abort();
   },
   async scrapeMetrics() {
-    return metricsRegister?.metrics() ?? "";
+    if (!metricsRegister) {
+      return "";
+    }
+    const metrics = await metricsRegister.metrics();
+    if (!workerData.nativeStateTransition) {
+      return metrics;
+    }
+    try {
+      return [metrics, scrapeNativeMetrics()].join("\n\n");
+    } catch (e) {
+      logger.warn("Failed to scrape native state-transition metrics", {}, e as Error);
+      return metrics;
+    }
   },
   async getHistoricalState(slot) {
     historicalStateRegenMetrics?.regenRequestCount.inc();
