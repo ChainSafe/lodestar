@@ -70,6 +70,7 @@ pub const Discovery = struct {
     };
 
     allocator: std.mem.Allocator,
+    engine: d.Engine,
     transport: d.Transport,
     endpoints: advertisement.Endpoints = .{},
     quic_ports: [2]?u16 = .{ null, null },
@@ -122,18 +123,26 @@ pub const Discovery = struct {
     pub fn initBound(self: *Discovery, allocator: std.mem.Allocator, io: std.Io, sockets: SocketPair, key: *const d.identity.crypto.KeyPair, record: *const d.identity.enr.Record, context: *const types.ForkContext, now_ms: u64, options: Options, engine_config: d.Engine.Config) !void {
         try context.validate();
         if (options.query_interval_ms == 0 or options.query_interval_ms > 86_400_000 or options.local_retry_ms == 0 or options.local_retry_ms > 86_400_000) return error.InvalidOptions;
-        self.* = .{ .allocator = allocator, .transport = undefined, .context = context.*, .options = options, .query_due_ms = now_ms };
-        try self.transport.init(allocator, io, sockets, key.*, record.*, engine_config);
+        self.* = .{ .allocator = allocator, .engine = undefined, .transport = undefined, .context = context.*, .options = options, .query_due_ms = now_ms };
+        var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
+        defer std.crypto.secureZero(u8, &seed);
+        try std.Io.randomSecure(io, &seed);
+        var config = engine_config;
+        if (engine_config.ip_mode) |mode| std.debug.assert(sockets.mode() == .dual or sockets.mode() == mode);
+        config.ip_mode = engine_config.ip_mode orelse sockets.mode();
+        try self.engine.init(allocator, key.*, record.*, config, &seed);
+        self.transport.init(&self.engine, sockets);
     }
 
     pub fn deinit(self: *Discovery, io: std.Io) void {
         self.shutdown();
-        self.transport.deinit(self.allocator, io);
+        self.transport.deinit(io);
+        self.engine.deinit(self.allocator);
         self.* = undefined;
     }
 
     pub fn localRecord(self: *const Discovery) *const d.identity.enr.Record {
-        return self.transport.engine.localRecord();
+        return self.engine.localRecord();
     }
 
     /// The caller has validated the endpoints and fork context. Null keeps the current ENR.
@@ -141,7 +150,7 @@ pub const Discovery = struct {
         if (self.stopped) return error.Stopped;
         try validateEndpointFamilies(endpoints, self.quic_bound, &self.transport.sockets);
         return if (announcement) |local|
-            try adapter.build(&self.transport.engine.channel.local_key, try adapter.nextSequence(self.localRecord().sequence), local, context)
+            try adapter.build(&self.engine.channel.local_key, try adapter.nextSequence(self.localRecord().sequence), local, context)
         else
             null;
     }
@@ -149,9 +158,9 @@ pub const Discovery = struct {
     /// Install only a record prepared by this owner without intervening state changes.
     pub fn advertise(self: *Discovery, record: ?*const d.identity.enr.Record, endpoints: advertisement.Endpoints, context: *const types.ForkContext) void {
         std.debug.assert(!self.stopped);
-        if (record) |value| self.transport.engine.channel.updateLocalRecord(value) catch unreachable;
+        if (record) |value| self.engine.channel.updateLocalRecord(value) catch unreachable;
         self.endpoints = endpoints;
-        if (!std.mem.eql(u8, &self.context.digest, &context.digest)) _ = self.transport.cancelLookup();
+        if (!std.mem.eql(u8, &self.context.digest, &context.digest)) _ = self.engine.cancelLookup();
         self.context = context.*;
     }
 
@@ -177,13 +186,13 @@ pub const Discovery = struct {
         if (self.stopped) return error.Stopped;
         if (demand.syncnets & 0xf0 != 0) return error.InvalidDemand;
         self.demand = demand;
-        if (!demand.active()) _ = self.transport.cancelLookup();
+        if (!demand.active()) _ = self.engine.cancelLookup();
     }
 
     pub fn schedule(self: *const Discovery) types_mod.Schedule {
         if (self.stopped) return .{};
-        var next = self.transport.engine.nextDeadlineMs();
-        if (self.transport.engine.lookup == null and self.demand.active()) next = @min(next, self.query_due_ms);
+        var next = self.engine.nextDeadlineMs();
+        if (self.engine.lookup == null and self.demand.active()) next = @min(next, self.query_due_ms);
         return .{ .deadline = time.optionalMilliseconds(next) };
     }
 
@@ -191,7 +200,7 @@ pub const Discovery = struct {
     pub fn advance(self: *Discovery, io: std.Io, now_ms: u64, ready: *[2]bool, out: []adapter.Candidate) Error!Result {
         if (self.stopped) return error.Stopped;
         var start_failure: ?Failure = null;
-        if (self.demand.active() and self.transport.engine.lookup == null and now_ms >= self.query_due_ms) {
+        if (self.demand.active() and self.engine.lookup == null and now_ms >= self.query_due_ms) {
             self.startLookup(io, now_ms) catch |err| {
                 start_failure = .{ .cause = err, .stage = .outbound };
                 self.query_due_ms = now_ms +| self.options.local_retry_ms;
@@ -235,7 +244,7 @@ pub const Discovery = struct {
 
     pub fn shutdown(self: *Discovery) void {
         if (self.stopped) return;
-        _ = self.transport.cancelLookup();
+        _ = self.engine.cancelLookup();
         self.demand = .{};
         self.stopped = true;
     }
@@ -243,7 +252,7 @@ pub const Discovery = struct {
     fn startLookup(self: *Discovery, io: std.Io, now_ms: u64) Error!void {
         var target: d.types.NodeId = undefined;
         try std.Io.randomSecure(io, &target);
-        const seeds = try self.transport.startLookup(target, .{ .context = &self.context, .matches = matchesNetwork }, queries_max);
+        const seeds = try self.engine.startLookup(target, .{ .context = &self.context, .matches = matchesNetwork }, queries_max);
         // No seeds means no walk was started and no completion will arrive.
         if (seeds == 0) return self.scheduleNext(now_ms, true);
         self.query_due_ms = now_ms +| self.options.query_interval_ms;
@@ -268,7 +277,7 @@ pub const Discovery = struct {
                 if (record.sequence > responder.sequence and std.mem.eql(u8, &record.node_id, &response.peer.node_id)) responder = record;
             }
             // Revalidation may have refreshed routing after the lookup took its snapshot.
-            const resident = self.transport.engine.routing.get(&response.peer.node_id);
+            const resident = self.engine.routing.get(&response.peer.node_id);
             if (resident) |node| {
                 if (node.record.sequence > responder.sequence) responder = &node.record;
             }
@@ -276,7 +285,7 @@ pub const Discovery = struct {
         }
         for (response.node_records) |*record| {
             if (std.mem.eql(u8, &record.node_id, &response.peer.node_id) or
-                std.mem.eql(u8, &record.node_id, &self.transport.engine.localRecord().node_id)) continue;
+                std.mem.eql(u8, &record.node_id, &self.engine.localRecord().node_id)) continue;
             self.publish(record, response.peer.address, out, result);
         }
     }

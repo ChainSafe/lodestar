@@ -210,7 +210,7 @@ fn referralCase(rejection: ?discovery.Discovery.Rejection, custody_only: bool) !
     _ = try a.transport.engine.routing.upsertVerified(&b_peer, b.transport.engine.localRecord(), now);
     const controller = &a.owner;
     try controller.request(if (rejection == .demand) .{ .syncnets = 1 } else if (custody_only) .{ .custody = true } else .{ .general = true });
-    try std.testing.expectEqual(@as(usize, 1), try a.transport.startLookup(c_peer.node_id, null, null));
+    try std.testing.expectEqual(@as(usize, 1), try a.transport.engine.startLookup(c_peer.node_id, null, null));
     var output: [16]adapter.Candidate = undefined;
     var found: ?adapter.Candidate = null;
     for (0..100) |_| {
@@ -258,7 +258,7 @@ test "peer discovery prefers the revalidated responder ENR over a stale lookup s
     remote.owner.advertise(&updated, endpoints, &context);
     try local.owner.request(.{ .general = true });
 
-    const engine = &local.transport.engine;
+    const engine = local.transport.engine;
     const no_quic = @backingInt(discovery.Discovery.Rejection.no_quic);
     var output: [1]adapter.Candidate = undefined;
     var revalidated = false;
@@ -300,7 +300,7 @@ test "peer discovery publishes authenticated lookup responders outside a full ro
     const controller = &a.owner;
     try controller.request(.{ .general = true });
     // Let the lookup retain its seed while the routing table evicts and replaces it.
-    const engine = &a.transport.engine;
+    const engine = a.transport.engine;
     for (&engine.revalidation.schedules) |*schedule| schedule.due_ms = now + 1_000;
     var output: [1]adapter.Candidate = undefined;
     const started = try support.advance(controller, io, now, &output);
@@ -879,6 +879,26 @@ fn constructOwner(allocator: std.mem.Allocator) !void {
     defer owner.deinit(io);
     try owner.request(.{ .general = true });
     _ = try support.advance(&owner, io, 0, &.{});
+}
+
+test "peer discovery seeds once and leaves sockets with the caller if seeding fails" {
+    var network: Network = .{};
+    const io = network.io();
+    var sockets = try SocketPair.bind(io, .{ .ip4 = .loopback(0) });
+    var sockets_owned = true;
+    defer if (sockets_owned) sockets.close(io);
+    const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{121}));
+    const record = try d.identity.enr.Record.initTrusted(&key, 1, sockets.localAddress());
+    var owner: discovery.Discovery = undefined;
+    var failure: fault_io = .{ .base = io, .entropy = .{} };
+    try std.testing.expectError(error.EntropyUnavailable, owner.initBound(std.testing.allocator, failure.io(), sockets, &key, &record, &context, 0, .{}, .{}));
+    try std.testing.expectEqual(@as(usize, 1), failure.entropy_calls);
+    try std.testing.expect(network.sockets[0].address != null);
+    var success: fault_io = .{ .base = io };
+    try owner.initBound(std.testing.allocator, success.io(), sockets, &key, &record, &context, 0, .{}, .{});
+    sockets_owned = false;
+    defer owner.deinit(io);
+    try std.testing.expectEqual(@as(usize, 1), success.entropy_calls);
 }
 
 test "peer discovery validates complete bootstrap list before taking sockets" {
