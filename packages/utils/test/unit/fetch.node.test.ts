@@ -97,7 +97,7 @@ describe("FetchError", () => {
       url: `http://${secret}@localhost:${port}${secretPath}`,
       errorType: "unknown",
       errorCode: "ERR_UNKNOWN",
-      errorMessage: `Request to http://localhost:${port} failed, reason: URL is invalid or includes credentials`,
+      errorMessage: `Request to http://localhost:${port} failed, reason: URL includes credentials`,
       expectCause: false,
     },
     {
@@ -105,7 +105,7 @@ describe("FetchError", () => {
       url: `http://:${secret}@localhost:${port}${secretPath}`,
       errorType: "unknown",
       errorCode: "ERR_UNKNOWN",
-      errorMessage: `Request to http://localhost:${port} failed, reason: URL is invalid or includes credentials`,
+      errorMessage: `Request to http://localhost:${port} failed, reason: URL includes credentials`,
       expectCause: false,
     },
     {
@@ -166,9 +166,9 @@ describe("FetchError", () => {
         expect(err).toBeInstanceOf(FetchError);
         expect((err as FetchError).code).toBe(testCase.errorCode);
         expect((err as FetchError).type).toBe(testCase.errorType);
-        expect((err as FetchError).message).toContain(testCase.errorMessage);
+        expect((err as FetchError).message, id).toContain(testCase.errorMessage);
         // Includes the stack trace and all properties of the cause
-        expect(inspect(err)).not.toContain(secret);
+        expect(inspect(err), id).not.toContain(secret);
 
         if (testCase.expectCause) {
           expect((err as FetchError).cause).toBeInstanceOf(Error);
@@ -187,10 +187,10 @@ describe("FetchError", () => {
 
   // Browsers do not set a cause
   it("should not print an invalid URL if the error has no cause", () => {
-    const url = `http://%zz${secretPath}`;
-
-    expect(new FetchError(url, new TypeError(`Failed to parse URL from ${url}`)).message).toBe(
-      "Request to invalid URL failed, reason: URL is invalid or includes credentials"
-    );
+    for (const url of [`http://%zz${secretPath}`, `localhost:${port}${secretPath}`]) {
+      expect(new FetchError(url, new TypeError(`Failed to parse URL from ${url}`)).message, url).toBe(
+        "Failed to parse URL"
+      );
+    }
   });
 });

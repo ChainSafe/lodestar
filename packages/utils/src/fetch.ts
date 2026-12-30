@@ -1,3 +1,5 @@
+import {toPrintableUrl} from "./url.js";
+
 /**
  * Native fetch with transparent and consistent error handling
  *
@@ -29,9 +31,7 @@ export class FetchError extends Error {
   cause?: FetchErrorCause;
 
   constructor(url: string | URL, e: unknown) {
-    const parsedUrl = URL.parse(url);
-    // Same as `toPrintableUrl` but also works for invalid URLs and unknown schemes, which have `null` as origin
-    const printableUrl = parsedUrl?.host ? `${parsedUrl.protocol}//${parsedUrl.host}` : "invalid URL";
+    const printableUrl = toPrintableUrl(url.toString());
 
     if (isNativeFetchFailedError(e)) {
       super(`Request to ${printableUrl} failed, reason: ${e.cause.message}`);
@@ -54,12 +54,14 @@ export class FetchError extends Error {
       this.code = "ERR_TIMEOUT";
     } else {
       // If fetch rejects the URL itself, e.message contains the full URL
-      const hasValidUrl = parsedUrl?.username === "" && parsedUrl.password === "";
-      super(
-        hasValidUrl
-          ? (e as Error).message
-          : `Request to ${printableUrl} failed, reason: URL is invalid or includes credentials`
-      );
+      const parsedUrl = URL.parse(url);
+      if (!parsedUrl?.host) {
+        super("Failed to parse URL");
+      } else if (parsedUrl.username || parsedUrl.password) {
+        super(`Request to ${printableUrl} failed, reason: URL includes credentials`);
+      } else {
+        super((e as Error).message);
+      }
       this.type = "unknown";
       this.code = "ERR_UNKNOWN";
     }
@@ -67,12 +69,10 @@ export class FetchError extends Error {
   }
 }
 
-/**
- * Errors thrown by `new URL()` contain the full URL as `input` and `base`
- */
+// Errors thrown by `new URL()` contain the full URL as `input` and `base`
 function removeUrl<T extends FetchErrorCause>(cause: T): T {
   delete cause.input;
-  delete (cause as {base?: unknown}).base;
+  delete cause.base;
   return cause;
 }
 
@@ -133,6 +133,7 @@ type NativeFetchFailedError = NativeFetchError & {
 type NativeFetchInputError = NativeFetchError & {
   cause: {
     input: unknown;
+    base?: unknown;
   };
 };
 
