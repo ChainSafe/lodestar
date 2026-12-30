@@ -683,7 +683,7 @@ describe("executionStatus / lenient verdicts never cross the justified node", ()
   });
 
   it.each([LVHInvalidJudged.FromBlock, LVHInvalidJudged.ChildPayload])(
-    "invalidates everything above the justified node when the LVH is below it, judged %s",
+    "invalidates the path above the justified node when the LVH is below it, judged %s",
     (judged) => {
       const fc = setupForkChoice();
       fc.applyScoreChanges({

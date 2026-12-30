@@ -1125,8 +1125,8 @@ export class ProtoArray {
         (node.blockRoot === this.justifiedRoot && node.payloadStatus === PayloadStatus.EMPTY);
       if (conflict || justified) {
         if (!conflict) {
-          // The LVH is older than the justified node, it still covers every payload built on that node. Gloas nodes that
-          // inherit the justified node's payload keep its status
+          // The LVH is older than the justified node, it still covers every payload between that node and the from node.
+          // Gloas nodes that inherit the justified node's payload keep its status
           latestValidHashIndex = payloadTopIndex;
         } else if (judged === LVHInvalidJudged.FromBlock) {
           // The LVH is unusable: invalidate only the judged payload, but never cross this node
