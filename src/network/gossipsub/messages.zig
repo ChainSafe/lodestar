@@ -165,9 +165,7 @@ pub const Messages = struct {
     }
 
     pub fn pendingValidations(self: *const Messages) usize {
-        var result: usize = 0;
-        for (self.validation.entries) |*entry| result += @intFromBool(entry.state == .pending);
-        return result;
+        return self.validation.pending_entries.len;
     }
 
     pub fn validationCapacity(self: *const Messages) usize {

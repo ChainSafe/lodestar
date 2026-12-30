@@ -83,7 +83,7 @@ const Layout = @import("layout.zig").Layout;
 pub const MemoryPlan = @import("layout.zig").Plan;
 
 /// Live occupancy for bounded host supervision and deterministic test baselines. This scans fixed
-/// startup capacities: peers, topics, validation entries and store entries.
+/// startup capacities: peers and topics.
 pub const ResourceSnapshot = struct {
     receive_pages: usize = 0,
     receive_page_capacity: usize = 0,
@@ -327,10 +327,11 @@ pub fn publishWithOptions(self: *Gossipsub, topic_str: []const u8, ssz: []const 
     if (recipients.count() == 0 and !options.allow_zero_peers) return error.NoPeersSubscribedToTopic;
     const clen = snappy.raw.compress(ssz, self.msg_scratch) catch return error.CompressFailed;
     const h = self.messages.publish(id, topic, match.kind, topic_str, self.msg_scratch[0..clen], now_ms, self.cycle.epoch) orelse return error.ResourceExhausted;
-    self.topic_metrics.get(topic_str).published +|= 1;
+    const counts = self.topic_metrics.get(topic_str);
+    counts.published +|= 1;
     _ = self.recovery.resolve(&self.peers, id);
     const result = self.deliver(&recipients, h, null, now_ms);
-    self.topic_metrics.get(topic_str).published_bytes +|= @as(u64, result.queued) * @as(u64, clen);
+    counts.published_bytes +|= @as(u64, result.queued) * @as(u64, clen);
     return result;
 }
 
@@ -349,7 +350,8 @@ pub fn report(self: *Gossipsub, handle: ValidationHandle, verdict: Verdict, now:
             if (trace.selected(topic.name.kind, applied.id)) std.log.scoped(.network_gossip_trace).info("validation message_id={x} kind={s} verdict={s} admitted_ms={d}", .{ applied.id, @tagName(topic.name.kind), @tagName(applied.verdict), applied.admitted_ms });
         };
         if (applied.forward) |forward| {
-            if (self.deliver(self.overlay.mesh(forward.topic), forward.message, forward.source, now_ms).queued > 0) self.topic_metrics.get(applied.topicString()).forwarded +|= 1;
+            const recipients = self.overlay.forwardRecipients(&self.overlayContext(now_ms), forward.topic);
+            if (self.deliver(&recipients, forward.message, forward.source, now_ms).queued > 0) self.topic_metrics.get(applied.topicString()).forwarded +|= 1;
         }
     }
     return result.outcome();
@@ -360,16 +362,11 @@ pub fn cancel(self: *Gossipsub, handle: ValidationHandle, now: Now) bool {
     return self.messages.cancel(&self.peers, handle, self.last_now_ms);
 }
 
-fn deliver(self: *Gossipsub, peers: *const sessions_mod.PeerSet, h: storage.Handle, source: ?validation_mod.PeerRef, now_ms: u64) PublishOutcome {
+fn deliver(self: *Gossipsub, recipients: *const sessions_mod.PeerSet, h: storage.Handle, source: ?validation_mod.PeerRef, now_ms: u64) PublishOutcome {
     const id = self.messages.store.get(h).?.id;
     const attribution = if (source != null) self.messages.validation.find(id, now_ms) else null;
     var result: PublishOutcome = .{};
     const origin: delivery.Origin = if (source == null) .publication else .forward;
-    var recipients = peers.*;
-    const topic = self.overlay.findTopic(self.messages.store.get(h).?.topicString()).?;
-    if (source != null) for (self.sessions.rows, 0..) |*row, peer| {
-        if (row.active and self.peers.rows[row.logical.index].direct and self.overlay.subscribers(topic).isSet(peer)) recipients.set(peer);
-    };
     var it = recipients.iterator(.{});
     next_peer: while (it.next()) |peer| {
         const index: u16 = @intCast(peer);
@@ -670,8 +667,8 @@ pub fn runTurn(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) 
     if (@import("builtin").is_test or @import("builtin").fuzz) self.checkScheduling();
 }
 
-/// Pops the sessions whose earliest deadline passed. Handling an expiry clears it or retires the
-/// session, so a key set here lies in the future and each session is popped at most once.
+/// Pops due sessions, at most as many as had a deadline on entry. A session left with another
+/// expired deadline is keyed again and can be popped more than once.
 fn expireSessions(self: *Gossipsub, router: *Router, engine: *Engine, turn: *Turn) void {
     const now_ms = turn.now.millis();
     for (0..self.sessions.deadlines.len) |_| {
@@ -698,7 +695,7 @@ pub fn finishPump(self: *Gossipsub, now: Now) void {
 /// Test builds check after every turn that the ready list holds every session that wants
 /// service, that each session off the list is keyed on its recomputed deadline, and that the
 /// connection index finds each active session.
-pub fn checkScheduling(self: *const Gossipsub) void {
+fn checkScheduling(self: *const Gossipsub) void {
     const sessions = self.sessions;
     var linked: usize = 0;
     for (sessions.rows, 0..) |*row, position| {
@@ -718,7 +715,7 @@ pub fn checkScheduling(self: *const Gossipsub) void {
 /// Test builds check after every pump that each stream a session holds routes to it, that a
 /// session off the ready list holds no inbound stream with an unread readable edge, and that a
 /// blocked out stream with queued output waits on armed write interest.
-pub fn checkRoutes(sessions: *const sessions_mod.Sessions, engine: *const Engine) void {
+fn checkRoutes(sessions: *const sessions_mod.Sessions, engine: *const Engine) void {
     for (sessions.rows, 0..) |*row, position| {
         if (!row.active) continue;
         const index: u24 = @intCast(position);

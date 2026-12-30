@@ -229,6 +229,37 @@ test "gossip policy duplicate connections preserve one logical owner and direct 
     try std.testing.expect(!g.peers.rows[g.sessions.rows[indirect.index].logical.index].direct);
 }
 
+test "gossip forwards to subscribed direct peers outside the mesh" {
+    const Origin = @import("delivery.zig").Origin;
+    const Outcome = @import("metrics.zig").Delivery.Outcome;
+    var g = try support.init(std.testing.allocator, .{ .random_seed = 1 });
+    defer g.deinit();
+    var inbox: support.Inbox = .{};
+    defer inbox.deinit();
+    inbox.attach(&g);
+    const topic = "/eth2/01020304/beacon_block/ssz_snappy";
+    try support.subscribe(&g, topic);
+    const Case = struct { direct: bool = true, subscribed: bool = true, stream: bool = true, queued: usize = 0 };
+    const cases = [_]Case{ .{}, .{ .queued = 1 }, .{ .stream = false }, .{ .subscribed = false }, .{ .direct = false } };
+    for (cases, 0..) |case, index| {
+        const conn: Handle = .{ .index = @intCast(index), .generation = 1 };
+        const peer = support.addPeer(&g, conn, .v1_2).?;
+        if (case.subscribed) _ = g.overlay.peerSubscription(&g.overlayContext(g.last_now_ms), peer.index, topic, true);
+        if (case.direct) g.markDirect(conn);
+        if (!case.stream) g.sessions.setOutbound(peer.index, .none);
+    }
+    const source = g.sessions.find(.{ .index = 0, .generation = 1 }).?;
+    try std.testing.expectEqual(@as(?usize, 1), try testMessage(&g, source, "forwarded", 1));
+    _ = g.report(inbox.last().handle, .accept, Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 0 }));
+    for (cases, 0..) |case, index| {
+        const peer = g.sessions.find(.{ .index = @intCast(index), .generation = 1 }).?;
+        try std.testing.expectEqual(case.queued, g.sessions.rows[peer].io.tx.data.count);
+    }
+    const forwarded = &g.delivery_metrics.recipients[@backingInt(Origin.forward)];
+    try std.testing.expectEqual(@as(u64, 2), forwarded[@backingInt(Outcome.selected)]);
+    try std.testing.expectEqual(@as(u64, 1), forwarded[@backingInt(Outcome.unavailable)]);
+}
+
 test "gossip policy topic expiry waits for attribution and preserves copied event window" {
     var g = try support.init(std.testing.allocator, .{ .random_seed = 1 });
     defer g.deinit();

@@ -531,6 +531,17 @@ pub const Overlay = struct {
         return result;
     }
 
+    /// Keeps direct peers without an outbound stream so that delivery can count them as unavailable.
+    pub fn forwardRecipients(self: *const Overlay, context: *const Context, topic: u16) Set {
+        var result = self.mesh(topic).*;
+        var it = self.subscribers(topic).iterator(.{});
+        while (it.next()) |index| {
+            const row = &context.sessions.rows[index];
+            if (row.active and context.peers.rows[row.logical.index].direct) result.set(index);
+        }
+        return result;
+    }
+
     fn fillPublication(self: *Overlay, context: *const Context, topic: u16, members: *Set) void {
         if (members.count() >= c.mesh_d) return;
         var candidate_peers: [c.peers_cap]u16 = undefined;
