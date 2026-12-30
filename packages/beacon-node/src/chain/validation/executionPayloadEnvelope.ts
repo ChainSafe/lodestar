@@ -288,6 +288,24 @@ async function validateExecutionPayloadEnvelope(
     });
   }
 
+  // Checked before the block hash, whose cost grows with the payload. The order of these REJECT rules is not normative.
+  // [REJECT] `signed_execution_payload_envelope.signature` is valid as verified
+  // by `verify_execution_payload_envelope_signature`.
+  const signatureSet = getExecutionPayloadEnvelopeSignatureSet(
+    chain.config,
+    blockState,
+    executionPayloadEnvelope,
+    payloadInput.proposerIndex
+  );
+
+  if (!(await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: true}))) {
+    throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
+      code: ExecutionPayloadEnvelopeErrorCode.INVALID_SIGNATURE,
+      slot: payload.slotNumber,
+      root: blockRootHex,
+    });
+  }
+
   // [REJECT] The payload's block hash is computed correctly
   const timer = chain.metrics?.gossipExecutionPayloadEnvelope.blockHashTime.startTimer();
   const computedBlockHash = computeExecutionBlockHash(
@@ -304,23 +322,6 @@ async function validateExecutionPayloadEnvelope(
       root: blockRootHex,
       blockHash: toRootHex(payload.blockHash),
       computedBlockHash: toRootHex(computedBlockHash),
-    });
-  }
-
-  // [REJECT] `signed_execution_payload_envelope.signature` is valid as verified
-  // by `verify_execution_payload_envelope_signature`.
-  const signatureSet = getExecutionPayloadEnvelopeSignatureSet(
-    chain.config,
-    blockState,
-    executionPayloadEnvelope,
-    payloadInput.proposerIndex
-  );
-
-  if (!(await chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: true}))) {
-    throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
-      code: ExecutionPayloadEnvelopeErrorCode.INVALID_SIGNATURE,
-      slot: payload.slotNumber,
-      root: blockRootHex,
     });
   }
 }
