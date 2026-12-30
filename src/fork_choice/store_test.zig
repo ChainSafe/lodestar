@@ -1526,6 +1526,23 @@ test "onPayloadInvalid invalidates down to the justified checkpoint when the lat
     }
 }
 
+test "onPayloadInvalid keeps a block built on the justified checkpoint's empty node when its own payload is invalid" {
+    const config = gloasConfig();
+    for ([_]store_mod.InvalidJudged{ .from_block, .child_payload }) |judged| {
+        var store = try bidOnlyStore(testing.allocator, &config);
+        defer store.deinit();
+        // 0x50 skips 0x30's own payload and builds on 0x20's, like the checkpoint.
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 0x50, .parent = 0x30, .slot = 3, .fork = .gloas, .bid_parent = 0x20 }));
+        try store.onExecutionPayloadEnvelope(tagRoot(0x50), .syncing);
+        store.justified_checkpoint.root = tagRoot(0x30);
+
+        try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x50), tagHash(0x50), tagHash(1), judged));
+        try testing.expectEqual(ExecutionStatus.invalid, ownStatus(&store, 0x50));
+        try testing.expectEqual(ExecutionStatus.syncing, ownStatus(&store, 0x20));
+        try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 0x50)));
+    }
+}
+
 test "onBlockSummary rejects a block delivering an invalidated payload" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;

@@ -1691,6 +1691,10 @@ pub const Store = struct {
     ///   the payload a Gloas root builds on. A zero hash reaches down through the merge block.
     /// - With a null or unknown `latest_valid_hash`, `.from_block` invalidates only the start
     ///   node's own payload and `.child_payload` changes nothing.
+    /// - It never marks a payload that the justified checkpoint builds on. If the walk meets one
+    ///   before `latest_valid_hash`, every payload between it and the start node is still marked.
+    /// - If the walk meets a payload the engine already resolved, `.from_block` marks only the
+    ///   start node's own payload and `.child_payload` changes nothing.
     pub fn onPayloadInvalid(self: *Store, from_root: Root, from_block_hash: Root, latest_valid_hash: ?Root, judged: InvalidJudged) Error!VerdictResult {
         const from = self.blockIndex(from_root) orelse return error.UnknownBlock;
         const start = self.nodeByPayloadHash(from, &from_block_hash) orelse return error.UnknownBlock;
