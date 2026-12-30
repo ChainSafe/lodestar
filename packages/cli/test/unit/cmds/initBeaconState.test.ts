@@ -345,7 +345,10 @@ describe("initBeaconState", () => {
     await init(await createDb(), {checkpointState: "https://example.com/s3cr3t/state.ssz?key=s3cr3t"}, logger);
 
     const checkpointState = "https://example.com";
-    expect(logger.info).toHaveBeenCalledWith("Loading checkpoint state", {checkpointState});
-    expect(logger.info).toHaveBeenCalledWith("Loaded checkpoint state", {checkpointState, size: expect.any(String)});
+    expect(logger.info, "loading").toHaveBeenCalledWith("Loading checkpoint state", {checkpointState});
+    expect(logger.info, "loaded").toHaveBeenCalledWith("Loaded checkpoint state", {
+      checkpointState,
+      size: expect.any(String),
+    });
   });
 });

@@ -149,8 +149,10 @@ describe("download errors", () => {
     const url = "https://example.com/s3cr3t/state.ssz?key=s3cr3t";
     const error = new Error("Failed to download file from https://example.com: 401 Unauthorized");
 
-    await expect(downloadOrLoadFile(url)).rejects.toThrow(error);
-    await expect(downloadFile(path.join(tmp.tmpdir, "lodestar-not-downloaded"), url)).rejects.toThrow(error);
+    await expect(downloadOrLoadFile(url), "downloadOrLoadFile").rejects.toThrow(error);
+    await expect(downloadFile(path.join(tmp.tmpdir, "lodestar-not-downloaded"), url), "downloadFile").rejects.toThrow(
+      error
+    );
   });
 });
 
@@ -165,7 +167,7 @@ describe("toPrintablePathOrUrl", () => {
 
   for (const {value, expected} of testCases) {
     it(value, () => {
-      expect(toPrintablePathOrUrl(value)).toBe(expected);
+      expect(toPrintablePathOrUrl(value), value).toBe(expected);
     });
   }
 });
