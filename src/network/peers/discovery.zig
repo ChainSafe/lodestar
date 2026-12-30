@@ -124,7 +124,7 @@ pub const Discovery = struct {
     pub fn initBound(self: *Discovery, allocator: std.mem.Allocator, io: std.Io, sockets: SocketPair, key: *const d.identity.crypto.KeyPair, record: *const d.identity.enr.Record, context: *const types.ForkContext, now_ms: u64, options: Options, engine_config: d.Engine.Config) !void {
         try context.validate();
         if (options.query_interval_ms == 0 or options.query_interval_ms > 86_400_000 or options.local_retry_ms == 0 or options.local_retry_ms > 86_400_000) return error.InvalidOptions;
-        self.* = .{ .allocator = allocator, .engine = undefined, .transport = undefined, .local_key = undefined, .context = context.*, .options = options, .query_due_ms = now_ms };
+        self.* = .{ .allocator = allocator, .engine = undefined, .transport = undefined, .local_key = key.*, .context = context.*, .options = options, .query_due_ms = now_ms };
         var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
         defer std.crypto.secureZero(u8, &seed);
         try std.Io.randomSecure(io, &seed);
@@ -133,7 +133,6 @@ pub const Discovery = struct {
         config.ip_mode = engine_config.ip_mode orelse sockets.mode();
         try self.engine.init(allocator, key.*, record.*, config, &seed);
         self.transport.init(&self.engine, sockets);
-        self.local_key = key.*;
     }
 
     pub fn deinit(self: *Discovery, io: std.Io) void {
