@@ -243,7 +243,7 @@ export class BeaconSync implements IBeaconSync {
     const root = toRootHex(remote.finalizedRoot);
     try {
       let reason: string | null = null;
-      // After a finality jump, finalized blocks stay in fork choice until the archiver migrates them.
+      // After a finality jump, finalized blocks stay in fork choice at least until the archiver migrates them.
       // Fork choice is pruned only after archiving, so a miss here means the db already has this range.
       const canonicalBlock = this.chain.forkChoice.getCanonicalBlockClosestLteSlot(startSlot);
       if (canonicalBlock !== null) {

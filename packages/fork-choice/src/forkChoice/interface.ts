@@ -303,9 +303,14 @@ export interface IForkChoice {
     descendantPayloadStatus: PayloadStatus
   ): boolean;
   /**
-   * Prune items up to a finalized root.
+   * Prune up to `archivedRoot`, a finalized block. The archiver must be done with its ancestors and the blocks
+   * conflicting with it.
+   *
+   * Until two slots after `archivedRoot` was finalized, it prunes to an older finalized block instead: a conflicting
+   * block of the previous slot can still prove that the proposer of a retained block equivocated. A later call
+   * prunes the rest.
    */
-  prune(finalizedRoot: RootHex): ProtoBlock[];
+  prune(archivedRoot: RootHex): ProtoBlock[];
   setPruneThreshold(threshold: number): void;
   /**
    * Iterates backwards through ancestor block summaries, starting from a block root
@@ -319,8 +324,8 @@ export interface IForkChoice {
   /**
    * Returns both ancestor and non-ancestor blocks in a single traversal.
    *
-   * `ancestors` is the raw walk and includes the previous finalized block as its last element —
-   * callers that don't want the boundary should slice it off themselves.
+   * `ancestors` is the raw walk down to the oldest retained ancestor, which `prune` can leave below the
+   * previous finalized block.
    */
   getAllAncestorAndNonAncestorBlocks(
     blockRoot: RootHex,

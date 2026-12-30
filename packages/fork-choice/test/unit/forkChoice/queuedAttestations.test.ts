@@ -66,19 +66,21 @@ describe("Forkchoice / queued attestations", () => {
   it("does not throw on the next slot if the block of a queued attestation was pruned", () => {
     const {forkChoice, protoArray, store, root1, root2} = setup();
 
-    // Attestations for the current slot are queued until the next slot
-    forkChoice.onAttestation(toAttestation(3, root1, [0]), "0xatt1");
-    forkChoice.onAttestation(toAttestation(3, root2, [1]), "0xatt2");
-
-    // Finalizing the block at slot 2 prunes genesis and the competing block at slot 1
+    // Finalizing the block at slot 2 prunes genesis and the competing block at slot 1 two slots later
     const checkpoint = {epoch: genesisEpoch, root: fromHexString(root2), rootHex: root2};
     store.justified = {...store.justified, checkpoint};
     store.finalizedCheckpoint = checkpoint;
+    forkChoice.updateTime(5);
+
+    // Attestations for the current slot are queued until the next slot
+    forkChoice.onAttestation(toAttestation(5, root1, [0]), "0xatt1");
+    forkChoice.onAttestation(toAttestation(5, root2, [1]), "0xatt2");
+
     forkChoice.setPruneThreshold(0);
     forkChoice.prune(root2);
-    expect(forkChoice.hasBlockHex(root1)).toBe(false);
+    expect(forkChoice.hasBlockHexUnsafe(root1)).toBe(false);
 
-    expect(() => forkChoice.updateTime(4)).not.toThrow();
+    expect(() => forkChoice.updateTime(6)).not.toThrow();
     expect(forkChoice.updateHead().blockRoot).toBe(root2);
     expect(protoArray.nodes.find((node) => node.blockRoot === root2)?.weight).toBeGreaterThan(0);
   });
@@ -90,15 +92,17 @@ describe("Forkchoice / queued attestations", () => {
     expect(protoArray.getNode(root2, PayloadStatus.FULL)?.weight).toBeGreaterThan(0n);
 
     const slot = 3 * SLOTS_PER_EPOCH;
-    forkChoice.updateTime(slot);
-    forkChoice.onAttestation(toAttestation(slot, root1, [0]), "0xqueued");
-
+    forkChoice.updateTime(slot - 2);
     const checkpoint = {epoch: 1, root: fromHexString(root2), rootHex: root2};
     store.justified = {...store.justified, checkpoint};
     store.finalizedCheckpoint = checkpoint;
+    forkChoice.updateTime(slot);
+    forkChoice.onAttestation(toAttestation(slot, root1, [0]), "0xqueued");
+
     if (pruneOrder === "before") forkChoice.prune(root2);
     forkChoice.updateTime(slot + 1);
     if (pruneOrder === "after") forkChoice.prune(root2);
+    expect(forkChoice.hasBlockHexUnsafe(root1)).toBe(false);
     forkChoice.updateHead();
     expect(protoArray.getNode(root2, PayloadStatus.FULL)?.weight).toBe(0n);
 
@@ -111,18 +115,20 @@ describe("Forkchoice / queued attestations", () => {
   it("does not throw on the next slot if an attestation with already validated data is queued after pruning", () => {
     const {forkChoice, store, root1, root2} = setup();
 
-    forkChoice.onAttestation(toAttestation(3, root1, [0]), "0xatt");
-
     const checkpoint = {epoch: genesisEpoch, root: fromHexString(root2), rootHex: root2};
     store.justified = {...store.justified, checkpoint};
     store.finalizedCheckpoint = checkpoint;
+    forkChoice.updateTime(5);
+    forkChoice.onAttestation(toAttestation(5, root1, [0]), "0xatt");
+
     forkChoice.setPruneThreshold(0);
     forkChoice.prune(root2);
+    expect(forkChoice.hasBlockHexUnsafe(root1)).toBe(false);
 
     // Same attestation data as above, validation is skipped and the attestation is queued again
-    forkChoice.onAttestation(toAttestation(3, root1, [1]), "0xatt");
+    forkChoice.onAttestation(toAttestation(5, root1, [1]), "0xatt");
 
-    expect(() => forkChoice.updateTime(4)).not.toThrow();
+    expect(() => forkChoice.updateTime(6)).not.toThrow();
   });
 
   it("counts eligible votes even when a later slot is first in the queue", () => {
@@ -341,14 +347,16 @@ describe("Forkchoice / queued attestations", () => {
     expect(protoArray.getNode(root2, PayloadStatus.FULL)?.weight).toBeGreaterThan(0n);
 
     const attSlot = 3 * SLOTS_PER_EPOCH;
-    forkChoice.updateTime(attSlot + 1);
-    forkChoice.onAttestation(toAttestation(attSlot, root1, [1]), "0xatt");
-
+    forkChoice.updateTime(attSlot - 1);
     const checkpoint = {epoch: 1, root: fromHexString(root2), rootHex: root2};
     store.justified = {...store.justified, checkpoint};
     store.finalizedCheckpoint = checkpoint;
+    forkChoice.updateTime(attSlot + 1);
+    forkChoice.onAttestation(toAttestation(attSlot, root1, [1]), "0xatt");
+
     forkChoice.setPruneThreshold(0);
     forkChoice.prune(root2);
+    expect(forkChoice.hasBlockHexUnsafe(root1)).toBe(false);
 
     // Same attestation data in the same slot skips validateAttestationData and takes the direct slot < currentSlot path
     expect(() => forkChoice.onAttestation(toAttestation(attSlot, root1, [0]), "0xatt")).not.toThrow();

@@ -287,7 +287,7 @@ describe("ForkChoice", () => {
     const forkChoice: ForkChoice = createForkChoice({
       slotCommitteeMembers: () => {
         try {
-          forkChoice.prune();
+          forkChoice.prune(ANCHOR);
         } catch (e) {
           reentry = e;
         }
@@ -321,7 +321,8 @@ describe("ForkChoice", () => {
 
   it("prunes to the finalized block and reports where blocks moved", () => {
     const forkChoice = createForkChoice();
-    expect(forkChoice.prune()).toBeUndefined();
+    expect(forkChoice.prune(ANCHOR)).toBeUndefined();
+    expect(() => forkChoice.prune(root(0x77))).toThrow("UnknownBlock");
 
     forkChoice.onTick(forkChoice.timeAtSlotMs(SLOTS_PER_EPOCH));
     forkChoice.onBlock(summary(0x0a, ANCHOR, 1));
@@ -335,7 +336,9 @@ describe("ForkChoice", () => {
     expect(forkChoice.isFinalizedDescendant(1)).toBe(false);
     expect(forkChoice.isFinalizedDescendant(3)).toBe(true);
 
-    const remap = forkChoice.prune();
+    expect(forkChoice.prune(finalized.root)).toBeUndefined();
+    forkChoice.onTick(forkChoice.timeAtSlotMs(SLOTS_PER_EPOCH + 3));
+    const remap = forkChoice.prune(finalized.root);
     expect(Array.from(remap ?? [])).toEqual([NO_BLOCK, NO_BLOCK, 0, 1]);
     expect(forkChoice.blockCount).toBe(2);
     expect(forkChoice.blockIndex(root(0x0c))).toBe(1);

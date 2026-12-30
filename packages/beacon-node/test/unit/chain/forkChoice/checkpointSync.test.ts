@@ -191,7 +191,11 @@ describe.each([
       finalizedSlot: Slot
     ): void => {
       for (const pruned of [false, true]) {
-        if (pruned) forkChoice.prune(rootOf(finalizedSlot));
+        if (pruned) {
+          forkChoice.updateTime(forkChoice.getTime() + 2);
+          forkChoice.prune(rootOf(finalizedSlot));
+          expect(forkChoice.forwarditerateAncestorBlocks()[0].blockRoot).toBe(rootOf(finalizedSlot));
+        }
         for (const {slot, epochDifference, expected} of cases) {
           expect(
             forkChoice.getDependentRoot(blocks.get(slot) as ProtoBlock, epochDifference),
@@ -587,7 +591,11 @@ describe.each([
         expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(toRootHex(nextFinalized.root));
 
         for (const pruned of [false, true]) {
-          if (pruned) forkChoice.prune(toRootHex(nextFinalized.root));
+          if (pruned) {
+            forkChoice.updateTime(forkChoice.getTime() + 2);
+            forkChoice.prune(toRootHex(nextFinalized.root));
+            expect(forkChoice.forwarditerateAncestorBlocks()[0].blockRoot).toBe(toRootHex(nextFinalized.root));
+          }
           for (const epochDifference of [EpochDifference.current, EpochDifference.previous]) {
             // Pruning drops the genesis block, which getDependentRoot needs for the first two epochs
             if (pruned && dependentSlotOf(finalizedBlock.slot, epochDifference) < 0) continue;

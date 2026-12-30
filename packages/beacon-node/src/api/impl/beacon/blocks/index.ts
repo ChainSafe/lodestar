@@ -531,7 +531,7 @@ export function getBeaconBlockApi(
         const nonFinalizedBlocks = chain.forkChoice.getBlockSummariesByParentRoot(parentRoot);
         await Promise.all(
           nonFinalizedBlocks.map(async (summary) => {
-            // The finalized block stays in fork choice as its anchor after it is archived
+            // An archived block can still be in fork choice
             if (summary.blockRoot === finalizedRoot) {
               return;
             }

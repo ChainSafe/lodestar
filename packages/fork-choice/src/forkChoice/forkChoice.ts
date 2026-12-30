@@ -172,6 +172,8 @@ export class ForkChoice implements IForkChoice {
   private readonly fastConfirmationRule?: IFastConfirmationRule;
   private readonly fastConfirmationContext?: FastConfirmationContext;
   private fastConfirmationPaused = false;
+  /** Finalized roots when each of the last two slots ended, newest first */
+  private previousFinalizedRoots: [RootHex, RootHex];
   /**
    * Instantiates a Fork Choice from some existing components
    *
@@ -196,6 +198,8 @@ export class ForkChoice implements IForkChoice {
 
     this.head = this.updateHead();
     this.balances = this.fcStore.justified.balances;
+    const finalizedRoot = this.fcStore.finalizedCheckpoint.rootHex;
+    this.previousFinalizedRoots = [finalizedRoot, finalizedRoot];
 
     if (this.opts?.fastConfirmation) {
       this.fastConfirmationRule = new FastConfirmationRule(this.fcStore, metrics, this.logger);
@@ -1413,8 +1417,14 @@ export class ForkChoice implements IForkChoice {
   /**
    * All indices in votes are relative to proto array so always keep it up to date
    */
-  prune(finalizedRoot: RootHex): ProtoBlock[] {
-    const prunedNodes = this.protoArray.maybePrune(finalizedRoot);
+  prune(archivedRoot: RootHex): ProtoBlock[] {
+    // Equivocation checks look at the previous slot at the earliest. A block of that slot cannot conflict with
+    // the block that was finalized when the slot before it ended, since `onBlock` would have rejected it
+    const settledRoot = this.previousFinalizedRoots[1];
+    const settledIndex = this.protoArray.getDefaultNodeIndex(settledRoot);
+    const archivedIndex = this.protoArray.getDefaultNodeIndex(archivedRoot);
+    const isSettledOlder = settledIndex !== undefined && archivedIndex !== undefined && settledIndex < archivedIndex;
+    const prunedNodes = this.protoArray.maybePrune(isSettledOlder ? settledRoot : archivedRoot);
     const prunedCount = prunedNodes.length;
     for (let i = 0; i < this.voteNextSlots.length; i++) {
       const currentIndex = this.voteCurrentIndices[i];
@@ -1455,9 +1465,8 @@ export class ForkChoice implements IForkChoice {
   }
 
   /**
-   * Raw ancestor walk from `blockRoot` back toward the previous finalized block. Includes both
-   * `blockRoot` and the previous-finalized boundary as last element. Mirrors the semantics of
-   * `getAllAncestorAndNonAncestorBlocks.ancestors`
+   * Raw ancestor walk from `blockRoot` down to the oldest retained ancestor, including both. Mirrors the
+   * semantics of `getAllAncestorAndNonAncestorBlocks.ancestors`
    */
   getAllAncestorBlocks(blockRoot: RootHex, payloadStatus: PayloadStatus): ProtoBlock[] {
     return this.protoArray.getAllAncestorNodes(blockRoot, payloadStatus);
@@ -1473,8 +1482,8 @@ export class ForkChoice implements IForkChoice {
   /**
    * Returns both ancestor and non-ancestor blocks in a single traversal.
    *
-   * `ancestors` is the raw walk and includes the previous finalized block as its last element —
-   * callers that don't want the boundary should slice it off themselves.
+   * `ancestors` is the raw walk down to the oldest retained ancestor, which `prune` can leave below the
+   * previous finalized block.
    * For Gloas parent blocks, `ancestors` contains the selected EMPTY or FULL variant.
    * The other variant, if present in the traversed range, goes into `nonAncestors` with the same root.
    * Exclude roots present in `ancestors` before pruning by block root.
@@ -1686,7 +1695,7 @@ export class ForkChoice implements IForkChoice {
         return block.parentRoot;
       }
 
-      // The dependent block is below the finalized block, which the proto-array does not hold
+      // The dependent block is below the finalized block, where fork choice may hold no blocks
       if (block.blockRoot === finalizedDependentRoots?.blockRoot) {
         const epochStartSlot = block.slot - (block.slot % SLOTS_PER_EPOCH);
         if (beforeSlot === epochStartSlot) return finalizedDependentRoots.current;
@@ -2330,6 +2339,8 @@ export class ForkChoice implements IForkChoice {
         time,
       });
     }
+
+    this.previousFinalizedRoots = [this.fcStore.finalizedCheckpoint.rootHex, this.previousFinalizedRoots[0]];
 
     // Update store time
     this.fcStore.currentSlot = time;

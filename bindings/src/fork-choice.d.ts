@@ -224,8 +224,11 @@ export declare class ForkChoice {
     latestValidHash: Uint8Array | undefined,
     judged: InvalidJudged
   ): VerdictResult;
-  /** New index of each old block index (`NO_BLOCK` when dropped), `undefined` when nothing was dropped */
-  prune(): Uint32Array | undefined;
+  /**
+   * New index of each old block index (`NO_BLOCK` when dropped), `undefined` when nothing was dropped.
+   * Prunes to the finalized block `archivedRoot`, or to an older one until two slots after it was finalized.
+   */
+  prune(archivedRoot: Uint8Array): Uint32Array | undefined;
 
   /** Spec `get_head` as a node id */
   getHead(): number;

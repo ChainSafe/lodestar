@@ -287,7 +287,9 @@ export class StateRegenerator implements IStateRegeneratorInternal {
 
   private findFirstStateBlock(stateRoot: RootHex): ProtoBlock {
     for (const block of this.modules.forkChoice.forwarditerateAncestorBlocks()) {
-      if (block.stateRoot === stateRoot) {
+      // Fork choice can still hold blocks that do not descend from the finalized block, but the archiver
+      // removes them from the hot db, so they cannot be replayed
+      if (block.stateRoot === stateRoot && this.modules.forkChoice.hasBlockHex(block.blockRoot)) {
         return block;
       }
     }

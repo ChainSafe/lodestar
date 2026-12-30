@@ -154,7 +154,7 @@ type NativeScores = {weights: BigUint64Array; attestationScores: BigUint64Array;
  *
  * Behaviour that follows the spec the store is written against:
  * - a finalized anchor is both the justified and the finalized checkpoint
- * - `prune` drops every block that does not descend from the finalized block
+ * - `prune` drops every block that does not descend from the finalized block it prunes to
  * - the store always applies the proposer boost, so `proposerBoost: false` is rejected
  * - an unfinalized anchor's ancestors are stand-ins known by root and slot only, with no payload:
  *   the safe and finalized block hashes stay zero until the store has imported those blocks
@@ -1198,21 +1198,17 @@ export class NativeForkChoice implements IForkChoice {
     return changed;
   }
 
-  prune(finalizedRoot: RootHex): ProtoBlock[] {
-    const finalizedIndex = this.blockIndexByRoot.get(finalizedRoot);
-    if (finalizedIndex === undefined) {
-      throw new ProtoArrayError({code: ProtoArrayErrorCode.FINALIZED_NODE_UNKNOWN, root: finalizedRoot});
+  prune(archivedRoot: RootHex): ProtoBlock[] {
+    const archivedIndex = this.blockIndexByRoot.get(archivedRoot);
+    if (archivedIndex === undefined) {
+      throw new ProtoArrayError({code: ProtoArrayErrorCode.FINALIZED_NODE_UNKNOWN, root: archivedRoot});
     }
-    // A lagging archive job; the job for the current root prunes once its sweep has listed what prune drops
-    if (finalizedRoot !== this.fcStore.finalizedCheckpoint.rootHex) {
-      return [];
-    }
-    if (finalizedIndex < this.pruneThreshold) {
+    if (archivedIndex < this.pruneThreshold) {
       return [];
     }
 
     this.mutated();
-    const remap = this.store.prune();
+    const remap = this.store.prune(fromHex(archivedRoot));
     if (remap === undefined) {
       return [];
     }
@@ -1729,7 +1725,7 @@ export class NativeForkChoice implements IForkChoice {
         return block.parentRoot;
       }
 
-      // The dependent block is below the finalized block, which the proto-array does not hold
+      // The dependent block is below the finalized block, where fork choice may hold no blocks
       if (block.blockRoot === finalizedDependentRoots?.blockRoot) {
         const epochStartSlot = block.slot - (block.slot % SLOTS_PER_EPOCH);
         if (beforeSlot === epochStartSlot) return finalizedDependentRoots.current;

@@ -29,7 +29,7 @@
 //! Differences from the spec:
 //! - Attestations for a slot that has not ended are queued until the tick that ends it, because
 //!   gossip delivers attestations during their own slot. The spec rejects them.
-//! - `prune` drops everything except the finalized block and its descendants. The spec never
+//! - `prune` drops everything except a finalized block and its descendants. The spec never
 //!   prunes.
 //! - `initFromUnfinalizedSummary` can anchor at a block that is not finalized.
 //! - `validate_merge_block` is not rerun when a merge block becomes valid, and `on_merge_block`
@@ -485,6 +485,8 @@ pub const Store = struct {
     genesis_time_ms: u64,
     justified_checkpoint: Checkpoint,
     finalized_checkpoint: Checkpoint,
+    /// `finalized_checkpoint.root` when each of the last two slots ended, newest first.
+    previous_finalized_roots: [2]Root,
     unrealized_justified_checkpoint: Checkpoint,
     unrealized_finalized_checkpoint: Checkpoint,
     proposer_boost_root: Root,
@@ -637,6 +639,7 @@ pub const Store = struct {
             .genesis_time_ms = secondsToMilliseconds(genesis_time),
             .justified_checkpoint = checkpoints.justified,
             .finalized_checkpoint = checkpoints.finalized,
+            .previous_finalized_roots = @splat(checkpoints.finalized.root),
             .unrealized_justified_checkpoint = checkpoints.unrealized_justified,
             .unrealized_finalized_checkpoint = checkpoints.unrealized_finalized,
             .proposer_boost_root = constants.ZERO_HASH,
@@ -1053,6 +1056,8 @@ pub const Store = struct {
         const current_slot = self.currentSlot();
         if (current_slot > previous_slot) {
             self.proposer_boost_root = constants.ZERO_HASH;
+            self.previous_finalized_roots[1] = self.previous_finalized_roots[0];
+            self.previous_finalized_roots[0] = self.finalized_checkpoint.root;
         }
         if (current_slot > previous_slot and computeSlotsSinceEpochStart(current_slot) == 0) {
             self.pullUpCheckpoints();
@@ -1852,11 +1857,22 @@ pub const Store = struct {
 
     // --- prune ------------------------------------------------------------------------
 
-    /// Drops every block other than the finalized block and its descendants and returns how many
-    /// it dropped. Block indices held by callers are invalid afterwards. Latest messages for
-    /// dropped blocks keep their slot but lose their block.
-    pub fn prune(self: *Store) !usize {
-        const finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
+    /// Drops every block other than a finalized block and its descendants and returns how many it
+    /// dropped. Block indices held by callers are invalid afterwards. Latest messages for dropped
+    /// blocks keep their slot but lose their block.
+    ///
+    /// That finalized block is the older of `archived_root` and the block that was finalized at the
+    /// end of slot `current - 2`:
+    /// - The caller must no longer need the ancestors of `archived_root`, a finalized block, or the
+    ///   blocks conflicting with it.
+    /// - `is_proposer_equivocation` and `should_apply_proposer_boost` look for another block by the
+    ///   same proposer in the previous slot. It may conflict with the current finalized block, but
+    ///   not with the older one: `on_block` would have rejected it.
+    pub fn prune(self: *Store, archived_root: Root) !usize {
+        const archived = self.blockIndex(archived_root) orelse return error.UnknownBlock;
+        const settled = self.blockIndex(self.previous_finalized_roots[1]) orelse return error.UnknownBlock;
+        // Both are on the finalized chain, where a parent has the smaller index.
+        const finalized = @min(archived, settled);
         if (finalized == 0) return 0;
         try head_mod.ensureComputed(self);
         const n = self.blocks.len;

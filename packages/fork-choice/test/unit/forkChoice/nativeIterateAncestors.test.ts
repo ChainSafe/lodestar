@@ -81,6 +81,7 @@ describe("NativeForkChoice iterateAncestorBlocks", () => {
     const finalized = {epoch: 1, root: fromHexString(b1)};
     importBlock(forkChoice, 2 * SLOTS_PER_EPOCH, b4, stateWith(finalized, finalized));
     expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(b1);
+    forkChoice.updateTime(2 * SLOTS_PER_EPOCH + 2);
     expect(forkChoice.prune(b1).map((b) => b.blockRoot)).toContain(genesisRootHex);
 
     expect(Array.from(iterator, (b) => b.blockRoot)).toEqual([b2, b1]);
@@ -98,6 +99,7 @@ describe("NativeForkChoice iterateAncestorBlocks", () => {
 
     const finalized = {epoch: 1, root: fromHexString(b2)};
     importBlock(forkChoice, 2 * SLOTS_PER_EPOCH, b2, stateWith(finalized, finalized));
+    forkChoice.updateTime(2 * SLOTS_PER_EPOCH + 2);
     expect(forkChoice.prune(b2).map((b) => b.blockRoot)).toContain(b1);
 
     expect(iterator.next().done).toBe(true);
@@ -120,6 +122,7 @@ describe("NativeForkChoice iterateAncestorBlocks", () => {
 
     const finalized = {epoch: 1, root: fromHexString(b1)};
     importBlock(forkChoice, 2 * SLOTS_PER_EPOCH, b3, stateWith(finalized, finalized));
+    forkChoice.updateTime(2 * SLOTS_PER_EPOCH + 2);
     expect(forkChoice.prune(b1).map((b) => b.blockRoot)).toContain(genesisRootHex);
 
     expect([toKey(first), ...Array.from(iterator, toKey)]).toEqual(expected);

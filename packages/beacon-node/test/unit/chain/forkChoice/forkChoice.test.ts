@@ -275,6 +275,7 @@ describe("LodestarForkChoice", () => {
         executionStatus,
         dataAvailabilityStatus
       );
+      forkChoice.updateTime(currentSlot + 2);
       forkChoice.prune(hashBlock(block16.message));
       expect(forkChoice.getAllAncestorBlocks(hashBlock(block16.message), PayloadStatus.FULL).length).toBeWithMessage(
         1,

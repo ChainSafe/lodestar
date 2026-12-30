@@ -607,6 +607,46 @@ describe("block archiver task", () => {
       expect(inc).toHaveBeenCalledWith({reason: LateCanonicalBlockReason.SlowImport});
     });
 
+    it("stops at the previous finalized block when fork choice still holds older blocks", async () => {
+      const archived = generateProtoBlock({
+        slot: 6,
+        blockRoot: toHexString(Buffer.alloc(32, 6)),
+        importedTimely: false,
+        payloadStatus: PayloadStatus.FULL,
+      });
+      const [slot10, slot9, slot8, previousFinalized] = getCanonicalBlocksWithLateImports();
+      vi.spyOn(forkChoiceStub, "getAllAncestorAndNonAncestorBlocksDefaultStatus").mockReturnValue({
+        ancestors: [slot10, slot9, slot8, previousFinalized, archived],
+        // The losing variant of an archived canonical block
+        nonAncestors: [{...archived, payloadStatus: PayloadStatus.EMPTY, parentBlockHash: ZERO_HASH_HEX}],
+      });
+      const getBinary = vi.spyOn(dbStub.block, "getBinary").mockResolvedValue(null);
+      const {metrics, inc} = getMetricsWithIncSpy();
+
+      await archiveBlocks(
+        defaultConfig,
+        dbStub,
+        forkChoiceStub,
+        lightclientServer,
+        logger,
+        {epoch: 5, root: fromHexString(ZERO_HASH_HEX), rootHex: ZERO_HASH_HEX},
+        8,
+        metrics,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        previousFinalized.blockRoot
+      );
+
+      expect(inc).toHaveBeenCalledTimes(2);
+      expect(getBinary.mock.calls.map(([root]) => toHexString(root))).toEqual(
+        [slot10, slot9, slot8, previousFinalized].map((block) => block.blockRoot)
+      );
+      expect(dbStub.block.batchDelete).not.toHaveBeenCalled();
+    });
+
     it("does not count late-imported blocks when not synced", async () => {
       vi.spyOn(forkChoiceStub, "getAllAncestorAndNonAncestorBlocksDefaultStatus").mockReturnValue({
         ancestors: getCanonicalBlocksWithLateImports(),

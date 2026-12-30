@@ -1,7 +1,7 @@
 import {CheckpointWithHex} from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {Slot} from "@lodestar/types";
+import {RootHex, Slot} from "@lodestar/types";
 import {Checkpoint} from "@lodestar/types/phase0";
 import {callFnWhenAwait} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
@@ -50,6 +50,8 @@ export class ArchiveStore {
   private archiveDataEpochs?: number;
   // Finalized state writes are monotonic; reset on restart to include the newly persisted anchor.
   private statePruneFromSlot: Slot = 0;
+  /** Finalized root of the last run that archived its blocks */
+  private archivedFinalizedRoot: RootHex | null = null;
   private readonly statesArchiverStrategy: StateArchiveStrategy;
   private readonly chain: IBeaconChain;
   private readonly db: IBeaconDb;
@@ -253,8 +255,10 @@ export class ArchiveStore {
         this.archiveDataEpochs,
         this.chain.opts.persistOrphanedBlocks,
         this.chain.opts.persistOrphanedBlocksDir,
-        this.chain.opts.dedupePayloads
+        this.chain.opts.dedupePayloads,
+        this.archivedFinalizedRoot
       );
+      this.archivedFinalizedRoot = finalized.rootHex;
       timer?.({source: ArchiveStoreTask.ArchiveBlocks});
 
       if (this.opts.pruneHistory) {

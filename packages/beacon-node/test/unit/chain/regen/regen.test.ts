@@ -5,13 +5,29 @@ import {testLogger} from "@lodestar/logger/test-utils";
 import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {ChainEvent, ChainEventEmitter} from "../../../../src/chain/emitter.js";
+import {RegenErrorCode} from "../../../../src/chain/regen/errors.js";
 import {RegenCaller} from "../../../../src/chain/regen/interface.js";
-import {processSlotsToNearestCheckpoint} from "../../../../src/chain/regen/regen.js";
+import {RegenModules, StateRegenerator, processSlotsToNearestCheckpoint} from "../../../../src/chain/regen/regen.js";
 import {ShufflingCache} from "../../../../src/chain/shufflingCache.js";
 import {FIFOBlockStateCache} from "../../../../src/chain/stateCache/fifoBlockStateCache.js";
 import {PersistentCheckpointStateCache} from "../../../../src/chain/stateCache/persistentCheckpointsCache.js";
 import {getTestDatastore} from "../../../utils/chain/stateCache/datastore.js";
 import {generateCachedState} from "../../../utils/state.js";
+import {generateProtoBlock} from "../../../utils/typeGenerator.js";
+
+describe("StateRegenerator getState", () => {
+  it("reports a state of a retained block that does not descend from finalized as not in fork choice", async () => {
+    const block = generateProtoBlock({slot: 1});
+    const regen = new StateRegenerator({
+      blockStateCache: {get: () => null},
+      forkChoice: {forwarditerateAncestorBlocks: () => [block], hasBlockHex: () => false},
+    } as unknown as RegenModules);
+
+    await expect(regen.getState(block.stateRoot, RegenCaller.restApi)).rejects.toThrow(
+      RegenErrorCode.STATE_NOT_IN_FORKCHOICE
+    );
+  });
+});
 
 describe("regen", () => {
   const config = createBeaconConfig(chainConfigDef, Buffer.alloc(32, 0xaa));

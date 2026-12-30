@@ -100,13 +100,17 @@ export async function archiveBlocks(
   archiveDataEpochs?: number,
   persistOrphanedBlocks?: boolean,
   persistOrphanedBlocksDir?: string,
-  dedupePayloads = true
+  dedupePayloads = true,
+  archivedFinalizedRoot: BlockRootHex | null = null
 ): Promise<void> {
   // Use fork choice to determine the blocks to archive and delete.
-  // `ancestors` is the canonical walk back from the finalized root, including the previous finalized
-  // block as its last element.
-  const {ancestors: finalizedCanonicalBlocks, nonAncestors: finalizedNonCanonicalBlocks} =
+  // `ancestors` is the canonical walk back from the finalized root. Fork choice retains blocks for a
+  // while after they are archived, so cut the walk after the last finalized block that was archived.
+  const {ancestors, nonAncestors: finalizedNonCanonicalBlocks} =
     forkChoice.getAllAncestorAndNonAncestorBlocksDefaultStatus(finalizedCheckpoint.rootHex);
+  const archivedFinalizedIndex = ancestors.findIndex((block) => block.blockRoot === archivedFinalizedRoot);
+  const finalizedCanonicalBlocks =
+    archivedFinalizedIndex === -1 ? ancestors : ancestors.slice(0, archivedFinalizedIndex + 1);
 
   // NOTE: The finalized block will be exactly the first block of `epoch` or previous
   const finalizedPostDeneb = finalizedCheckpoint.epoch >= config.DENEB_FORK_EPOCH;
@@ -170,7 +174,9 @@ export async function archiveBlocks(
     }
   }
 
-  const canonicalRoots = new Set(finalizedCanonicalBlocks.map((block) => block.blockRoot));
+  // Use the whole walk: `nonAncestors` also has the losing payload variants of canonical blocks that
+  // earlier runs archived, whose light client checkpoint data must stay
+  const canonicalRoots = new Set(ancestors.map((block) => block.blockRoot));
   const orphanedBlocks: ProtoBlock[] = [];
   const orphanedPayloads: ProtoBlock[] = [];
 

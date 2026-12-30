@@ -332,11 +332,12 @@ pub fn TestCase(comptime fork: ForkSeq) type {
 
         /// Not part of the spec flow: the spec store never prunes, so pruning runs once all
         /// steps are done, where dropping the blocks outside the finalized subtree must not
-        /// move the head.
+        /// move the head. `prune` holds back for two slots after a finalization.
         fn checkPruneKeepsHead(self: *Self) !void {
+            try self.store.onTick(self.store.slotStartMs(self.store.currentSlot() + 2));
             const before = try self.store.getHead();
             const before_root = self.store.blockRoot(before.block);
-            _ = try self.store.prune();
+            _ = try self.store.prune(self.store.finalized_checkpoint.root);
             const after = try self.store.getHead();
             try expectRoot(before_root, self.store.blockRoot(after.block), "head after prune");
             try expectEqual(u8, @backingInt(before.payload_status), @backingInt(after.payload_status), "head payload status after prune");

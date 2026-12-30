@@ -141,6 +141,7 @@ describe("NativeForkChoice non-ancestors", () => {
       stateWith(finalized, finalized)
     );
     expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(finalizedRoot);
+    forkChoice.updateTime(2 * SLOTS_PER_EPOCH + 2);
     expect(forkChoice.prune(finalizedRoot).map((b) => b.blockRoot)).toContain(getBlockRoot(genesisSlot));
 
     const {nonAncestors} = forkChoice.getAllAncestorAndNonAncestorBlocksDefaultStatus(nextFinalizedRoot);
