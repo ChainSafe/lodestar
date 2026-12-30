@@ -262,6 +262,11 @@ pub fn promote(self: *InboundAdmission, owner: *ReqResp, index: u16, now: Now) P
     const request = &slot.request;
     const state = &slot.admission;
     if (!request.running() or slot.state != .ready or now.millis() < state.eligible_ms) return .waiting;
+    // The pump may have exhausted its budget before reaching this timeout.
+    if (now.millis() >= slot.deadline(owner).?) {
+        if (state.wait == .none) self.pending = true;
+        return .waiting;
+    }
     var progress: Progress = .waiting;
     if (state.start_pending) {
         if (!self.chargeStart(owner.inbound, index, now)) return .waiting;
