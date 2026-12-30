@@ -278,9 +278,9 @@ const Run = struct {
         const scores = try self.allocator.alloc(u64, self.store.blocks.len);
         @memset(scores, 0);
         const votes = &self.store.distinct_votes;
-        for (votes.messages.items, votes.nodes.items, vote_weights) |message, node, weight| {
+        for (votes.messages.items, votes.nodes.items, vote_weights) |message, vote_node, weight| {
             if (weight == 0 or message.block == NO_BLOCK) continue;
-            if (try self.store.executionStatus(store_mod.nodeAt(node)) == .invalid) continue;
+            if (try self.store.executionStatus(store_mod.nodeAt(vote_node)) == .invalid) continue;
             scores[message.block] += weight;
         }
         const parents = self.store.blocks.items(.parent);
