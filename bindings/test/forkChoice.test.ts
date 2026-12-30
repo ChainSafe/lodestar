@@ -287,7 +287,10 @@ describe("ForkChoice", () => {
     const slotCommitteeMembers = vi.fn(() => {
       throw Error("Missing parent state");
     });
-    const config = new bindings.BeaconConfig(gloasConfig, new Uint8Array(32));
+    const config = new bindings.BeaconConfig(
+      {...gloasConfig, PRESET_BASE: chainConfig.PRESET_BASE},
+      new Uint8Array(32)
+    );
     const {PreMerge, Syncing, Invalid} = ExecutionStatus;
     const anchor = summary(1, root(0), 0, {executionStatus: Syncing, payloadBlockHash: root(0xa1)});
     const forkChoice = new ForkChoice(config, 0, anchor, {
