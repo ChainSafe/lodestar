@@ -718,6 +718,78 @@ describe("executionStatus / lenient verdicts never cross the justified node", ()
     expect(fc.getNode("2A", PayloadStatus.FULL)?.executionStatus).toBe(ExecutionStatus.Syncing);
     expect(fc.findHead("2A", 3).blockRoot).toBe("2A");
   });
+
+  it.each([LVHInvalidJudged.FromBlock, LVHInvalidJudged.ChildPayload])(
+    "invalidates the path above the justified node when the LVH is below it, judged %s",
+    (judged) => {
+      const fc = setupForkChoice();
+      fc.applyScoreChanges({
+        attestationDeltas: Array.from({length: fc.nodes.length}, () => 0),
+        proposerBoost: null,
+        justifiedEpoch: 1,
+        justifiedRoot: "1A",
+        finalizedEpoch: 0,
+        finalizedRoot: "-",
+        currentSlot: 3,
+      });
+
+      const applied = fc.validateLatestHash(
+        {
+          executionStatus: ExecutionStatus.Invalid,
+          latestValidExecHash: "0x0000000000000000000000000000000000000000000000000000000000000000",
+          invalidateFromBlockRoot: "3A",
+          invalidateFromBlockHash: "3A",
+          judged,
+        },
+        3
+      );
+
+      expect(applied).toEqual({applied: true});
+      expect(["1A", "2A", "3A", "2B"].map((root) => fc.getNode(root, PayloadStatus.FULL)?.executionStatus)).toEqual([
+        ExecutionStatus.Syncing,
+        ExecutionStatus.Invalid,
+        ExecutionStatus.Invalid,
+        ExecutionStatus.Syncing,
+      ]);
+    }
+  );
+
+  it.each([LVHInvalidJudged.FromBlock, LVHInvalidJudged.ChildPayload])(
+    "extends an earlier INVALID down to the justified node when the LVH is below it, judged %s",
+    (judged) => {
+      const fc = setupForkChoice();
+      fc.applyScoreChanges({
+        attestationDeltas: Array.from({length: fc.nodes.length}, () => 0),
+        proposerBoost: null,
+        justifiedEpoch: 1,
+        justifiedRoot: "1A",
+        finalizedEpoch: 0,
+        finalizedRoot: "-",
+        currentSlot: 3,
+      });
+      const from = {
+        executionStatus: ExecutionStatus.Invalid,
+        invalidateFromBlockRoot: "3A",
+        invalidateFromBlockHash: "3A",
+      } as const;
+      fc.validateLatestHash({...from, latestValidExecHash: null, judged: LVHInvalidJudged.FromBlock}, 3);
+      expect(fc.getNode("2A", PayloadStatus.FULL)?.executionStatus).toBe(ExecutionStatus.Syncing);
+
+      const verdict = {
+        ...from,
+        latestValidExecHash: "0x0000000000000000000000000000000000000000000000000000000000000000",
+        judged,
+      };
+      expect(fc.validateLatestHash(verdict, 3)).toEqual({applied: true});
+      expect(["1A", "2A", "3A", "2B"].map((root) => fc.getNode(root, PayloadStatus.FULL)?.executionStatus)).toEqual([
+        ExecutionStatus.Syncing,
+        ExecutionStatus.Invalid,
+        ExecutionStatus.Invalid,
+        ExecutionStatus.Syncing,
+      ]);
+      expect(fc.validateLatestHash(verdict, 3)).toEqual({applied: false, reason: LVHNotAppliedReason.AlreadyApplied});
+    }
+  );
 });
 
 function collectProtoarrayValidationStatus(fcArray: ProtoArray): ValidationTestCase[] {
