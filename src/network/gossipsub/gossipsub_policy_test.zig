@@ -457,6 +457,49 @@ test "publication subscribed fanout expires through owner maintenance" {
     try std.testing.expectEqual(topic_mod.validMessageId(name, "fresh fanout", .{}), g.messages.store.get(queued).?.id);
 }
 
+test "gossip advertises to a subscribed topic's fanout peer outside the mesh" {
+    var g = try support.init(std.testing.allocator, .{ .random_seed = 1 });
+    defer g.deinit();
+    var inbox: support.Inbox = .{};
+    defer inbox.deinit();
+    inbox.attach(&g);
+    const name = "/eth2/01020304/beacon_block/ssz_snappy";
+    try support.subscribe(&g, name);
+    const topic = g.overlay.findTopic(name).?;
+    const sender = support.addPeer(&g, .{ .index = 0, .generation = 1 }, .v1_2).?;
+    const peer = support.addPeer(&g, .{ .index = 1, .generation = 1 }, .v1_2).?;
+    const context = g.overlayContext(g.last_now_ms);
+    _ = g.overlay.peerSubscription(&context, peer.index, name, true);
+    g.overlay.onPrune(&context, topic, peer.index, constants.prune_backoff_ms);
+    _ = try g.publish(name, "local", Now.fromMilliseconds(.{ .mono_ms = 1, .unix_s = 0 }));
+    try std.testing.expect(g.overlay.fanoutMembers(topic).isSet(peer.index));
+    const tx = &g.sessions.rows[peer.index].io.tx;
+    tx.cancelStream();
+
+    _ = try support.message(&g, sender.index, "remote", 2);
+    _ = g.report(inbox.last().handle, .accept, Now.fromMilliseconds(.{ .mono_ms = 2, .unix_s = 0 }));
+    try std.testing.expectEqual(@as(usize, 0), tx.data.count);
+    const now = Now.fromMilliseconds(.{ .mono_ms = constants.heartbeat_interval_ms, .unix_s = 0 });
+    support.heartbeat(&g, now);
+    for (0..g.overlay.rows.len + 1) |_| {
+        g.finishPump(now);
+        if (!g.cycle.isActive()) break;
+    }
+    try std.testing.expect(!g.overlay.inMesh(topic, peer.index));
+    var framed = protobuf.Reader.init(tx.control.segment());
+    const length = try framed.varint();
+    var reader = protobuf.RpcReader.init(tx.control.segment()[protobuf.varintLen(length)..]);
+    var ids = (try reader.next()).?.ihave.ids();
+    const expected = topic_mod.validMessageId(name, "remote", .{});
+    while (try ids.next()) |id| {
+        if (std.mem.eql(u8, id, &expected)) break;
+    } else return error.MissingAdvertisement;
+
+    try support.unsubscribe(&g, name);
+    try std.testing.expect(g.overlay.fanoutMembers(topic).isSet(peer.index));
+    try std.testing.expect(!g.overlay.gossipRecipients(&g.overlayContext(now.millis()), topic, 1).isSet(peer.index));
+}
+
 test "local intent reclaimed history answers actual IWANT with original wire topic and bytes" {
     var g = try support.init(std.testing.allocator, .{
         .random_seed = 1,
