@@ -1,4 +1,7 @@
+import {once} from "node:events";
 import fs from "node:fs";
+import http from "node:http";
+import {AddressInfo} from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from "vitest";
@@ -291,38 +294,63 @@ describe("initBeaconState", () => {
     expect(await db.stateArchive.keys()).toEqual([dbStale.state.slot]);
   });
 
-  describe.each(["checkpointState", "unsafeCheckpointState"] as const)("--%s", (option) => {
-    it("rejects a state advanced to a missed mid-epoch slot before writing to the database", async () => {
+  describe.each(["checkpointState", "checkpointSyncUrl", "unsafeCheckpointState"] as const)("--%s", (option) => {
+    let server: http.Server | null = null;
+
+    afterEach(() => {
+      server?.close();
+      server = null;
+    });
+
+    async function argOf(fixture: Fixture): Promise<string> {
+      if (option !== "checkpointSyncUrl") return fixture.file;
+      server = http.createServer((_req, res) => {
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Eth-Consensus-Version": config.getForkName(fixture.state.slot),
+        });
+        res.end(fixture.bytes);
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+
+    it("rejects the post-state of a block before the epoch boundary without writing to the database", async () => {
       const db = await createDb();
       const state = checkpointFresh.state.clone();
-      state.slot += 2;
-      state.latestBlockHeader.slot = state.slot - 1;
-      state.latestBlockHeader.stateRoot = new Uint8Array(32).fill(1);
-      const input = toFixture("invalidCheckpoint", state);
+      state.slot -= 2;
+      state.latestBlockHeader.slot = state.slot;
 
-      await expect(init(db, {[option]: input.file})).rejects.toMatchObject({
+      await expect(init(db, {[option]: await argOf(toFixture("blockPostState", state))})).rejects.toMatchObject({
         type: {code: StateInitializationErrorCode.INVALID_CHECKPOINT_STATE},
       });
       expect(await db.earliestAvailableSlot.get()).toBeNull();
       expect(await db.stateArchive.keys()).toEqual([]);
     });
 
-    it("accepts the checkpoint block post-state and the boundary state after multiple missed slots", async () => {
+    it("accepts a boundary state after missed slots", async () => {
+      const db = await createDb();
       const state = checkpointFresh.state.clone();
-      state.slot -= 2;
-      state.latestBlockHeader.slot = state.slot;
-      const block = toFixture("checkpointBlock", state);
-      const boundary = state.clone();
-      boundary.slot += 2;
-      boundary.latestBlockHeader.stateRoot = state.hashTreeRoot();
-      const skipped = toFixture("skippedBoundary", boundary);
+      state.latestBlockHeader.slot = state.slot - 2;
+      state.latestBlockHeader.stateRoot = new Uint8Array(32).fill(1);
+      const boundary = toFixture("skippedBoundary", state);
 
-      const blockDb = await createDb();
-      const boundaryDb = await createDb();
-      const isFinalized = option === "checkpointState";
-      expect(await init(blockDb, {[option]: block.file})).toEqual(anchorOf(block, isFinalized));
-      expect(await init(boundaryDb, {[option]: skipped.file})).toEqual(anchorOf(skipped, isFinalized));
+      expect(await init(db, {[option]: await argOf(boundary)})).toEqual(
+        anchorOf(boundary, option !== "unsafeCheckpointState")
+      );
     });
+  });
+
+  it("resumes from a db state that is not at an epoch boundary when a checkpoint state is supplied", async () => {
+    const state = dbStale.state.clone();
+    state.slot -= 2;
+    state.latestBlockHeader.slot = state.slot;
+    const archived = toFixture("dbBlockPostState", state);
+    const db = await createDb({archived});
+
+    const result = await init(db, {checkpointState: checkpointOlder.file, ignoreWeakSubjectivityCheck: true});
+    expect(result).toEqual(anchorOf(archived, true));
   });
 
   it("starts from last persisted checkpoint state as unfinalized without archiving it", async () => {
