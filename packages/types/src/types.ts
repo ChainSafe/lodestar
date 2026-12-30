@@ -7,6 +7,7 @@ import {
   ForkPostElectra,
   ForkPostFulu,
   ForkPostGloas,
+  ForkPreIzar,
 } from "@lodestar/params";
 import {ts as altair} from "./altair/index.js";
 import {ts as bellatrix} from "./bellatrix/index.js";
@@ -32,6 +33,10 @@ export {ts as heze} from "./heze/index.js";
 export {ts as izar} from "./izar/index.js";
 export {ts as phase0} from "./phase0/index.js";
 export * from "./primitive/types.js";
+
+/**
+ * The generic types default to the forks before Izar, whose signatures are BLS. Code that handles Izar names it
+ */
 
 /** Common non-spec type to represent roots as strings */
 export type RootHex = string;
@@ -391,12 +396,12 @@ type TypesByFork = {
   };
   [ForkName.izar]: {
     BeaconBlockHeader: phase0.BeaconBlockHeader;
-    SignedBeaconBlockHeader: phase0.SignedBeaconBlockHeader;
+    SignedBeaconBlockHeader: izar.SignedBeaconBlockHeader;
     BeaconBlock: izar.BeaconBlock;
     BeaconBlockBody: izar.BeaconBlockBody;
     BeaconState: izar.BeaconState;
     SignedBeaconBlock: izar.SignedBeaconBlock;
-    Metadata: fulu.Metadata;
+    Metadata: izar.Metadata;
     Status: fulu.Status;
     LightClientHeader: gloas.LightClientHeader;
     LightClientBootstrap: gloas.LightClientBootstrap;
@@ -408,7 +413,7 @@ type TypesByFork = {
     BlindedBeaconBlockBody: electra.BlindedBeaconBlockBody;
     SignedBlindedBeaconBlock: electra.SignedBlindedBeaconBlock;
     ExecutionPayload: gloas.ExecutionPayload;
-    NewPayloadRequest: heze.NewPayloadRequest;
+    NewPayloadRequest: izar.NewPayloadRequest;
     ExecutionPayloadHeader: deneb.ExecutionPayloadHeader;
     BuilderBid: electra.BuilderBid;
     SignedBuilderBid: electra.SignedBuilderBid;
@@ -419,20 +424,20 @@ type TypesByFork = {
     BlobsBundle: fulu.BlobsBundle;
     SyncCommittee: altair.SyncCommittee;
     SyncAggregate: altair.SyncAggregate;
-    SingleAttestation: electra.SingleAttestation;
-    Attestation: gloas.Attestation;
-    IndexedAttestation: gloas.IndexedAttestation;
-    IndexedAttestationBigint: gloas.IndexedAttestationBigint;
-    AttesterSlashing: gloas.AttesterSlashing;
+    SingleAttestation: izar.SingleAttestation;
+    Attestation: izar.Attestation;
+    IndexedAttestation: izar.IndexedAttestation;
+    IndexedAttestationBigint: izar.IndexedAttestationBigint;
+    AttesterSlashing: izar.AttesterSlashing;
     AggregateAndProof: gloas.AggregateAndProof;
     SignedAggregateAndProof: gloas.SignedAggregateAndProof;
-    ExecutionRequests: heze.ExecutionRequests;
+    ExecutionRequests: izar.ExecutionRequests;
     ExecutionPayloadBid: gloas.ExecutionPayloadBid;
-    ExecutionPayloadEnvelope: heze.ExecutionPayloadEnvelope;
-    SignedExecutionPayloadEnvelope: heze.SignedExecutionPayloadEnvelope;
-    SignedExecutionPayloadEnvelopeContents: heze.SignedExecutionPayloadEnvelopeContents;
-    ExecutionPayloadHeaderEnvelope: heze.ExecutionPayloadHeaderEnvelope;
-    SignedExecutionPayloadHeaderEnvelope: heze.SignedExecutionPayloadHeaderEnvelope;
+    ExecutionPayloadEnvelope: izar.ExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelope: izar.SignedExecutionPayloadEnvelope;
+    SignedExecutionPayloadEnvelopeContents: izar.SignedExecutionPayloadEnvelopeContents;
+    ExecutionPayloadHeaderEnvelope: izar.ExecutionPayloadHeaderEnvelope;
+    SignedExecutionPayloadHeaderEnvelope: izar.SignedExecutionPayloadHeaderEnvelope;
     DataColumnSidecar: gloas.DataColumnSidecar;
     DataColumnSidecars: gloas.DataColumnSidecars;
   };
@@ -442,23 +447,23 @@ export type TypesFor<F extends ForkName, K extends keyof TypesByFork[F] | void =
   ? TypesByFork[F]
   : TypesByFork[F][Exclude<K, void>];
 
-export type BeaconBlockHeader<F extends ForkAll = ForkAll> = TypesByFork[F]["BeaconBlockHeader"];
-export type SignedBeaconBlockHeader<F extends ForkAll = ForkAll> = TypesByFork[F]["SignedBeaconBlockHeader"];
+export type BeaconBlockHeader<F extends ForkAll = ForkPreIzar> = TypesByFork[F]["BeaconBlockHeader"];
+export type SignedBeaconBlockHeader<F extends ForkAll = ForkPreIzar> = TypesByFork[F]["SignedBeaconBlockHeader"];
 
-export type BeaconBlock<F extends ForkAll = ForkAll> = TypesByFork[F]["BeaconBlock"];
+export type BeaconBlock<F extends ForkAll = ForkPreIzar> = TypesByFork[F]["BeaconBlock"];
 export type BlindedBeaconBlock<F extends ForkPostBellatrix = ForkPostBellatrix> = TypesByFork[F]["BlindedBeaconBlock"];
 
-export type SignedBeaconBlock<F extends ForkAll = ForkAll> = TypesByFork[F]["SignedBeaconBlock"];
+export type SignedBeaconBlock<F extends ForkAll = ForkPreIzar> = TypesByFork[F]["SignedBeaconBlock"];
 export type SignedBlindedBeaconBlock<F extends ForkPostBellatrix = ForkPostBellatrix> =
   TypesByFork[F]["SignedBlindedBeaconBlock"];
 
-export type BeaconBlockBody<F extends ForkAll = ForkAll> = TypesByFork[F]["BeaconBlockBody"];
+export type BeaconBlockBody<F extends ForkAll = ForkPreIzar> = TypesByFork[F]["BeaconBlockBody"];
 export type BlindedBeaconBlockBody<F extends ForkPostBellatrix = ForkPostBellatrix> =
   TypesByFork[F]["BlindedBeaconBlockBody"];
 
-export type BlockContents<F extends ForkAll = ForkAll> = TypesByFork[F]["BlockContents"];
-export type SignedBlockContents<F extends ForkAll = ForkAll> = TypesByFork[F]["SignedBlockContents"];
-export type SignedOrUnsignedBlockContents<F extends ForkAll = ForkAll> = BlockContents<F> | SignedBlockContents<F>;
+export type BlockContents<F extends ForkAll = ForkPreIzar> = TypesByFork[F]["BlockContents"];
+export type SignedBlockContents<F extends ForkAll = ForkPreIzar> = TypesByFork[F]["SignedBlockContents"];
+export type SignedOrUnsignedBlockContents<F extends ForkAll = ForkPreIzar> = BlockContents<F> | SignedBlockContents<F>;
 
 export type ExecutionPayload<F extends ForkPostBellatrix = ForkPostBellatrix> = TypesByFork[F]["ExecutionPayload"];
 export type NewPayloadRequest<F extends ForkPostBellatrix = ForkPostBellatrix> = TypesByFork[F]["NewPayloadRequest"];
@@ -484,23 +489,23 @@ export type LightClientStore<F extends ForkPostAltair = ForkPostAltair> = TypesB
 export type SyncCommittee<F extends ForkPostAltair = ForkPostAltair> = TypesByFork[F]["SyncCommittee"];
 export type SyncAggregate<F extends ForkPostAltair = ForkPostAltair> = TypesByFork[F]["SyncAggregate"];
 
-export type BeaconState<F extends ForkName = ForkAll> = TypesByFork[F]["BeaconState"];
+export type BeaconState<F extends ForkName = ForkPreIzar> = TypesByFork[F]["BeaconState"];
 
-export type Metadata<F extends ForkName = ForkAll> = TypesByFork[F]["Metadata"];
-export type Status<F extends ForkName = ForkAll> = TypesByFork[F]["Status"];
+export type Metadata<F extends ForkName = ForkPreIzar> = TypesByFork[F]["Metadata"];
+export type Status<F extends ForkName = ForkPreIzar> = TypesByFork[F]["Status"];
 
 export type BuilderBid<F extends ForkPostBellatrix = ForkPostBellatrix> = TypesByFork[F]["BuilderBid"];
 export type SignedBuilderBid<F extends ForkPostBellatrix = ForkPostBellatrix> = TypesByFork[F]["SignedBuilderBid"];
 export type SSEPayloadAttributes<F extends ForkPostBellatrix = ForkPostBellatrix> =
   TypesByFork[F]["SSEPayloadAttributes"];
 
-export type Attestation<F extends ForkName = ForkAll> = TypesByFork[F]["Attestation"];
-export type SingleAttestation<F extends ForkName = ForkAll> = TypesByFork[F]["SingleAttestation"];
-export type IndexedAttestation<F extends ForkName = ForkAll> = TypesByFork[F]["IndexedAttestation"];
-export type IndexedAttestationBigint<F extends ForkName = ForkAll> = TypesByFork[F]["IndexedAttestationBigint"];
-export type AttesterSlashing<F extends ForkName = ForkAll> = TypesByFork[F]["AttesterSlashing"];
-export type AggregateAndProof<F extends ForkName = ForkAll> = TypesByFork[F]["AggregateAndProof"];
-export type SignedAggregateAndProof<F extends ForkName = ForkAll> = TypesByFork[F]["SignedAggregateAndProof"];
+export type Attestation<F extends ForkName = ForkPreIzar> = TypesByFork[F]["Attestation"];
+export type SingleAttestation<F extends ForkName = ForkPreIzar> = TypesByFork[F]["SingleAttestation"];
+export type IndexedAttestation<F extends ForkName = ForkPreIzar> = TypesByFork[F]["IndexedAttestation"];
+export type IndexedAttestationBigint<F extends ForkName = ForkPreIzar> = TypesByFork[F]["IndexedAttestationBigint"];
+export type AttesterSlashing<F extends ForkName = ForkPreIzar> = TypesByFork[F]["AttesterSlashing"];
+export type AggregateAndProof<F extends ForkName = ForkPreIzar> = TypesByFork[F]["AggregateAndProof"];
+export type SignedAggregateAndProof<F extends ForkName = ForkPreIzar> = TypesByFork[F]["SignedAggregateAndProof"];
 export type ExecutionPayloadBid<F extends ForkPostGloas = ForkPostGloas> = TypesByFork[F]["ExecutionPayloadBid"];
 export type ExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas> =
   TypesByFork[F]["ExecutionPayloadEnvelope"];

@@ -1,6 +1,7 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  ForkAll,
   ForkPostDeneb,
   ForkPostFulu,
   ForkPostGloas,
@@ -55,7 +56,7 @@ export type FetchByRootAndValidateColumnsProps = FetchByRootCoreProps & {
   missing: ColumnIndex[];
 };
 export type FetchByRootResponses = {
-  block: SignedBeaconBlock;
+  block: SignedBeaconBlock<ForkAll>;
   columnSidecars?: fulu.DataColumnSidecar[];
 };
 
@@ -196,7 +197,7 @@ export async function fetchByRoot({
   blockRoot,
   cacheItem,
 }: FetchByRootProps): Promise<WarnResult<FetchByRootResponses, DownloadByRootError>> {
-  let block: SignedBeaconBlock;
+  let block: SignedBeaconBlock<ForkAll>;
   let columnSidecarResult: WarnResult<fulu.DataColumnSidecar[], DownloadByRootError> | undefined;
   const {peerId: peerIdStr} = peerMeta;
 
@@ -267,7 +268,7 @@ export async function fetchAndValidateBlock({
   network,
   peerIdStr,
   blockRoot,
-}: FetchByRootAndValidateBlockProps): Promise<SignedBeaconBlock> {
+}: FetchByRootAndValidateBlockProps): Promise<SignedBeaconBlock<ForkAll>> {
   const response = await network.sendBeaconBlocksByRoot(peerIdStr, [blockRoot]);
   const block = response.at(0);
   if (!block) {

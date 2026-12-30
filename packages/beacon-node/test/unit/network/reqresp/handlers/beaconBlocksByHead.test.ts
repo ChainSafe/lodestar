@@ -171,7 +171,7 @@ function createBlocks(slots: number[], testConfig = config): TestBlock[] {
 
     const root = forkTypes.BeaconBlock.hashTreeRoot(block.message);
     blocks.push({
-      block,
+      block: block as SignedBeaconBlock,
       bytes: forkTypes.SignedBeaconBlock.serialize(block),
       root,
       rootHex: toRootHex(root),
