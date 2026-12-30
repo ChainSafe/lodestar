@@ -143,7 +143,7 @@
             },
             .spec_test_comptests_sha256 = .{
                 .type = .string,
-                .default = "b1f238b8d72b19aa8482be478845e1017061ab3e0f36ab94b67427ad1cf57e66",
+                .default = "de67ab9c215db0321357b2a598279ce95af0cabed1238901604b4cbc48c47212",
                 .description = "SHA-256 of the pinned comptests.tar.gz.",
             },
             // Keep the existing YAML corpus for invalid-encoding coverage alongside the JSON fixtures.
