@@ -271,13 +271,16 @@ const Run = struct {
     }
 
     /// Spec `get_attestation_score` for every block. A vote counts toward every ancestor of the
-    /// block it supports, so one child-to-parent pass over the block array adds them up.
+    /// block it supports, so one child-to-parent pass over the block array adds them up. As in
+    /// `head.zig`, a vote for a node whose payload chain is invalid counts for no block.
     fn blockScores(self: *const Run, balances: *const BalanceSource) ![]u64 {
         const vote_weights = try self.voteWeights(balances);
         const scores = try self.allocator.alloc(u64, self.store.blocks.len);
         @memset(scores, 0);
-        for (self.store.distinct_votes.messages.items, vote_weights) |message, weight| {
+        const votes = &self.store.distinct_votes;
+        for (votes.messages.items, votes.nodes.items, vote_weights) |message, node, weight| {
             if (weight == 0 or message.block == NO_BLOCK) continue;
+            if (try self.store.executionStatus(store_mod.nodeAt(node)) == .invalid) continue;
             scores[message.block] += weight;
         }
         const parents = self.store.blocks.items(.parent);

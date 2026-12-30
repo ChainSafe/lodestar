@@ -846,6 +846,64 @@ test "onFastConfirmation keeps the slot's variable update when it runs without b
     try testing.expectEqual(store.finalized_checkpoint.root, fcr.confirmed_root);
 }
 
+const FastConfirmationProvider = struct {
+    fn checkpointBalanceSource(_: *anyopaque, allocator: std.mem.Allocator, _: Checkpoint) anyerror!store_mod.BalanceSource {
+        const increments = try allocator.alloc(u16, validator_count);
+        errdefer allocator.free(increments);
+        @memset(increments, 32);
+        var active = try std.bit_set.Dynamic.initFull(allocator, validator_count);
+        errdefer active.deinit(allocator);
+        return .{ .effective_balance_increments = increments, .active = active, .slashed = try .initEmpty(allocator, validator_count) };
+    }
+
+    const vtable: StateProvider.VTable = .{
+        .justifiedBalances = Provider.justifiedBalances,
+        .slotCommitteeMembers = Provider.slotCommitteeMembers,
+        .checkpointBalanceSource = checkpointBalanceSource,
+    };
+};
+
+test "onFastConfirmation does not count votes for an invalidated block toward its ancestors" {
+    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge });
+    for ([_]bool{ false, true }) |invalidated| {
+        var store = try Store.initFromSummary(testing.allocator, &@import("config").mainnet.config, 0, anchor, anchor.slot, .{ .ctx = &Provider.instance, .vtable = &FastConfirmationProvider.vtable });
+        defer store.deinit();
+        try store.onTick(store.slotStartMs(3));
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .status = .valid }));
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
+        var voters: [validator_count]u64 = std.simd.iota(u64, validator_count);
+        var vote = indexedAttestation(&voters, 2, tagRoot(0x30), anchor.justified_checkpoint);
+        try store.onAttestation(.{ .electra = &vote }, false);
+        if (invalidated) try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x30), tagHash(0x30), tagHash(0x20), .from_block));
+
+        var fcr = try FastConfirmation.init(&store);
+        try fcr.onFastConfirmation(&store);
+        try testing.expectEqual(if (invalidated) tagRoot(1) else tagRoot(0x20), fcr.confirmed_root);
+    }
+}
+
+test "onFastConfirmation counts a Gloas block's empty votes but not votes for its invalidated payload" {
+    const config = gloasConfig();
+    const anchor = optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .fork = .gloas });
+    for ([_]u64{ 0, 1 }) |payload_index| {
+        var store = try Store.initFromSummary(testing.allocator, &config, 0, anchor, anchor.slot, .{ .ctx = &Provider.instance, .vtable = &FastConfirmationProvider.vtable });
+        defer store.deinit();
+        try store.onExecutionPayloadEnvelope(tagRoot(1), .valid);
+        try store.onTick(store.slotStartMs(3));
+        try store.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1, .fork = .gloas, .bid_parent = 1 }));
+        try store.onExecutionPayloadEnvelope(tagRoot(0x20), .syncing);
+        var voters: [validator_count]u64 = std.simd.iota(u64, validator_count);
+        var vote = indexedAttestation(&voters, 2, tagRoot(0x20), anchor.justified_checkpoint);
+        vote.data.index = payload_index;
+        try store.onAttestation(.{ .electra = &vote }, false);
+        try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(0x20), tagHash(0x20), tagHash(1), .from_block));
+
+        var fcr = try FastConfirmation.init(&store);
+        try fcr.onFastConfirmation(&store);
+        try testing.expectEqual(if (payload_index == 0) tagRoot(0x20) else tagRoot(1), fcr.confirmed_root);
+    }
+}
+
 test "onPayloadValid validates down to the merge boundary and onPayloadInvalid removes the branch" {
     const allocator = testing.allocator;
     const config = &@import("config").mainnet.config;
