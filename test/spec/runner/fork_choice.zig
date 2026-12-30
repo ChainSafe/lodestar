@@ -336,7 +336,7 @@ pub fn TestCase(comptime fork: ForkSeq) type {
         fn checkPruneKeepsHead(self: *Self) !void {
             const before = try self.store.getHead();
             const before_root = self.store.blockRoot(before.block);
-            _ = try self.store.prune();
+            _ = try self.store.prune(self.store.finalized_checkpoint.root);
             const after = try self.store.getHead();
             try expectRoot(before_root, self.store.blockRoot(after.block), "head after prune");
             try expectEqual(u8, @backingInt(before.payload_status), @backingInt(after.payload_status), "head payload status after prune");

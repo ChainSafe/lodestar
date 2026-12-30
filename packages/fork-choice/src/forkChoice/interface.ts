@@ -303,7 +303,7 @@ export interface IForkChoice {
     descendantPayloadStatus: PayloadStatus
   ): boolean;
   /**
-   * Prune items up to a finalized root.
+   * Prune items up to a finalized root: the finalized checkpoint block or one of its ancestors.
    */
   prune(finalizedRoot: RootHex): ProtoBlock[];
   setPruneThreshold(threshold: number): void;
