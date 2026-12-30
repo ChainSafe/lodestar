@@ -103,7 +103,7 @@ import {isOptimisticBlock} from "../../../util/forkChoice.js";
 import {getBlockGraffiti, toGraffitiBytes} from "../../../util/graffiti.js";
 import {getLodestarClientVersion} from "../../../util/metadata.js";
 import {ApiOptions} from "../../options.js";
-import {getStateResponseWithRegen, getStateValidatorIndex} from "../beacon/state/utils.js";
+import {getStateResponseWithRegen, getStateValidatorIndex, loadStateViewIfBytes} from "../beacon/state/utils.js";
 import {ApiError, FailureList, IndexedError, NodeIsSyncing, OnlySupportedByDVT} from "../errors.js";
 import {ApiModules} from "../types.js";
 import {notWhileSyncing} from "../utils.js";
@@ -1648,20 +1648,20 @@ export function getValidatorApi(
         }
       }
 
-      if (!state) {
-        if (epoch >= currentEpoch - 1) {
-          // Cached beacon state stores proposers for previous, current and next epoch. The
-          // requested epoch is within that range, we can use the head state at current epoch
-          state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
-        } else {
-          const res = await getStateResponseWithRegen(chain, sync, startSlot);
+      using disposableState =
+        !state && epoch < currentEpoch - 1
+          ? loadStateViewIfBytes(chain, (await getStateResponseWithRegen(chain, sync, startSlot)).state)
+          : null;
 
-          state = res.state instanceof Uint8Array ? chain.getHeadState().loadOtherState(res.state) : res.state;
-
-          if (state.epoch !== epoch) {
-            throw Error(`Loaded state epoch ${state.epoch} does not match requested epoch ${epoch}`);
-          }
+      if (disposableState) {
+        state = disposableState.state;
+        if (state.epoch !== epoch) {
+          throw Error(`Loaded state epoch ${state.epoch} does not match requested epoch ${epoch}`);
         }
+      } else if (!state) {
+        // Cached beacon state stores proposers for previous, current and next epoch. The
+        // requested epoch is within that range, we can use the head state at current epoch
+        state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
       }
 
       const stateEpoch = state.epoch;

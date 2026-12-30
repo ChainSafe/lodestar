@@ -106,6 +106,17 @@ export async function getStateResponseWithRegen(
   return res;
 }
 
+export type DisposableStateView = Disposable & {state: IBeaconStateView};
+
+/** Dispose releases the view only if it was loaded from bytes here, a view passed in may be shared with the chain caches */
+export function loadStateViewIfBytes(chain: IBeaconChain, state: IBeaconStateView | Uint8Array): DisposableStateView {
+  if (!(state instanceof Uint8Array)) {
+    return {state, [Symbol.dispose]: () => {}};
+  }
+  const loadedState = chain.getHeadState().loadOtherState(state);
+  return {state: loadedState, [Symbol.dispose]: () => loadedState.release()};
+}
+
 export function toValidatorResponse(
   index: ValidatorIndex,
   validator: phase0.Validator,

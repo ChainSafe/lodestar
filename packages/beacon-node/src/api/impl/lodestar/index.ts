@@ -18,7 +18,7 @@ import {IBeaconDb} from "../../../db/interface.js";
 import {GossipType} from "../../../network/index.js";
 import {getStateSlotFromBytes} from "../../../util/multifork.js";
 import {ProfileThread, profileThread, writeHeapSnapshot} from "../../../util/profile.js";
-import {getStateResponseWithRegen} from "../beacon/state/utils.js";
+import {getStateResponseWithRegen, loadStateViewIfBytes} from "../beacon/state/utils.js";
 import {ApiError} from "../errors.js";
 import {ApiModules} from "../types.js";
 import {getAttesterSlashingsFromIndexedAttestations} from "./attesterSlashing.js";
@@ -218,7 +218,8 @@ export function getLodestarApi({
     async getHistoricalSummaries({stateId}) {
       const {state, executionOptimistic, finalized} = await getStateResponseWithRegen(chain, sync, stateId);
 
-      const stateView = state instanceof Uint8Array ? chain.getHeadState().loadOtherState(state) : state;
+      using disposableState = loadStateViewIfBytes(chain, state);
+      const stateView = disposableState.state;
 
       const fork = config.getForkName(stateView.slot);
       if (ForkSeq[fork] < ForkSeq.capella) {
@@ -331,8 +332,8 @@ export function getLodestarApi({
       for (const [epoch, attestationsPerEpoch] of attestations) {
         const slot = computeStartSlotAtEpoch(epoch);
         const {state} = await getStateResponseWithRegen(chain, sync, slot);
-        const stateView = state instanceof Uint8Array ? chain.getHeadState().loadOtherState(state) : state;
-        const shuffling = stateView.getShufflingAtEpoch(epoch);
+        using disposableState = loadStateViewIfBytes(chain, state);
+        const shuffling = disposableState.state.getShufflingAtEpoch(epoch);
         for (const attestation of attestationsPerEpoch) {
           indexedAttestations.push(getIndexedAttestation(shuffling, forkSeq, attestation));
         }
