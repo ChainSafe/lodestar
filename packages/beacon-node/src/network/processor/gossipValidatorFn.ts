@@ -2,7 +2,6 @@ import {TopicValidatorResult} from "@libp2p/gossipsub";
 import {ChainForkConfig} from "@lodestar/config";
 import {Logger} from "@lodestar/utils";
 import {
-  AttestationError,
   AttestationErrorCode,
   AttesterSlashingErrorCode,
   BlockErrorCode,
@@ -154,9 +153,10 @@ export function getGossipValidatorBatchFn(
 
         const {clientAgent, clientVersion, propagationSource} = messageInfos[i];
 
-        if (!(e instanceof AttestationError)) {
+        // Malformed bytes throw a plain GossipActionError, which must still be rejected
+        if (!(e instanceof GossipActionError)) {
           logger.debug(
-            `Gossip batch validation ${type} threw a non-AttestationError`,
+            `Gossip batch validation ${type} threw a non-GossipActionError`,
             {peerId: prettyPrintPeerIdStr(propagationSource), clientAgent, clientVersion},
             e as Error
           );

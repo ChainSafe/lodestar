@@ -1008,7 +1008,8 @@ export class ProtoArray {
    *
    * A verdict never contradicts what fork choice already holds: a node the engine already resolved is never flipped
    * and an INVALID never crosses the justified node. The LVH is unusable when it is null, not an ancestor of the from
-   * node, or the walk to it meets such a node.
+   * node, or the walk to it meets such a node. An INVALID from a node that is already invalid still invalidates the
+   * Syncing nodes between it and an older LVH.
    *
    * An unusable LVH leaves only the claim about the judged payload. With `LVHInvalidJudged.FromBlock` that is the from
    * node: it and the nodes that inherit its payload (gloas PENDING and EMPTY variants) are invalidated, nothing above
@@ -1088,23 +1089,23 @@ export class ProtoArray {
       );
     }
     const fromStatus = this.nodes[invalidateFromIndex].executionStatus;
-    if (fromStatus !== ExecutionStatus.Syncing) {
-      return {
-        applied: false,
-        reason:
-          fromStatus === ExecutionStatus.Invalid
-            ? LVHNotAppliedReason.AlreadyApplied
-            : LVHNotAppliedReason.Contradiction,
-      };
+    if (fromStatus === ExecutionStatus.Valid || fromStatus === ExecutionStatus.PreMerge) {
+      return {applied: false, reason: LVHNotAppliedReason.Contradiction};
     }
+    const fromInvalid = fromStatus === ExecutionStatus.Invalid;
 
     let latestValidHashIndex =
       latestValidExecHash !== null ? this.getNodeIndexFromLVH(latestValidExecHash, invalidateFromIndex) : null;
     if (latestValidHashIndex === null) {
+      if (fromInvalid) {
+        return {applied: false, reason: LVHNotAppliedReason.AlreadyApplied};
+      }
       if (judged === LVHInvalidJudged.ChildPayload) {
         return {applied: false, reason: LVHNotAppliedReason.UnusableLVH};
       }
       latestValidHashIndex = this.getParentPayloadIndex(invalidateFromIndex);
+    } else if (this.nodes[latestValidHashIndex].executionStatus === ExecutionStatus.Invalid) {
+      return {applied: false, reason: LVHNotAppliedReason.Contradiction};
     }
 
     // Never invalidate the justified block, the EMPTY variant sharing its chain, or any of its ancestors.
@@ -1116,6 +1117,10 @@ export class ProtoArray {
     let nodeIndex: number | undefined = invalidateFromIndex;
     while (nodeIndex !== undefined && nodeIndex > latestValidHashIndex) {
       const node: ProtoNode = this.nodes[nodeIndex];
+      if (node.executionStatus === ExecutionStatus.Invalid) {
+        nodeIndex = node.parent;
+        continue;
+      }
       const conflict = node.executionStatus !== ExecutionStatus.Syncing;
       const justified =
         justifiedChain.has(nodeIndex) ||
@@ -1137,6 +1142,18 @@ export class ProtoArray {
 
     if (invalidateFromIndex <= latestValidHashIndex) {
       return {applied: false, reason: LVHNotAppliedReason.NothingToInvalidate};
+    }
+    if (fromInvalid) {
+      // Descendants of an invalid node are invalid, so the lowest node of the range decides for all of it
+      let lowestIndex = invalidateFromIndex;
+      let parentIndex = this.nodes[lowestIndex].parent;
+      while (parentIndex !== undefined && parentIndex > latestValidHashIndex) {
+        lowestIndex = parentIndex;
+        parentIndex = this.nodes[lowestIndex].parent;
+      }
+      if (this.nodes[lowestIndex].executionStatus === ExecutionStatus.Invalid) {
+        return {applied: false, reason: LVHNotAppliedReason.AlreadyApplied};
+      }
     }
 
     this.propagateInValidExecutionStatusByIndex(invalidateFromIndex, latestValidHashIndex, currentSlot);

@@ -34,6 +34,7 @@ lookup_candidates: *Lookup.Candidates,
 votes: ?*AddressVotes,
 admission: Admission,
 csprng: std.Random.DefaultCsprng,
+bootnodes: []const enr.Record,
 
 pub const CallSource = ActiveCalls.Source;
 pub const Response = ActiveCalls.Response;
@@ -49,7 +50,12 @@ pub const Error = ActiveCalls.Error || Channel.Error || RoutingTable.Error || er
     UnexpectedChallenge,
 };
 
-pub const InitError = Channel.InitError || ActiveCalls.InitError || RoutingTable.InitError;
+pub const InitError = Channel.InitError || ActiveCalls.InitError || RoutingTable.InitError || error{
+    TooManyBootnodes,
+    InvalidBootnode,
+};
+
+pub const bootnodes_max: usize = 64;
 
 pub const StartResult = struct {
     handle: ActiveCalls.Handle,
@@ -130,6 +136,7 @@ pub const Config = struct {
     session_idle_timeout_ms: u64 = 86_400_000,
     ip_mode: ?types.Mode = null,
     address_votes: [2]AddressVotesPolicy = .{ .{}, .{} },
+    bootnodes: []const enr.Record = &.{},
 };
 
 const Engine = @This();
@@ -143,6 +150,10 @@ pub fn init(
     config: Config,
     seed: *const [std.Random.DefaultCsprng.secret_seed_length]u8,
 ) InitError!void {
+    if (config.bootnodes.len > bootnodes_max) return error.TooManyBootnodes;
+    for (config.bootnodes) |*bootnode| if (bootnode.endpoint() == null) return error.InvalidBootnode;
+    self.bootnodes = try allocator.dupe(enr.Record, config.bootnodes);
+    errdefer allocator.free(self.bootnodes);
     if (config.call_timeout_ms == 0) return error.InvalidTimeout;
     // Admission bounds how many challenges can be pending before the first one times out.
     const challenge_capacity: usize = @intCast(@min(
@@ -181,10 +192,12 @@ pub fn init(
     self.ip_mode = config.ip_mode orelse .dual;
     self.call_timeout_ms = config.call_timeout_ms;
     self.csprng = .init(seed.*);
+    self.seedRouting();
 }
 
 pub fn deinit(self: *Engine, allocator: std.mem.Allocator) void {
     if (self.votes) |votes| allocator.destroy(votes);
+    allocator.free(self.bootnodes);
     allocator.destroy(self.lookup_candidates);
     self.admission.deinit(allocator);
     self.routing.deinit(allocator);
@@ -214,8 +227,8 @@ pub fn nextDeadlineMs(self: *const Engine) u64 {
     return next;
 }
 
-/// Seeds and starts an iterative FINDNODE lookup from the closest entries in routing.
-/// Returns 0 without starting if the routing table holds no seeds.
+/// Seeds and starts an iterative FINDNODE lookup from the closest entries in routing, adding the
+/// bootnodes first when routing is empty. Returns 0 without starting if routing remains empty.
 pub fn startLookup(
     self: *Engine,
     target: types.NodeId,
@@ -223,6 +236,8 @@ pub fn startLookup(
     query_limit: ?u16,
 ) Error!usize {
     if (self.lookup != null) return error.LookupActive;
+    // A missed revalidation PING can evict the last bootnode.
+    if (self.routing.count() == 0) self.seedRouting();
     var seeds: [Lookup.result_max]*const RoutingTable.Node = undefined;
     const closest = self.routing.closest(&target, &seeds);
     if (closest.len == 0) return 0;
@@ -238,6 +253,16 @@ pub fn startLookup(
     if (query_limit) |limit| operation.query_limit = limit;
     self.lookup = operation;
     return closest.len;
+}
+
+fn seedRouting(self: *Engine) void {
+    for (self.bootnodes) |*bootnode| {
+        const address = bootnode.endpointFor(self.ip_mode) orelse continue;
+        _ = self.routing.addKnown(&.{ .node_id = bootnode.node_id, .address = address }, bootnode) catch |err| switch (err) {
+            error.AddressLimit, error.SelfNode => continue,
+            else => unreachable,
+        };
+    }
 }
 
 /// Cancels the active lookup and its in-flight calls, returning its final summary.
