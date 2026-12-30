@@ -247,6 +247,19 @@ export async function validateGossipBlock(
   // [REJECT] The block's parent (defined by block.parent_root) passes validation.
   const canUseParentState = blockEpoch - computeEpochAtSlot(parentBlock.slot) <= MIN_SEED_LOOKAHEAD;
 
+  // Do not regenerate the validation state for a block without a valid signature
+  if (!canUseParentState || chain.regen.getStateSync(parentBlock.stateRoot) === null) {
+    if (proposerIndex >= chain.pubkeyCache.size) {
+      throw new BlockGossipError(GossipAction.REJECT, {
+        code: BlockErrorCode.UNKNOWN_PROPOSER,
+        slot: blockSlot,
+        root: blockRoot,
+        proposerIndex,
+      });
+    }
+    await verifyBlockProposerSignature(chain, signedBlock, blockRoot);
+  }
+
   const getValidationState = async () => {
     const getPreState = () =>
       chain.regen.getPreState(block, {dontTransferCache: true}, RegenCaller.validateGossipBlock);
