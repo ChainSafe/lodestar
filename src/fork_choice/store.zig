@@ -124,6 +124,7 @@ pub const Error = error{
     PayloadInvalidToValid,
     PayloadParentMismatch,
     PreGloasBlock,
+    AnchorAncestorEnvelope,
 } || Allocator.Error;
 
 /// Which payload the engine returned `INVALID` for, relative to the node where the walk starts.
@@ -1519,11 +1520,13 @@ pub const Store = struct {
 
     /// Spec `on_execution_payload_envelope`, after the caller verified the envelope and data
     /// availability. `execution_status` is `.valid` or `.syncing`. `error.PayloadInvalidToValid`
-    /// means the engine contradicted an earlier verdict.
+    /// means the engine contradicted an earlier verdict. An `AnchorAncestor` takes no envelope,
+    /// because the store does not know its bid.
     pub fn onExecutionPayloadEnvelope(self: *Store, beacon_block_root: Root, execution_status: ExecutionStatus) Error!void {
         const block = self.blockIndex(beacon_block_root) orelse return error.UnknownBlock;
         if (execution_status != .valid and execution_status != .syncing) return error.ExecutionStatusMismatch;
         if (self.blocks.items(.fork)[block].lt(.gloas)) return error.PreGloasBlock;
+        if (block < self.anchor_ancestor_count) return error.AnchorAncestorEnvelope;
         const own_payload = self.blocks.items(.own_payload)[block];
         const hash = self.blocks.items(.bid_block_hash)[block];
         const parent_node = self.parentNode(block);
@@ -1721,16 +1724,17 @@ pub const Store = struct {
             _ = self.validWalk(lvh_payload) catch return .contradiction;
         }
 
-        // Payloads in the justified checkpoint's chain are never invalidated. Starting from the
-        // justified `pending` node skips a Gloas block's own payload, which is not part of the
-        // checkpoint.
-        var justified_payloads: std.bit_set.Dynamic = try .initEmpty(self.allocator, self.payloads.len);
-        defer justified_payloads.deinit(self.allocator);
-        if (self.blockIndex(self.justified_checkpoint.root)) |justified| {
-            var justified_chain = self.payloadChain(pendingNode(justified));
-            while (justified_chain.next()) |block| {
+        // Payloads in the justified checkpoint's chain are never invalidated, nor are those an
+        // unfinalized anchor's state includes. Starting from the `pending` node skips a Gloas
+        // block's own payload, which neither the checkpoint nor the anchor state includes.
+        var protected_payloads: std.bit_set.Dynamic = try .initEmpty(self.allocator, self.payloads.len);
+        defer protected_payloads.deinit(self.allocator);
+        const unfinalized_anchor = if (self.anchor_ancestor_count > 0) self.anchor_ancestor_count else null;
+        for ([_]?BlockIndex{ self.blockIndex(self.justified_checkpoint.root), unfinalized_anchor }) |maybe_block| {
+            var protected_chain = self.payloadChain(pendingNode(maybe_block orelse continue));
+            while (protected_chain.next()) |block| {
                 const payload = own_payloads[block];
-                if (payload < PRE_MERGE_PAYLOAD) justified_payloads.set(payload);
+                if (payload < PRE_MERGE_PAYLOAD) protected_payloads.set(payload);
             }
         }
         chain = self.payloadChain(start);
@@ -1743,9 +1747,7 @@ pub const Store = struct {
             const status = self.payloadStatus(payload);
             if (status == .invalid) continue;
             const conflict = status != .syncing;
-            const justified = payload < PRE_MERGE_PAYLOAD and justified_payloads.isSet(payload);
-            // A justified anchor ancestor has no known payloads, so protect the anchor and its ancestors directly.
-            const protected = justified or (self.anchor_ancestor_count > 0 and block <= self.anchor_ancestor_count);
+            const protected = payload < PRE_MERGE_PAYLOAD and protected_payloads.isSet(payload);
             if (!conflict and !protected) continue;
             if (judged == .child_payload and conflict) return .contradiction;
             count = if (judged == .from_block) @min(i, 1) else i;

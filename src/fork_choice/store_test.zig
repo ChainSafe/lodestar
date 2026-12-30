@@ -2202,6 +2202,46 @@ test "onPayloadInvalid does not invalidate an unfinalized anchor's own payload" 
     try testing.expectEqual(pendingOf(&store, 1), try store.getHead());
 }
 
+test "onPayloadInvalid does not invalidate an unfinalized anchor's payload through another block delivering it" {
+    const config = &@import("config").mainnet.config;
+    const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot });
+    var store = try Store.initFromUnfinalizedSummary(testing.allocator, config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+    defer store.deinit();
+
+    try store.onTick(store.slotStartMs(unfinalized_anchor_slot + 2));
+    var twin = unfinalizedSummary(.{ .tag = 0x20, .parent = 0x0b, .slot = unfinalized_anchor_slot + 1 });
+    twin.payload_block_hash = tagHash(1);
+    try store.onBlockSummary(twin);
+    try testing.expectEqual(VerdictResult.nothing_to_invalidate, try store.onPayloadInvalid(tagRoot(0x20), tagHash(1), null, .from_block));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
+}
+
+test "onPayloadInvalid invalidates an unfinalized Gloas anchor's own payload" {
+    const config = gloasConfig();
+    const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .fork = .gloas, .bid_parent = 0x0b });
+    var store = try Store.initFromUnfinalizedSummary(testing.allocator, &config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+    defer store.deinit();
+
+    try store.onExecutionPayloadEnvelope(tagRoot(1), .syncing);
+    try testing.expectEqual(VerdictResult.applied, try store.onPayloadInvalid(tagRoot(1), tagHash(1), null, .from_block));
+    try testing.expectEqual(ExecutionStatus.invalid, try store.executionStatus(fullOf(&store, 1)));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
+    try testing.expectEqual(store_mod.ForkChoiceNode{ .block = store.blockIndex(tagRoot(1)).?, .payload_status = .empty }, try store.getHead());
+}
+
+test "onExecutionPayloadEnvelope rejects an envelope for an unfinalized anchor's ancestor" {
+    const config = gloasConfig();
+    const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .fork = .gloas, .bid_parent = 0x0b });
+    var store = try Store.initFromUnfinalizedSummary(testing.allocator, &config, 0, anchor, anchor.slot, &unfinalized_ancestors, Provider.stateProvider());
+    defer store.deinit();
+
+    for ([_]ExecutionStatus{ .syncing, .valid }) |status| {
+        try testing.expectError(error.AnchorAncestorEnvelope, store.onExecutionPayloadEnvelope(tagRoot(0x0b), status));
+    }
+    try testing.expect(!store.isPayloadVerified(store.blockIndex(tagRoot(0x0b)).?));
+    try testing.expectEqual(ExecutionStatus.syncing, try store.executionStatus(pendingOf(&store, 1)));
+}
+
 test "onPayloadValid validates the payload an unfinalized Gloas anchor builds on" {
     const config = gloasConfig();
     const anchor = unfinalizedSummary(.{ .tag = 1, .parent = 0x0b, .slot = unfinalized_anchor_slot, .fork = .gloas, .bid_parent = 0x0b });
