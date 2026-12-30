@@ -45,7 +45,7 @@ pub const Pair = struct {
             self.client_ctx.deinit();
             return err;
         };
-        self.client = Engine.init(test_allocator, .{
+        self.client = Engine.initWithTls(test_allocator, .{
             .tls = self.client_ctx,
             .limits = client_limits,
             .seed = &@as([32]u8, @splat(1)),
@@ -54,7 +54,7 @@ pub const Pair = struct {
             self.client_ctx.deinit();
             return err;
         };
-        self.server = Engine.init(test_allocator, .{
+        self.server = Engine.initWithTls(test_allocator, .{
             .tls = self.server_ctx,
             .limits = server_limits,
             .seed = &@as([32]u8, @splat(2)),

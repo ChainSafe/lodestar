@@ -10,7 +10,6 @@ const keys = @import("wire/keys.zig");
 const options = @import("network_core_test_support.zig").networkOptions;
 const stepAfter = @import("network_core_test_support.zig").stepAfter;
 const time = @import("time.zig");
-const transport = @import("transport.zig");
 const Engine = @import("quic/Engine.zig");
 const multistream = @import("wire/multistream.zig");
 const reqresp = @import("reqresp/root.zig");
@@ -18,6 +17,7 @@ const configuration = @import("configuration.zig");
 const policy_fixture = @import("reqresp/policy_fixture.zig");
 const network_core_test_support = @import("network_core_test_support.zig");
 const udp = @import("udp");
+const FaultIo = @import("fault_io");
 
 fn delayedRuntimeDatagram(sender: std.Io.net.Socket, address: std.Io.net.IpAddress) void {
     std.testing.io.sleep(.fromMilliseconds(10), .awake) catch unreachable;
@@ -164,6 +164,28 @@ test "core native wait honors engine timers and pending lifecycle work" {
     try std.testing.expectEqual(@as(usize, 0), repeated.transport_events.len);
 }
 
+test "core init on an occupied QUIC port fails without leaking" {
+    const occupied = try (std.Io.net.IpAddress{ .ip4 = .loopback(0) }).bind(std.testing.io, .{ .mode = .dgram, .protocol = .udp });
+    defer occupied.close(std.testing.io);
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{35}));
+    var opts = options(&key);
+    opts.startup.bind = .{ .ip4 = occupied.address.ip4 };
+    var node: NetworkCore = undefined;
+    try std.testing.expectError(error.AddressInUse, node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup));
+}
+
+test "core init rejects invalid work limits before drawing entropy or allocating" {
+    const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{34}));
+    var opts = options(&key);
+    opts.resolved.work_limits.send_per_turn_max = 0;
+    var faults: FaultIo = .{ .entropy = .{} };
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var node: NetworkCore = undefined;
+    try std.testing.expectError(error.InvalidLimits, node.init(failing.allocator(), faults.io(), &opts.resolved, opts.startup));
+    try std.testing.expectEqual(@as(usize, 0), faults.entropy_calls);
+    try std.testing.expectEqual(@as(usize, 0), failing.allocations);
+}
+
 test "core flushes a protocol reply in the turn that wrote it" {
     const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{36}));
     const spoke_key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{37}));
@@ -172,21 +194,22 @@ test "core flushes a protocol reply in the turn that wrote it" {
     try node.init(std.testing.allocator, std.testing.io, &opts.resolved, opts.startup);
     defer node.deinit(std.testing.io);
     // A bare QUIC peer: it speaks multistream by hand and runs no protocol of its own.
-    var spoke: transport.Transport = .{};
-    try spoke.init(std.testing.allocator, std.testing.io, .{ .host = &spoke_key, .bind = .{ .ip4 = .loopback(0) } });
-    defer spoke.deinit(std.testing.io);
+    var spoke_node: transport_test.Node = .{};
+    try spoke_node.initHost(&spoke_key, .{}, .{ .bind = .{ .ip4 = .loopback(0) } });
+    defer spoke_node.deinit();
+    const spoke = &spoke_node.transport;
     const conn = try spoke.dialPeer(std.testing.io, node.transport.localAddress(), node.peerId(), try Now.read(std.testing.io));
     var events: [32]Engine.Event = undefined;
     var connected = false;
     for (0..400) |_| {
-        const stepped = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
+        const stepped = try transport_test.step(spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
         for (events[0..stepped.events]) |event| connected = connected or event == .connected;
         _ = try stepAfter(&node, 1);
         if (connected) break;
     }
     try std.testing.expect(connected);
     for (0..20) |_| {
-        _ = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
+        _ = try transport_test.step(spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
         _ = try stepAfter(&node, 1);
     }
 
@@ -195,7 +218,7 @@ test "core flushes a protocol reply in the turn that wrote it" {
     var proposal: [256]u8 = undefined;
     const hello = try dialer.initialWrite(&proposal);
     try std.testing.expectEqual(hello.len, try spoke.engine.write(stream, hello, false));
-    const flushed = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).check();
+    const flushed = try transport_test.step(spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(0) }).check();
     try std.testing.expect(flushed.progress.datagrams_sent > 0);
 
     const turn = try stepAfter(&node, 100);
@@ -210,7 +233,7 @@ test "core flushes a protocol reply in the turn that wrote it" {
     var reply: [256]u8 = undefined;
     var received: usize = 0;
     for (0..20) |_| {
-        _ = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(10) }).check();
+        _ = try transport_test.step(spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(10) }).check();
         received += (try spoke.engine.read(stream, reply[received..])).len;
         if (received >= hello.len) break;
     }
@@ -249,13 +272,14 @@ test "core idle turns with pending negotiations are never due for reqresp or neg
     defer node.deinit(std.testing.io);
     // A bare QUIC peer never answers the node's identify, meshsub and status proposals, so
     // their negotiations stay pending on future deadlines.
-    var spoke: transport.Transport = .{};
-    try spoke.init(std.testing.allocator, std.testing.io, .{ .host = &spoke_key, .bind = .{ .ip4 = .loopback(0) } });
-    defer spoke.deinit(std.testing.io);
+    var spoke_node: transport_test.Node = .{};
+    try spoke_node.initHost(&spoke_key, .{}, .{ .bind = .{ .ip4 = .loopback(0) } });
+    defer spoke_node.deinit();
+    const spoke = &spoke_node.transport;
     _ = try spoke.dialPeer(std.testing.io, node.transport.localAddress(), node.peerId(), try Now.read(std.testing.io));
     var events: [32]Engine.Event = undefined;
     for (0..40) |_| {
-        _ = try transport_test.step(&spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
+        _ = try transport_test.step(spoke, std.testing.io, &events, .{ .wait_max = .fromMilliseconds(1) }).check();
         _ = try stepAfter(&node, 1);
     }
     try std.testing.expect(node.protocols.router.negotiator.negotiatingCount() > 0);

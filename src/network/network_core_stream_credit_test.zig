@@ -98,7 +98,7 @@ fn reopenGossip(node: *NetworkCore, conn: t.ConnectionHandle) !Engine.StreamHand
     const handler = node.protocols.gossipsub;
     const index = handler.sessions.find(conn).?;
     const stream = handler.sessions.outStream(index).?;
-    session_io.resetOutbound(handler, &node.transport.engine, index);
+    session_io.resetOutbound(handler, &node.engine, index);
     handler.sessions.setOutbound(index, .pending);
     return stream;
 }

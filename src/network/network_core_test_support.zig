@@ -358,8 +358,8 @@ pub const Setup = struct {
         try self.server.init(std.testing.allocator, io, &resolved, .{ .host = &server_key, .bind = .{ .ip4 = .loopback(0) }, .local = local, .clock = slot_clock });
         self.initialized[1] = true;
         self.server_inbox.attach(self.server.protocols.gossipsub);
-        self.pair.client = &self.client.transport.engine;
-        self.pair.server = &self.server.transport.engine;
+        self.pair.client = &self.client.engine;
+        self.pair.server = &self.server.engine;
         self.pair.client_sockets = self.client.transport.sockets.handles();
         self.pair.server_sockets = self.server.transport.sockets.handles();
         self.pair.client_local = self.client.transport.localAddress();

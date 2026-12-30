@@ -8,8 +8,8 @@ pub fn emit(peer: *Peer, id: u32) !void {
     const control_reqresp = peer.protocols.control_reqresp.pendingCounts();
     const gossip = peer.protocols.gossipsub.resourceSnapshot();
     var streams: usize = 0;
-    for (peer.transport.engine.registry.activeIndices()) |index| {
-        for (peer.transport.engine.registry.slots[index].table.entries) |entry| {
+    for (peer.engine.registry.activeIndices()) |index| {
+        for (peer.engine.registry.slots[index].table.entries) |entry| {
             if (entry.claimed) streams += 1;
         }
     }
@@ -27,7 +27,7 @@ pub fn emit(peer: *Peer, id: u32) !void {
     try control.emit(peer.allocator, .{
         .id = id,
         .ok = true,
-        .connections = peer.transport.engine.registry.activeIndices().len,
+        .connections = peer.engine.registry.activeIndices().len,
         .streams = streams,
         .heldFin = peer.held_finish != null,
         .finishCalls = peer.finish_calls,
@@ -36,7 +36,7 @@ pub fn emit(peer: *Peer, id: u32) !void {
         .outboundVersion = outbound_version,
         .steps = peer.steps,
         .connectionIndex = if (peer.conn) |conn| @as(?u16, conn.index) else null,
-        .connectionDirection = if (peer.conn) |conn| if (peer.transport.engine.direction(conn)) |direction| @as(?[]const u8, @tagName(direction)) else null else null,
+        .connectionDirection = if (peer.conn) |conn| if (peer.engine.direction(conn)) |direction| @as(?[]const u8, @tagName(direction)) else null else null,
         .connectionGeneration = if (peer.conn) |conn| @as(?u32, conn.generation) else null,
         .malformedRpcs = peer.protocols.gossipsub.counters.malformed_rpcs,
         .gossipPeers = gossip.admitted_peers,

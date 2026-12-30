@@ -1,7 +1,8 @@
 const std = @import("std");
 const Transport = @import("transport.zig").Transport;
 const keys = @import("wire/keys.zig");
-const Event = @import("quic/Engine.zig").Event;
+const Engine = @import("quic/Engine.zig");
+const Event = Engine.Event;
 const Now = @import("types.zig").Now;
 const wait = @import("wait.zig");
 const constants = @import("constants.zig");
@@ -9,20 +10,25 @@ const c = @import("quic/binding.zig").c;
 const os = @import("builtin").os.tag;
 
 pub const Node = struct {
+    engine: Engine = undefined,
     transport: Transport = .{},
 
     pub fn init(self: *Node, seed: u8) !void {
         const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{seed}));
-        try self.transport.init(std.testing.allocator, std.testing.io, .{
-            .host = &key,
-            .bind = .{ .ip4 = .loopback(0) },
-        });
-        errdefer self.transport.deinit(std.testing.io);
+        try self.initHost(&key, .{}, .{ .bind = .{ .ip4 = .loopback(0) } });
+        errdefer self.deinit();
         try singlePacketInitial(&self.transport);
+    }
+
+    pub fn initHost(self: *Node, host: *const keys.KeyPair, limits: Engine.Limits, options: Transport.Options) !void {
+        self.engine = try Engine.init(std.testing.allocator, std.testing.io, host, limits);
+        errdefer self.engine.deinit();
+        try self.transport.init(&self.engine, std.testing.io, options);
     }
 
     pub fn deinit(self: *Node) void {
         self.transport.deinit(std.testing.io);
+        self.engine.deinit();
     }
 };
 

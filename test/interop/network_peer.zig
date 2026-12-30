@@ -24,6 +24,7 @@ const Delivery = struct {
 };
 
 pub const Peer = struct {
+    engine: Engine = undefined,
     transport: network.Transport = .{},
     protocols: network.Protocols,
     io: std.Io,
@@ -96,7 +97,7 @@ pub const Peer = struct {
         for (events[0..stepped.events]) |event| switch (event) {
             .connected => |c| {
                 self.conn = c.conn;
-                _ = self.protocols.gossipsub.peerConnected(&self.transport.engine, c.conn, false, self.now);
+                _ = self.protocols.gossipsub.peerConnected(&self.engine, c.conn, false, self.now);
                 var text: [network.wire.peer_id.text_length_max]u8 = undefined;
                 try control.emit(self.allocator, .{ .event = "connected", .peer = c.peer_id.toText(&text), .generation = c.conn.generation });
             },
@@ -104,14 +105,14 @@ pub const Peer = struct {
                 if (self.conn) |conn| if (std.meta.eql(conn, c.conn)) {
                     self.conn = null;
                 };
-                const slot = &self.transport.engine.registry.slots[c.conn.index];
+                const slot = &self.engine.registry.slots[c.conn.index];
                 try control.emit(self.allocator, .{ .event = "closed", .reason = @tagName(c.reason), .tls = if (slot.handshake.failure) |failure| @errorName(failure) else null });
             },
             else => {},
         };
         var controls: [16]network.reqresp.ReqResp.Event = undefined;
         var identified: [4]network.identify.Handler.Result = undefined;
-        const counts = self.protocols.process(&self.transport.engine, events[0..stepped.events], self.now, .{ .application = &requests, .control = &controls, .identify = &identified });
+        const counts = self.protocols.process(&self.engine, events[0..stepped.events], self.now, .{ .application = &requests, .control = &controls, .identify = &identified });
         for (requests[0..counts.application]) |event| try self.requestEvent(&self.protocols.reqresp, event);
         for (controls[0..counts.control]) |event| try self.requestEvent(&self.protocols.control_reqresp, event);
         for (identified[0..counts.identify]) |*completion| switch (completion.outcome) {
@@ -173,7 +174,7 @@ pub const Peer = struct {
                 const decoded_context = owner.outbound[c.request.index].request.io.decoder.context();
                 const context_hex = if (decoded_context) |digest| std.fmt.bytesToHex(digest, .lower) else null;
                 try control.emit(self.allocator, .{ .event = "chunk", .length = c.bytes.len, .sha256 = hash(c.bytes), .context = if (context_hex) |*value| @as(?[]const u8, value) else null, .result = 0 });
-                std.debug.assert(owner.consume(&self.transport.engine, &self.protocols.router, c.request, self.now));
+                std.debug.assert(owner.consume(&self.engine, &self.protocols.router, c.request, self.now));
             },
             .done => {
                 self.outbound = false;
@@ -230,7 +231,7 @@ pub const Peer = struct {
         } else if (std.mem.eql(u8, c.op, "identify")) {
             if (!self.status_accepted) return error.StatusRequired;
             const conn = self.conn orelse return error.NoConnection;
-            try self.protocols.identify.start(&self.protocols.router, &self.transport.engine, .{ .index = 0, .generation = conn.generation }, conn, self.now);
+            try self.protocols.identify.start(&self.protocols.router, &self.engine, .{ .index = 0, .generation = conn.generation }, conn, self.now);
         } else if (std.mem.eql(u8, c.op, "subscribe")) {
             const parsed = Gossip.topic.parseCanonical(c.topic orelse topic) orelse return error.InvalidTopic;
             if (parsed.name.kind != .beacon_block) return error.InvalidTopic;
@@ -252,7 +253,7 @@ pub const Peer = struct {
             if (self.outbound) return error.Busy;
             const large = c.large orelse false;
             const owner = if (large) &self.protocols.reqresp else &self.protocols.control_reqresp;
-            _ = try owner.request(&self.transport.engine, &self.protocols.router, self.conn orelse return error.NoConnection, if (large) .blocks_by_range_v2 else .ping_v1, if (large) &range else &ping, self.sink, .{ .expected_chunks = 1 }, self.now);
+            _ = try owner.request(&self.engine, &self.protocols.router, self.conn orelse return error.NoConnection, if (large) .blocks_by_range_v2 else .ping_v1, if (large) &range else &ping, self.sink, .{ .expected_chunks = 1 }, self.now);
             self.outbound = true;
         } else return self.schedule(c);
         try control.emit(self.allocator, .{ .id = c.id, .ok = true });
@@ -285,7 +286,7 @@ pub const Peer = struct {
             self.response_seed = c.seed orelse 0x6d2b79f5;
         } else if (std.mem.eql(u8, c.op, "disconnect")) {
             if (self.conn) |conn| {
-                _ = self.transport.engine.close(conn, 0);
+                _ = self.engine.close(conn, 0);
             }
         } else if (std.mem.eql(u8, c.op, "ids")) {
             return snapshot.ids(self.allocator, c.id);
@@ -329,7 +330,9 @@ pub fn main(init: std.process.Init) !void {
     defer a.destroy(peer);
     peer.* = .{ .application = application, .allocator = a, .io = init.io, .protocols = undefined, .sink = undefined, .response = undefined };
     const key = try network.wire.keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{31}));
-    try peer.transport.init(a, init.io, .{ .host = &key, .bind = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = 0 } }, .limits = .{ .connections_max = 4, .handshaking_max = 4, .dialing_max = 2, .outbound_max = 3 } });
+    peer.engine = try Engine.init(a, init.io, &key, .{ .connections_max = 4, .handshaking_max = 4, .dialing_max = 2, .outbound_max = 3 });
+    defer peer.engine.deinit();
+    try peer.transport.init(&peer.engine, init.io, .{ .bind = .{ .ip4 = .{ .bytes = .{ 127, 0, 0, 1 }, .port = 0 } } });
     defer peer.transport.deinit(init.io);
     const forks: []const network.types.ForkEntry = &.{.{ .digest = if (application) applicationDigest() else .{ 1, 0, 0, 0 }, .fork = .deneb }};
     const protocols_options: network.Protocols.Options = .{
@@ -360,7 +363,7 @@ pub fn main(init: std.process.Init) !void {
         .router = .{ .outbound_max = 16 },
         .gossipsub = .{ .topic_policy = &gossip_topics, .message_id_policy = .{ .phase0_digest = .{ 1, 0, 0, 0 } }, .random_seed = 0x6d2b79f5 },
     };
-    const local = try protocols_options.identify.makeLocal(&peer.transport.peerId(), &peer.transport.sockets.localAddresses());
+    const local = try protocols_options.identify.makeLocal(&peer.engine.localPeerId(), &peer.transport.sockets.localAddresses());
     peer.protocols = try network.Protocols.init(a, protocols_options, &local);
     defer peer.protocols.deinit();
     peer.control_responses = try a.alloc([92]u8, peer.protocols.control_reqresp.inbound.len);
@@ -371,7 +374,7 @@ pub fn main(init: std.process.Init) !void {
     peer.response = try a.alloc(u8, max_payload);
     defer a.free(peer.response);
 
-    defer peer.protocols.shutdown(&peer.transport.engine, peer.now);
+    defer peer.protocols.shutdown(&peer.engine, peer.now);
     try control.run(peer);
 }
 

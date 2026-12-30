@@ -89,15 +89,16 @@ fn writeNativeCounters(self: *const Context, w: *prom.Encoder) prom.Error!void {
 
 fn writeQuic(self: *const Context, w: *prom.Encoder) prom.Error!void {
     const transport = &self.owner.transport;
-    const snapshot = transport.engine.metricsSnapshot();
+    const engine = &self.owner.engine;
+    const snapshot = engine.metricsSnapshot();
     try snapshot.write(w);
     try w.scalar(.{ .name = "lodestar_quic_receive_turns_total", .kind = .counter, .help = "QUIC socket receive turns" }, transport.counters.receive_turns);
     try w.scalar(.{ .name = "lodestar_quic_receive_budget_exhausted_total", .kind = .counter, .help = "QUIC receive turns that consumed the datagram budget; more data may remain in the socket" }, transport.counters.receive_budget_exhausted);
     try w.scalar(.{ .name = "lodestar_quic_receive_datagrams_per_turn", .kind = .gauge, .help = "Configured QUIC receive datagram budget per network turn" }, transport.work_limits.receive_per_turn_max);
-    try w.scalar(.{ .name = "lodestar_quic_initial_congestion_window_packets", .kind = .gauge, .help = "Configured initial QUIC congestion window in packets" }, transport.engine.limits.initial_congestion_window_packets);
+    try w.scalar(.{ .name = "lodestar_quic_initial_congestion_window_packets", .kind = .gauge, .help = "Configured initial QUIC congestion window in packets" }, engine.limits.initial_congestion_window_packets);
     const windows = try w.family(.{ .name = "lodestar_quic_receive_window_bytes", .kind = .gauge, .help = "Configured per-connection and per-stream QUIC receive flow control limits", .labels = &.{"scope"}, .unit = .bytes });
-    try windows.sample(.{"connection"}, transport.engine.connection_window);
-    try windows.sample(.{"stream"}, transport.engine.stream_window);
+    try windows.sample(.{"connection"}, engine.connection_window);
+    try windows.sample(.{"stream"}, engine.stream_window);
 }
 
 fn writeSockets(self: *const Context, w: *prom.Encoder) prom.Error!void {
@@ -165,7 +166,7 @@ fn writeRememberedPeers(self: *const Context, w: *prom.Encoder) prom.Error!void 
 }
 
 fn writeTransportConnections(self: *const Context, w: *prom.Encoder) prom.Error!void {
-    const transport = self.owner.transport.engine.resourceSnapshot();
+    const transport = self.owner.engine.resourceSnapshot();
     try w.scalar(.{ .name = "lodestar_quic_connection_slots_count", .kind = .gauge, .help = "Occupied QUIC slots, including closed connections awaiting retirement" }, transport.active);
     try w.scalar(.{ .name = "lodestar_quic_connections_handshaking_count", .kind = .gauge, .help = "Inbound QUIC connections still handshaking" }, transport.handshaking);
 }
@@ -347,7 +348,7 @@ fn writeGossipTopics(self: *const Context, w: *prom.Encoder) prom.Error!void {
     try gossip_metrics.writeMessages(self.owner.protocols.gossipsub, w);
 }
 fn writeConnections(self: *const Context, w: *prom.Encoder) prom.Error!void {
-    const counters = &self.owner.transport.engine.connection_metrics;
+    const counters = &self.owner.engine.connection_metrics;
     try w.enums(.{
         .name = "lodestar_quic_connections_established_total",
         .kind = .counter,

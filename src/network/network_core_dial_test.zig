@@ -238,7 +238,7 @@ test "core simultaneous selected dials consume one commitment and preserve dupli
         }) == .admitted);
         try owner.connect(identity, &.{address}, setup.pair.now);
         var intents: [1]SelectedDial = undefined;
-        try std.testing.expectEqual(@as(usize, 1), owner.selectDials(node.protocols.gossipsub, &node.transport.engine, setup.pair.now, &intents));
+        try std.testing.expectEqual(@as(usize, 1), owner.selectDials(node.protocols.gossipsub, &node.engine, setup.pair.now, &intents));
         const conn = try node.transport.engine.dial(&intents[0].address, &node.transport.localAddress(), intents[0].peer, setup.pair.now);
         try std.testing.expect(owner.dialStarted(intents[0].token, conn));
     }

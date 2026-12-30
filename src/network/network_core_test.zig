@@ -127,13 +127,13 @@ test "core maintenance isolates slow peers and full application capacity" {
     const size = rr.Protocol.blocks_by_root_v2.info().response_max;
     const sinks = try std.testing.allocator.alloc(u8, 2 * size);
     defer {
-        hub.protocols.reqresp.cancelAll(&hub.transport.engine, &hub.protocols.router, hub.last_now);
+        hub.protocols.reqresp.cancelAll(&hub.engine, &hub.protocols.router, hub.last_now);
         std.testing.allocator.free(sinks);
     }
     const calls = backing_hub.allocations;
     for (0..2) |index| _ = try hub.sendReqRespRequest(&fixture.nodes[1].peerId(), .blocks_by_root_v2, &(@as([32]u8, @splat(1))), sinks[index * size ..][0..size], .{}, hub.last_now);
-    for (0..10) |_| _ = try hub.protocols.router.beginMeshsub(&hub.transport.engine, conn, hub.last_now);
-    try std.testing.expectError(error.NegotiationTableFull, hub.protocols.router.beginMeshsub(&hub.transport.engine, conn, hub.last_now));
+    for (0..10) |_| _ = try hub.protocols.router.beginMeshsub(&hub.engine, conn, hub.last_now);
+    try std.testing.expectError(error.NegotiationTableFull, hub.protocols.router.beginMeshsub(&hub.engine, conn, hub.last_now));
     var status = healthy.localState().status;
     status.head_slot = 42;
     try healthy.updateStatus(&status);

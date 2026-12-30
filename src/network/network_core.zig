@@ -108,6 +108,7 @@ pub const NetworkCore = struct {
     local_revision: u64 = 0,
     allocations: CountingAllocator,
     allocator: std.mem.Allocator,
+    engine: Engine,
     transport: Transport,
     peer_manager: manager.PeerManager,
     protocols: Protocols,
@@ -154,7 +155,10 @@ pub const NetworkCore = struct {
         self.host_runnable = false;
         self.discovery = null;
         self.last_now = try Now.read(io);
-        try self.transport.init(allocator, io, .{ .host = startup.host, .bind = startup.bind, .limits = resolved.limits, .work_limits = resolved.work_limits, .socket_buffers = resolved.socket_buffers.quic });
+        try resolved.work_limits.validate();
+        self.engine = try Engine.init(allocator, io, startup.host, resolved.limits);
+        errdefer self.engine.deinit();
+        try self.transport.init(&self.engine, io, .{ .bind = startup.bind, .work_limits = resolved.work_limits, .socket_buffers = resolved.socket_buffers.quic });
         errdefer self.transport.deinit(io);
         if (startup.discovery) |discovery_options| {
             const owned = try allocator.create(peers.Discovery);
@@ -169,11 +173,11 @@ pub const NetworkCore = struct {
         var protocols_options = resolved.core.protocols;
         protocols_options.reqresp.request_fork = local.fork.fork;
         protocols_options.control_reqresp.request_fork = local.fork.fork;
-        const identify_base = try protocols_options.identify.makeLocal(&self.transport.peerId(), &self.transport.sockets.localAddresses());
+        const identify_base = try protocols_options.identify.makeLocal(&self.engine.localPeerId(), &self.transport.sockets.localAddresses());
         const identify_local = try prepareIdentifyLocal(&identify_base, self.advertisementEndpoints(), router.Router.initialCapabilities(protocols_options.router));
         self.protocols = try Protocols.init(allocator, protocols_options, &identify_local);
         errdefer self.protocols.deinit();
-        self.peer_manager = try manager.PeerManager.init(allocator, &self.transport.peerId(), &local, resolved.core.peerManager(), self.protocols.router.capabilities().receive, self.transport.engine.limits.connections_max);
+        self.peer_manager = try manager.PeerManager.init(allocator, &self.engine.localPeerId(), &local, resolved.core.peerManager(), self.protocols.router.capabilities().receive, self.engine.limits.connections_max);
         errdefer self.peer_manager.deinit();
         self.peer_manager.loadRemembered(startup.remembered, self.last_now);
         self.protocols.gossipsub.clock = io;
@@ -199,6 +203,7 @@ pub const NetworkCore = struct {
         self.peer_manager.deinit();
         self.allocator.free(self.native_events);
         self.transport.deinit(io);
+        self.engine.deinit();
         std.debug.assert(self.allocations.bytes == 0);
         self.initialized = false;
     }
@@ -210,20 +215,20 @@ pub const NetworkCore = struct {
         if (!pm.stop()) return;
         self.last_now = now;
         self.host_wake = null;
-        self.transport.engine.stopAdmission();
-        self.protocols.shutdown(&self.transport.engine, now);
+        self.engine.stopAdmission();
+        self.protocols.shutdown(&self.engine, now);
         var cursor: usize = 0;
         while (pm.retireNextConnection(&cursor, now)) |retired| self.releaseConnection(retired, now);
         var close: [peers.Dialing.attempts_max]t.ConnectionHandle = undefined;
         for (pm.shutdownDials(now, &close)) |conn| self.closeDial(conn);
         if (self.discovery) |owned| owned.shutdown();
-        self.transport.engine.closeAll();
+        self.engine.closeAll();
     }
     pub fn phase(self: *const NetworkCore) manager.PeerManager.Phase {
         return self.peer_manager.phase;
     }
     pub fn peerId(self: *const NetworkCore) t.PeerId {
-        return self.transport.peerId();
+        return self.engine.localPeerId();
     }
     pub fn localMultiaddr(self: *const NetworkCore) Multiaddr {
         return self.transport.localMultiaddr();
@@ -249,7 +254,7 @@ pub const NetworkCore = struct {
         if (self.peer_manager.cancelConnect(identity, now)) |conn| self.closeDial(conn);
     }
     fn closeDial(self: *NetworkCore, conn: t.ConnectionHandle) void {
-        const engine = &self.transport.engine;
+        const engine = &self.engine;
         if (engine.peerId(conn) != null) _ = engine.close(conn, 0) else _ = engine.abandon(conn);
     }
     pub fn addDirectPeer(self: *NetworkCore, identity: *const t.PeerId, addresses: []const t.Address, now: Now) !void {
@@ -296,11 +301,11 @@ pub const NetworkCore = struct {
         const snapshot = self.peer_manager.catalog.get(peer) orelse return error.StalePeer;
         const conn = snapshot.connection orelse return error.Disconnected;
         if (self.peer_manager.phase != .running) return error.Stopped;
-        return self.protocols.request(&self.transport.engine, conn, protocol, request, sink, options, now);
+        return self.protocols.request(&self.engine, conn, protocol, request, sink, options, now);
     }
     /// Releases the delivered response chunk and permits the next write into the sink.
     pub fn consumeResponse(self: *NetworkCore, request: rr.ReqResp.RequestHandle, now: Now) bool {
-        return self.protocols.reqresp.consume(&self.transport.engine, &self.protocols.router, request, now);
+        return self.protocols.reqresp.consume(&self.engine, &self.protocols.router, request, now);
     }
     /// Borrows bytes until chunk_sent or terminal delivery. Readiness is not a reservation.
     pub fn respond(self: *NetworkCore, request: rr.ReqResp.RequestHandle, bytes: []const u8, context: ?ForkEntry, now: Now) rr.ReqResp.RespondError!void {
@@ -316,7 +321,7 @@ pub const NetworkCore = struct {
     }
     /// Cancels I/O immediately. Pending notifications precede the terminal that ends borrows.
     pub fn cancelRequest(self: *NetworkCore, request: rr.ReqResp.RequestHandle, now: Now) bool {
-        return self.protocols.reqresp.cancel(&self.transport.engine, &self.protocols.router, request, now);
+        return self.protocols.reqresp.cancel(&self.engine, &self.protocols.router, request, now);
     }
     /// Holds host execution capacity independently of request completion, without extending borrows.
     pub fn retainServing(self: *NetworkCore, request: rr.ReqResp.RequestHandle) ?rr.ReqResp.ServingHandle {
@@ -330,7 +335,7 @@ pub const NetworkCore = struct {
         return self.protocols.reqresp.responseReadiness(request);
     }
     pub fn peerIdentity(self: *const NetworkCore, connection: t.ConnectionHandle) ?t.PeerId {
-        return self.transport.engine.peerId(connection);
+        return self.engine.peerId(connection);
     }
 
     pub fn publishGossipWithOptions(self: *NetworkCore, topic: []const u8, bytes: []const u8, options: gossip.Gossipsub.PublishOptions, now: Now) !gossip.Gossipsub.PublishOutcome {
@@ -380,8 +385,8 @@ pub const NetworkCore = struct {
     pub fn beginGracefulClose(self: *NetworkCore, now: Now) void {
         const pm = &self.peer_manager;
         if (!pm.quiesce(now)) return;
-        self.transport.engine.stopAdmission();
-        self.protocols.closeApplications(&self.transport.engine, now);
+        self.engine.stopAdmission();
+        self.protocols.closeApplications(&self.engine, now);
         var active = self.protocols.router.active_capabilities;
         active.receive = .{};
         self.protocols.router.setCapabilities(active);
@@ -526,7 +531,7 @@ pub const NetworkCore = struct {
         const pm = &self.peer_manager;
         var result = pm.schedule(self.protocols.gossipsub, now, .{ .peers = outputs.peers.len, .dials = dials_per_turn });
         result = result.merge(self.protocols.schedule(.{ .application = outputs.application.len, .control = controls_per_turn, .identify = identify_per_turn }));
-        result = result.merge(self.transport.engine.schedule(self.native_events.len));
+        result = result.merge(self.engine.schedule(self.native_events.len));
         if (pm.phase == .running) if (self.discovery) |owned| {
             result = result.merge(owned.schedule());
         };
@@ -583,7 +588,7 @@ pub const NetworkCore = struct {
         const start = timing.now(io);
         self.turn_timing.begin(start);
         self.last_now = tick;
-        self.transport.engine.releaseReported();
+        self.engine.releaseReported();
         var result: Result = .{
             .transport = .{ .now = tick },
             .readiness = readiness,
@@ -609,8 +614,8 @@ pub const NetworkCore = struct {
             };
         }
         self.turn_timing.mark(io, .receive);
-        self.transport.engine.advance(tick);
-        const event_count = self.transport.engine.pollEvents(self.native_events);
+        self.engine.advance(tick);
+        const event_count = self.engine.pollEvents(self.native_events);
         result.transport_events = self.native_events[0..event_count];
         self.turn_timing.mark(io, .transport);
         if (!result.cancelled) {
@@ -641,8 +646,8 @@ pub const NetworkCore = struct {
 
     fn dial(self: *NetworkCore, io: std.Io, tick: Now, result: *Result) void {
         var selected: [dials_per_turn]manager.SelectedDial = undefined;
-        const room = self.transport.engine.limits.dialing_max -| self.transport.engine.resourceSnapshot().dialing;
-        const count = self.peer_manager.selectDials(self.protocols.gossipsub, &self.transport.engine, tick, selected[0..@min(room, selected.len)]);
+        const room = self.engine.limits.dialing_max -| self.engine.resourceSnapshot().dialing;
+        const count = self.peer_manager.selectDials(self.protocols.gossipsub, &self.engine, tick, selected[0..@min(room, selected.len)]);
         for (selected[0..count], 0..) |attempt, index| {
             const handle = self.transport.dialPeer(io, attempt.address, attempt.peer, tick) catch |err| {
                 if (err == error.DestinationUnreachable or err == error.SourceUnavailable) {
@@ -678,7 +683,7 @@ pub const NetworkCore = struct {
     fn process(self: *NetworkCore, events: []const Engine.Event, now: Now, slot: u64, outputs: Outputs) Counts {
         std.debug.assert(events.len <= limits.events_per_turn_max);
         const pm = &self.peer_manager;
-        const quic = &self.transport.engine;
+        const quic = &self.engine;
         if (pm.phase == .running) {
             var close: [peers.Dialing.attempts_max]t.ConnectionHandle = undefined;
             for (pm.expireDials(now, &close)) |conn| self.closeDial(conn);
@@ -714,12 +719,12 @@ pub const NetworkCore = struct {
     }
 
     fn controlIo(self: *NetworkCore) peers.Control.Io {
-        return .{ .reqresp = &self.protocols.control_reqresp, .router = &self.protocols.router, .engine = &self.transport.engine };
+        return .{ .reqresp = &self.protocols.control_reqresp, .router = &self.protocols.router, .engine = &self.engine };
     }
 
     fn transportEvent(self: *NetworkCore, event: *const Engine.Event, now: Now) void {
         const pm = &self.peer_manager;
-        const quic = &self.transport.engine;
+        const quic = &self.engine;
         switch (event.*) {
             .connected => |*connected| {
                 if (pm.phase == .quiescing) {
@@ -760,7 +765,7 @@ pub const NetworkCore = struct {
         self.releaseConnection(retired, now);
     }
     fn releaseConnection(self: *NetworkCore, retired: manager.PeerManager.Retired, now: Now) void {
-        const quic = &self.transport.engine;
+        const quic = &self.engine;
         const pm = &self.peer_manager;
         if (pm.control.releaseConnection(&self.controlIo(), retired.peer, retired.conn, now)) |*fault| pm.requestFault(fault, now);
         self.protocols.gossipsub.retireConnection(&self.protocols.router, quic, retired.conn, now);
