@@ -1,8 +1,8 @@
 //! DiscV5 node discovery.
 //!
 //! Engine owns protocol state, routing table revalidation and a seeded CSPRNG, with caller-supplied
-//! time. Transport owns its Engine, shared UDP sockets and bounded packet I/O. Lookup owns discovery
-//! policy.
+//! time. Transport borrows an Engine from its owner and owns shared UDP sockets and bounded packet
+//! I/O. Lookup owns discovery policy.
 
 pub const ActiveCalls = @import("ActiveCalls.zig");
 pub const Admission = @import("Admission.zig");

@@ -12,9 +12,8 @@ const SocketPair = @import("udp").SocketPair;
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
-const KeyPair = @import("identity/crypto.zig").KeyPair;
 
-engine: Engine,
+engine: *Engine,
 sockets: SocketPair,
 send_drops: SocketPair.SendDrops = .{},
 scratch: Engine.Scratch = .{},
@@ -24,7 +23,6 @@ receive_buffer: [constants.packet_size_max]u8 = undefined,
 
 const outbound_poll_max: usize = 300;
 
-pub const InitError = Engine.InitError || std.Io.RandomSecureError;
 pub const Error = Engine.Error || SocketPair.DatagramError ||
     SocketPair.SendError || error{
     DestinationUnreachable,
@@ -83,20 +81,12 @@ pub const Input = SocketPair.DatagramError!?SocketPair.Datagram;
 
 const Transport = @This();
 
-/// Takes ownership of bound sockets on success.
-pub fn init(self: *Transport, allocator: std.mem.Allocator, io: std.Io, sockets: SocketPair, key: KeyPair, record: enr.Record, config: Engine.Config) InitError!void {
-    var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
-    defer std.crypto.secureZero(u8, &seed);
-    try std.Io.randomSecure(io, &seed);
-    var engine_config = config;
-    if (config.ip_mode) |mode| std.debug.assert(sockets.mode() == .dual or sockets.mode() == mode);
-    engine_config.ip_mode = config.ip_mode orelse sockets.mode();
-    self.* = .{ .engine = undefined, .sockets = sockets };
-    try self.engine.init(allocator, key, record, engine_config, &seed);
+/// Takes ownership of bound sockets.
+pub fn init(self: *Transport, engine: *Engine, sockets: SocketPair) void {
+    self.* = .{ .engine = engine, .sockets = sockets };
 }
 
-pub fn deinit(self: *Transport, allocator: std.mem.Allocator, io: std.Io) void {
-    self.engine.deinit(allocator);
+pub fn deinit(self: *Transport, io: std.Io) void {
     self.sockets.close(io);
     self.* = undefined;
 }
@@ -122,19 +112,6 @@ pub fn startCall(
         self.engine.onSendFailure(started.handle, err != error.DestinationUnreachable);
         return err;
     };
-}
-
-pub fn startLookup(
-    self: *Transport,
-    target: types.NodeId,
-    filter: ?Engine.LookupFilter,
-    query_limit: ?u16,
-) Engine.Error!usize {
-    return self.engine.startLookup(target, filter, query_limit);
-}
-
-pub fn cancelLookup(self: *Transport) ?Engine.LookupResult {
-    return self.engine.cancelLookup();
 }
 
 /// Sends all outbound calls currently due from Engine.
