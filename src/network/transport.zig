@@ -2,17 +2,15 @@ const std = @import("std");
 const builtin = @import("builtin");
 const constants = @import("constants.zig");
 const Engine = @import("quic/Engine.zig");
-const keys = @import("wire/keys.zig");
 const multiaddr = @import("wire/multiaddr.zig");
 const peer_id = @import("wire/peer_id.zig");
-const tls = @import("tls/context.zig");
 const types = @import("types.zig");
 const SocketPair = @import("udp").SocketPair;
 
 const assert = std.debug.assert;
 
 pub const Transport = struct {
-    engine: Engine = undefined,
+    engine: *Engine = undefined,
     sockets: SocketPair = .{},
     counters: Counters = .{},
     send_drops: SocketPair.SendDrops = .{},
@@ -22,16 +20,13 @@ pub const Transport = struct {
     receive_batch: ReceiveBatch = undefined,
 
     pub const Options = struct {
-        host: *const keys.KeyPair,
         bind: SocketPair.Bindings,
-        limits: Engine.Limits = .{},
         work_limits: WorkLimits = .{},
         /// Null keeps the system's default socket buffer sizes.
         socket_buffers: ?SocketPair.Buffers = null,
     };
 
-    pub const InitError = tls.Error || Engine.Error || std.Io.net.IpAddress.BindError ||
-        std.Io.RandomSecureError || error{ClockOutOfRange};
+    pub const InitError = SocketPair.BindError || error{InvalidLimits};
 
     pub const send_burst_max: u16 = 256;
     pub const receive_per_turn_max: u16 = 256;
@@ -90,33 +85,12 @@ pub const Transport = struct {
         receive_budget_exhausted: u64 = 0,
     };
 
-    /// The I/O provider must honor std.Io.randomSecure's external entropy contract.
-    pub fn init(
-        target: *Transport,
-        allocator: std.mem.Allocator,
-        io: std.Io,
-        options: Options,
-    ) InitError!void {
+    pub fn init(target: *Transport, engine: *Engine, io: std.Io, options: Options) InitError!void {
         try options.work_limits.validate();
         if (options.socket_buffers) |request| if (!request.valid()) return error.InvalidLimits;
-        var serial: [8]u8 = undefined;
-        try std.Io.randomSecure(io, &serial);
-        var seed_bytes: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
-        defer std.crypto.secureZero(u8, &seed_bytes);
-        try std.Io.randomSecure(io, &seed_bytes);
-        const now = try Engine.Now.read(io);
-        var context = try tls.Context.init(options.host, now.unixSeconds(), serial);
-        var context_owned = true;
-        errdefer if (context_owned) context.deinit();
         target.sockets = try SocketPair.bind(io, options.bind);
-        errdefer target.sockets.close(io);
         if (options.socket_buffers) |request| target.sockets.requestBuffersLogged(request, .network_quic);
-        target.engine = try Engine.init(allocator, .{
-            .tls = context,
-            .limits = options.limits,
-            .seed = &seed_bytes,
-        });
-        context_owned = false;
+        target.engine = engine;
         target.work_limits = options.work_limits;
         target.batch_len = 0;
         target.counters = .{};
@@ -124,13 +98,8 @@ pub const Transport = struct {
     }
 
     pub fn deinit(self: *Transport, io: std.Io) void {
-        self.engine.deinit();
         self.sockets.close(io);
         self.* = undefined;
-    }
-
-    pub fn peerId(self: *const Transport) peer_id.PeerId {
-        return self.engine.localPeerId();
     }
 
     pub fn localAddress(self: *const Transport) types.Address {

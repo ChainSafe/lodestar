@@ -75,7 +75,7 @@ test "core peer admission survives exhausted quota history and global starts in 
 
 fn reply(node: *NetworkCore, event: rr.ReqResp.Event, now: Now) void {
     const pm = &node.peer_manager;
-    pm.control.receive(&pm.catalog, &pm.local, &.{ .reqresp = &node.protocols.control_reqresp, .router = &node.protocols.router, .engine = &node.transport.engine }, &.{event}, now, @intCast(@max(0, node.clock.read(now) catch unreachable)));
+    pm.control.receive(&pm.catalog, &pm.local, &.{ .reqresp = &node.protocols.control_reqresp, .router = &node.protocols.router, .engine = &node.engine }, &.{event}, now, @intCast(@max(0, node.clock.read(now) catch unreachable)));
 }
 
 test "core fork revalidation protects retention but old replies never restore application relevance" {
@@ -1103,7 +1103,7 @@ test "peer control retires each connection's schedule once across connection gen
     const replacement: t.ConnectionHandle = .{ .index = old.index, .generation = old.generation + 1 };
     const control = &setup.client.peer_manager.control;
     const schedule = &control.connections[peer.index];
-    const io: Control.Io = .{ .reqresp = &setup.client.protocols.control_reqresp, .router = &setup.client.protocols.router, .engine = &setup.client.transport.engine };
+    const io: Control.Io = .{ .reqresp = &setup.client.protocols.control_reqresp, .router = &setup.client.protocols.router, .engine = &setup.client.engine };
     try std.testing.expect(control.releaseConnection(&io, peer, replacement, setup.pair.now) == null);
     try std.testing.expectEqualDeep(old, schedule.conn);
     try std.testing.expect(schedule.peer != null);
@@ -1387,7 +1387,7 @@ test "core control fork abandonment preserves a pending peer fault exactly once"
     const requests = &setup.client.protocols.control_reqresp;
     const client = &requests.outbound[handle.index];
     client.request.peer_fault = .protocol;
-    client.fail(requests, &setup.client.transport.engine, &setup.client.protocols.router, handle.index, .{ .invalid_response = error.InvalidCompressed }, setup.pair.now);
+    client.fail(requests, &setup.client.engine, &setup.client.protocols.router, handle.index, .{ .invalid_response = error.InvalidCompressed }, setup.pair.now);
     const failures = requests.protocol_counters[@backingInt(rr.Protocol.status_v1)].outgoing_errors;
     try std.testing.expectEqual(@as(f64, 0), pm.catalog.get(peer).?.score);
     var local = pm.local;
@@ -1419,7 +1419,7 @@ test "core control replacement applies a pending fault to the new connection's p
     const requests = &setup.client.protocols.control_reqresp;
     const request = &requests.outbound[handle.index];
     request.request.peer_fault = .protocol;
-    request.fail(requests, &setup.client.transport.engine, &setup.client.protocols.router, handle.index, .{ .invalid_response = error.InvalidCompressed }, setup.pair.now);
+    request.fail(requests, &setup.client.engine, &setup.client.protocols.router, handle.index, .{ .invalid_response = error.InvalidCompressed }, setup.pair.now);
     _ = try setup.pair.dial();
     try setup.pair.pump();
     _ = try setup.turn(&setup.client, .{});

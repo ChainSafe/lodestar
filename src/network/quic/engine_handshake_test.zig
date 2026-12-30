@@ -158,7 +158,7 @@ fn standaloneEngine(seed: u8, engine_limits: Engine.Limits) !Engine {
     const host = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ [_]u8{seed}));
     var ctx = try tls.Context.init(&host, now_unix, @as([8]u8, @splat(seed)));
     errdefer ctx.deinit();
-    return Engine.init(std.testing.allocator, .{
+    return Engine.initWithTls(std.testing.allocator, .{
         .tls = ctx,
         .limits = engine_limits,
         .seed = &@as([32]u8, @splat(seed)),

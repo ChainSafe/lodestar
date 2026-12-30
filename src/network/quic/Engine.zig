@@ -6,7 +6,9 @@ const bounds = @import("limits.zig");
 const Registry = @import("Registry.zig");
 const retry = @import("retry.zig");
 const peer_id = @import("../wire/peer_id.zig");
-const TlsContext = @import("../tls/context.zig").Context;
+const tls_context = @import("../tls/context.zig");
+const TlsContext = tls_context.Context;
+const keys = @import("../wire/keys.zig");
 const types = @import("../types.zig");
 const logging = @import("../logging.zig");
 const stream_trace = @import("../stream_trace.zig");
@@ -175,7 +177,7 @@ pub fn resourceSnapshot(self: *const Engine) Resources {
     return self.registry.resourceSnapshot();
 }
 
-pub fn init(allocator: std.mem.Allocator, options: Options) Error!Engine {
+pub fn initWithTls(allocator: std.mem.Allocator, options: Options) Error!Engine {
     const wanted = options.limits;
     try wanted.validate();
 
@@ -223,6 +225,21 @@ pub fn init(allocator: std.mem.Allocator, options: Options) Error!Engine {
         .csprng = csprng,
         .retry_key = retry_key,
     };
+}
+
+pub const InitError = Error || tls_context.Error || std.Io.RandomSecureError || error{ClockOutOfRange};
+
+/// The I/O provider must honor std.Io.randomSecure's external entropy contract.
+pub fn init(allocator: std.mem.Allocator, io: std.Io, host: *const keys.KeyPair, limits: Limits) InitError!Engine {
+    var serial: [8]u8 = undefined;
+    try std.Io.randomSecure(io, &serial);
+    var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
+    defer std.crypto.secureZero(u8, &seed);
+    try std.Io.randomSecure(io, &seed);
+    const now = try Now.read(io);
+    var context = try TlsContext.init(host, now.unixSeconds(), serial);
+    errdefer context.deinit();
+    return initWithTls(allocator, .{ .tls = context, .limits = limits, .seed = &seed });
 }
 
 pub fn deinit(self: *Engine) void {

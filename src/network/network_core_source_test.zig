@@ -86,8 +86,8 @@ test "wildcard cores connect, answer a request and deliver gossip when one is di
     }
     try std.testing.expect(ready);
 
-    const dialed = try onlyConnection(&pair.a.transport.engine);
-    const accepted = try onlyConnection(&pair.b.transport.engine);
+    const dialed = try onlyConnection(&pair.a.engine);
+    const accepted = try onlyConnection(&pair.b.engine);
     try std.testing.expectEqualDeep(@as(?types.Address, source), pair.a.transport.engine.localAddress(dialed));
     try std.testing.expectEqualDeep(@as(?types.Address, listened), pair.a.transport.engine.peerAddress(dialed));
     try std.testing.expectEqualDeep(@as(?types.Address, listened), pair.b.transport.engine.localAddress(accepted));
@@ -130,6 +130,6 @@ test "wildcard cores connect, answer a request and deliver gossip when one is di
         if (delivered) break;
     }
     try std.testing.expect(delivered);
-    try std.testing.expectEqual(dialed, try onlyConnection(&pair.a.transport.engine));
+    try std.testing.expectEqual(dialed, try onlyConnection(&pair.a.engine));
     try std.testing.expectEqualDeep(@as(?types.Address, listened), pair.b.transport.engine.localAddress(accepted));
 }

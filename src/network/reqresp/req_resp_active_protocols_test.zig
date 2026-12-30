@@ -604,7 +604,7 @@ fn changeClientIdentity(setup: *harness.Pair, seed: u8) !void {
     const Engine = @import("../quic/Engine.zig");
     const key = try keys.KeyPair.fromSecretKey(&(@as([31]u8, @splat(0)) ++ .{seed}));
     const ctx = try tls.Context.init(&key, support.now_unix, @splat(seed));
-    const replacement = Engine.init(std.testing.allocator, .{
+    const replacement = Engine.initWithTls(std.testing.allocator, .{
         .tls = ctx,
         .limits = .{},
         .seed = &@as([32]u8, @splat(seed)),
