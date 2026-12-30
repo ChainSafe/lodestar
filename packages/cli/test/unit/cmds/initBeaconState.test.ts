@@ -342,15 +342,18 @@ describe("initBeaconState", () => {
     });
   });
 
-  it("resumes from a db state that is not at an epoch boundary when a checkpoint state is supplied", async () => {
+  it("rejects a db state that is not at an epoch boundary when a checkpoint state is supplied", async () => {
     const state = dbStale.state.clone();
     state.slot -= 2;
     state.latestBlockHeader.slot = state.slot;
     const archived = toFixture("dbBlockPostState", state);
     const db = await createDb({archived});
 
-    const result = await init(db, {checkpointState: checkpointOlder.file, ignoreWeakSubjectivityCheck: true});
-    expect(result).toEqual(anchorOf(archived, true));
+    await expect(
+      init(db, {checkpointState: checkpointOlder.file, ignoreWeakSubjectivityCheck: true})
+    ).rejects.toMatchObject({
+      type: {code: StateInitializationErrorCode.INVALID_CHECKPOINT_STATE},
+    });
   });
 
   it("starts from last persisted checkpoint state as unfinalized without archiving it", async () => {
