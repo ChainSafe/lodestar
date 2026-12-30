@@ -211,6 +211,10 @@ pub fn localRecord(self: *const Engine) *const enr.Record {
     return &self.channel.local_record;
 }
 
+pub fn updateLocalRecord(self: *Engine, record: *const enr.Record) Channel.Error!void {
+    return self.channel.updateLocalRecord(record);
+}
+
 pub fn randomRequestId(self: *Engine) message.RequestId {
     var bytes: [8]u8 = undefined;
     self.csprng.random().bytes(&bytes);

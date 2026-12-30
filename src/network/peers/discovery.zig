@@ -72,6 +72,7 @@ pub const Discovery = struct {
     allocator: std.mem.Allocator,
     engine: d.Engine,
     transport: d.Transport,
+    local_key: d.identity.crypto.KeyPair,
     endpoints: advertisement.Endpoints = .{},
     quic_ports: [2]?u16 = .{ null, null },
     quic_bound: [2]bool = .{ false, false },
@@ -123,7 +124,7 @@ pub const Discovery = struct {
     pub fn initBound(self: *Discovery, allocator: std.mem.Allocator, io: std.Io, sockets: SocketPair, key: *const d.identity.crypto.KeyPair, record: *const d.identity.enr.Record, context: *const types.ForkContext, now_ms: u64, options: Options, engine_config: d.Engine.Config) !void {
         try context.validate();
         if (options.query_interval_ms == 0 or options.query_interval_ms > 86_400_000 or options.local_retry_ms == 0 or options.local_retry_ms > 86_400_000) return error.InvalidOptions;
-        self.* = .{ .allocator = allocator, .engine = undefined, .transport = undefined, .context = context.*, .options = options, .query_due_ms = now_ms };
+        self.* = .{ .allocator = allocator, .engine = undefined, .transport = undefined, .local_key = undefined, .context = context.*, .options = options, .query_due_ms = now_ms };
         var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
         defer std.crypto.secureZero(u8, &seed);
         try std.Io.randomSecure(io, &seed);
@@ -132,12 +133,14 @@ pub const Discovery = struct {
         config.ip_mode = engine_config.ip_mode orelse sockets.mode();
         try self.engine.init(allocator, key.*, record.*, config, &seed);
         self.transport.init(&self.engine, sockets);
+        self.local_key = key.*;
     }
 
     pub fn deinit(self: *Discovery, io: std.Io) void {
         self.shutdown();
         self.transport.deinit(io);
         self.engine.deinit(self.allocator);
+        std.crypto.secureZero(u8, std.mem.asBytes(&self.local_key));
         self.* = undefined;
     }
 
@@ -150,7 +153,7 @@ pub const Discovery = struct {
         if (self.stopped) return error.Stopped;
         try validateEndpointFamilies(endpoints, self.quic_bound, &self.transport.sockets);
         return if (announcement) |local|
-            try adapter.build(&self.engine.channel.local_key, try adapter.nextSequence(self.localRecord().sequence), local, context)
+            try adapter.build(&self.local_key, try adapter.nextSequence(self.localRecord().sequence), local, context)
         else
             null;
     }
@@ -158,7 +161,7 @@ pub const Discovery = struct {
     /// Install only a record prepared by this owner without intervening state changes.
     pub fn advertise(self: *Discovery, record: ?*const d.identity.enr.Record, endpoints: advertisement.Endpoints, context: *const types.ForkContext) void {
         std.debug.assert(!self.stopped);
-        if (record) |value| self.engine.channel.updateLocalRecord(value) catch unreachable;
+        if (record) |value| self.engine.updateLocalRecord(value) catch unreachable;
         self.endpoints = endpoints;
         if (!std.mem.eql(u8, &self.context.digest, &context.digest)) _ = self.engine.cancelLookup();
         self.context = context.*;

@@ -734,7 +734,7 @@ test "peer discovery fork and subnet filtering plus output pressure preserve con
                 .ip6 = .{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ .{1},
                 .quic6 = 9003,
             }, &context);
-            try b.transport.engine.channel.updateLocalRecord(&dual);
+            try b.transport.engine.updateLocalRecord(&dual);
         }
         var fork = context;
         if (mode == 0) fork.digest[0] = 9;
