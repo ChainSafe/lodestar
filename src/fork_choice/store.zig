@@ -102,6 +102,7 @@ pub const Error = error{
     FutureBlock,
     BlockBeforeFinalizedSlot,
     NotFinalizedDescendant,
+    NotFinalized,
     AttestationTargetEpochNotCurrentOrPrevious,
     AttestationTargetEpochSlotMismatch,
     UnknownAttestationTarget,
