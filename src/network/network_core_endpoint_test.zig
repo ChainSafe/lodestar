@@ -12,25 +12,36 @@ const time = @import("time.zig");
 const Multiaddr = @import("wire/multiaddr.zig").Multiaddr;
 
 const Peers = struct {
+    engines: []d.Engine,
     nodes: []d.Transport,
     fn init() !Peers {
+        const engines = try std.testing.allocator.alloc(d.Engine, 10);
+        errdefer std.testing.allocator.free(engines);
         const nodes = try std.testing.allocator.alloc(d.Transport, 10);
         errdefer std.testing.allocator.free(nodes);
         var initialized: usize = 0;
-        errdefer for (nodes[0..initialized]) |*node| node.deinit(std.testing.allocator, std.testing.io);
-        for (nodes, 0..) |*node, i| {
+        errdefer for (nodes[0..initialized], engines[0..initialized]) |*node, *engine| {
+            node.deinit(std.testing.io);
+            engine.deinit(std.testing.allocator);
+        };
+        for (nodes, engines, 0..) |*node, *engine, i| {
             const key = try d.identity.crypto.keyPairFromSecret(&(@as([31]u8, @splat(0)) ++ .{@as(u8, @intCast(100 + i))}));
             var sockets = try SocketPair.bind(std.testing.io, .{ .ip4 = .{ .bytes = .{ 127, 1, @intCast(i), 1 }, .port = 0 } });
             errdefer sockets.close(std.testing.io);
             const record = try d.identity.enr.Record.initTrusted(&key, 1, d.types.Address.fromNetwork(sockets.primary().address));
-            try node.init(std.testing.allocator, std.testing.io, sockets, key, record, .{});
+            try engine.init(std.testing.allocator, key, record, .{ .ip_mode = sockets.mode() }, &@splat(@as(u8, @intCast(100 + i))));
+            node.init(engine, sockets);
             initialized += 1;
         }
-        return .{ .nodes = nodes };
+        return .{ .engines = engines, .nodes = nodes };
     }
     fn deinit(self: *Peers) void {
-        for (self.nodes) |*node| node.deinit(std.testing.allocator, std.testing.io);
+        for (self.nodes, self.engines) |*node, *engine| {
+            node.deinit(std.testing.io);
+            engine.deinit(std.testing.allocator);
+        }
         std.testing.allocator.free(self.nodes);
+        std.testing.allocator.free(self.engines);
     }
     fn observe(self: *Peers, node: *NetworkCore, peers: usize, id: u8) !void {
         const owner = node.discovery.?;
