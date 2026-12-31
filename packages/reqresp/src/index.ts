@@ -3,6 +3,7 @@ export type {Metrics} from "./metrics.js";
 export {getMetrics} from "./metrics.js";
 export type {ReqRespOpts} from "./ReqResp.js";
 export {ReqResp} from "./ReqResp.js";
+export {MAX_RATE_LIMIT_DELAY_MS} from "./rate_limiter/ReqRespRateLimiter.js";
 export * from "./request/errors.js";
 export * from "./response/errors.js";
 export * from "./types.js";

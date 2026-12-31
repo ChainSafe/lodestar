@@ -20,6 +20,14 @@ describe("responseStatusErrorToRequestError", () => {
     });
   });
 
+  it("recognizes the RATE_LIMITED status whatever the error message", () => {
+    const response = new ResponseError(RespStatus.RATE_LIMITED, "Request quota exceeded");
+    expect(responseStatusErrorToRequestError(response)).toEqual({
+      code: RequestErrorCode.RESP_RATE_LIMITED,
+      rateLimitedUntilMs: expect.any(Number),
+    });
+  });
+
   it("preserves unrelated Lodestar server errors", () => {
     const errorMessage = new RequestError({code: RequestErrorCode.RESP_TIMEOUT}).message;
     expect(responseStatusErrorToRequestError(new ResponseError(RespStatus.SERVER_ERROR, errorMessage))).toEqual({

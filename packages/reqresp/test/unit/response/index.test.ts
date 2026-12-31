@@ -231,6 +231,19 @@ describe("response / handleRequest", () => {
       expect(onRateLimit).not.toHaveBeenCalled();
     });
 
+    it("does not serve a held request whose stream was reset during the hold", async () => {
+      await sendRequest().result;
+
+      const {stream, result} = sendRequest();
+      await vi.advanceTimersByTimeAsync(quotaTimeMs - 1);
+      stream.onRemoteReset();
+      await vi.advanceTimersByTimeAsync(1);
+
+      await expect(result).rejects.toThrow();
+      expect(handlerCalls).toBe(1);
+      expect(stream.writtenBytes).toBe(0);
+    });
+
     it("refuses a request that cannot be served within the max delay", async () => {
       // One request served now and two held for quotaTimeMs and 2 * quotaTimeMs = MAX_RATE_LIMIT_DELAY_MS
       const held = [sendRequest(), sendRequest(), sendRequest()];

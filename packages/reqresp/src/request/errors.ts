@@ -86,6 +86,7 @@ export function responseStatusErrorToRequestError(e: ResponseError): RequestErro
   // See https://github.com/ChainSafe/lodestar/issues/8065#issuecomment-3157266196
   const errorMessageLowercase = errorMessage.toLowerCase();
   if (
+    status === RespStatus.RATE_LIMITED ||
     errorMessageLowercase.includes("rate limit") ||
     (status === RespStatus.SERVER_ERROR && errorMessage === RequestErrorCode.REQUEST_RATE_LIMITED)
   ) {

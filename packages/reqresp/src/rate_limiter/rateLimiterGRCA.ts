@@ -43,14 +43,6 @@ export class RateLimiterGRCA<Key> {
     return new RateLimiterGRCA(msPerBucket, msPerToken);
   }
 
-  allows(key: Key, tokens: number): boolean {
-    if (this.msUntilAllowed(key, tokens) > 0) {
-      return false;
-    }
-    this.consume(key, tokens);
-    return true;
-  }
-
   /**
    * Time until `tokens` are available for `key`, 0 if they are available now. Does not charge the tokens.
    * Returns Infinity if `tokens` is more than a full bucket, which can never be served.
@@ -101,6 +93,6 @@ export class RateLimiterGRCA<Key> {
   /** how long does it take to replenish these tokens */
   private msToReplenish(tokens: number): MiliSeconds {
     // Defense in depth: a non-positive count must still be charged, not skipped.
-    return this.msPerToken * Math.max(1, tokens);
+    return Number.isFinite(tokens) ? this.msPerToken * Math.max(1, tokens) : Infinity;
   }
 }

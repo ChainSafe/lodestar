@@ -1,4 +1,5 @@
 import {PeerId, Stream} from "@libp2p/interface";
+import {StreamClosedError} from "@libp2p/utils";
 import {Logger, TimeoutError, sleep, withTimeout} from "@lodestar/utils";
 import {requestDecode} from "../encoders/requestDecode.js";
 import {responseEncodeError, responseEncodeSuccess} from "../encoders/responseEncode.js";
@@ -91,18 +92,19 @@ export async function handleRequest({
           // Max count by request for byRange and byRoot
           const requestCount = protocol?.inboundRateLimits?.getRequestCount?.(requestBody) ?? 1;
 
-          // The responder MAY rate-limit by withholding the response until capacity is available, and MUST NOT
-          // respond with an error when rate limiting. The error below is the fallback for a request that cannot be
-          // served in time for the requester to still be waiting.
-          // https://github.com/ethereum/consensus-specs/blob/v1.7.0-beta.5/specs/phase0/p2p-interface.md#responding-side
+          // Spec: the responder MAY withhold the response and MUST NOT respond with an error when rate limiting
+          // https://github.com/ethereum/consensus-specs/blob/v1.7.4/specs/phase0/p2p-interface.md#responding-side
           const rateLimitDelayMs = rateLimiter.reserve(peerId, protocolID, requestCount);
           if (rateLimitDelayMs === null) {
             throw new ResponseError(RespStatus.RATE_LIMITED, "Rate limited");
           }
           if (rateLimitDelayMs > 0) {
-            metrics?.incomingRequestRateLimitDelay.observe({method: protocol.method}, rateLimitDelayMs / 1000);
             logger.debug("Req  delayed by rate limit", {...logCtx, delayMs: rateLimitDelayMs});
             await sleep(rateLimitDelayMs, signal);
+            metrics?.incomingRequestRateLimitDelay.observe({method: protocol.method}, rateLimitDelayMs / 1000);
+            if (stream.status !== "open") {
+              throw new StreamClosedError();
+            }
           }
 
           const requestChunk: ReqRespRequest = {

@@ -3,6 +3,10 @@ import {ForkName, MAX_REQUEST_LIGHT_CLIENT_UPDATES, isForkPostDeneb} from "@lode
 import {InboundRateLimitQuota} from "@lodestar/reqresp";
 import {ReqRespMethod, RequestBodyByMethod, requestSszTypeByMethod} from "./types.js";
 
+/**
+ * A method charged one token per request must replenish a token within `MAX_RATE_LIMIT_DELAY_MS`, so that a single
+ * request over quota is held and served instead of refused.
+ */
 export const rateLimitQuotas: (fork: ForkName, config: BeaconConfig) => Record<ReqRespMethod, InboundRateLimitQuota> = (
   fork,
   config
@@ -11,13 +15,11 @@ export const rateLimitQuotas: (fork: ForkName, config: BeaconConfig) => Record<R
     // Rationale: https://github.com/sigp/lighthouse/blob/bf533c8e42cc73c35730e285c21df8add0195369/beacon_node/lighthouse_network/src/rpc/mod.rs#L118-L130
     byPeer: {quota: 5, quotaTimeMs: 15_000},
   },
-  [ReqRespMethod.Goodbye]: {
-    // Rationale: https://github.com/sigp/lighthouse/blob/bf533c8e42cc73c35730e285c21df8add0195369/beacon_node/lighthouse_network/src/rpc/mod.rs#L118-L130
-    byPeer: {quota: 1, quotaTimeMs: 10_000},
-  },
+  // Not rate limited: a Goodbye is followed by a disconnect and must always reach its handler
+  [ReqRespMethod.Goodbye]: {},
   [ReqRespMethod.Ping]: {
     // Rationale: https://github.com/sigp/lighthouse/blob/bf533c8e42cc73c35730e285c21df8add0195369/beacon_node/lighthouse_network/src/rpc/mod.rs#L118-L130
-    byPeer: {quota: 2, quotaTimeMs: 10_000},
+    byPeer: {quota: 2, quotaTimeMs: 8_000},
   },
   [ReqRespMethod.Metadata]: {
     // Rationale: https://github.com/sigp/lighthouse/blob/bf533c8e42cc73c35730e285c21df8add0195369/beacon_node/lighthouse_network/src/rpc/mod.rs#L118-L130
@@ -90,13 +92,13 @@ export const rateLimitQuotas: (fork: ForkName, config: BeaconConfig) => Record<R
   },
   [ReqRespMethod.LightClientFinalityUpdate]: {
     // Finality updates should not be requested more than once per epoch.
-    // Allow 2 per slot and a very safe bound until there's more testing of real usage.
-    byPeer: {quota: 2, quotaTimeMs: config.getSlotDurationMs(fork)},
+    // Allow 3 per slot and a very safe bound until there's more testing of real usage.
+    byPeer: {quota: 3, quotaTimeMs: config.getSlotDurationMs(fork)},
   },
   [ReqRespMethod.LightClientOptimisticUpdate]: {
     // Optimistic updates should not be requested more than once per slot.
-    // Allow 2 per slot and a very safe bound until there's more testing of real usage.
-    byPeer: {quota: 2, quotaTimeMs: config.getSlotDurationMs(fork)},
+    // Allow 3 per slot and a very safe bound until there's more testing of real usage.
+    byPeer: {quota: 3, quotaTimeMs: config.getSlotDurationMs(fork)},
   },
 });
 
