@@ -430,7 +430,8 @@ async function validateAttestationNoSignatureCheck(
       attSlot,
       attEpoch,
       RegenCaller.validateGossipAttestation,
-      chain.opts.maxSkipSlots
+      // attestations from our own validators are trusted
+      attestationOrBytes.serializedData ? chain.opts.maxSkipSlots : undefined
     );
 
     // [REJECT] The block being voted for (attestation.data.beacon_block_root) passes validation.
@@ -695,10 +696,16 @@ export function verifyHeadBlockAndTargetRoot(
   // it's more about a DOS protection to us
   // With verifyPropagationSlotRange() and maxSkipSlots = 32, it's unlikely we have to regenerate states in queue
   // to validate beacon_attestation and aggregate_and_proof
+  // Votes for our head are exempt, honest validators keep voting for it while no blocks are produced and peers can't
+  // use it to make us regenerate states of other blocks
   const slotDistance = attestationSlot - headBlock.slot;
   chain.metrics?.gossipAttestation.headSlotToAttestationSlot.observe({caller}, slotDistance);
 
-  if (maxSkipSlots !== undefined && slotDistance > maxSkipSlots) {
+  if (
+    maxSkipSlots !== undefined &&
+    slotDistance > maxSkipSlots &&
+    headBlock.blockRoot !== chain.forkChoice.getHead().blockRoot
+  ) {
     throw new AttestationError(GossipAction.IGNORE, {
       code: AttestationErrorCode.TOO_MANY_SKIPPED_SLOTS,
       attestationSlot,

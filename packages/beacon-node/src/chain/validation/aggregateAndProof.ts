@@ -218,7 +218,8 @@ async function validateAggregateAndProof(
     attSlot,
     attEpoch,
     RegenCaller.validateGossipAggregateAndProof,
-    chain.opts.maxSkipSlots
+    // aggregates from our own validators are trusted
+    serializedData ? chain.opts.maxSkipSlots : undefined
   );
 
   // [IGNORE] The current finalized_checkpoint is an ancestor of the block defined by aggregate.data.beacon_block_root

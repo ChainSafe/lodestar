@@ -2,10 +2,11 @@ import {describe, expect, it} from "vitest";
 import {BitArray} from "@chainsafe/ssz";
 import {createBeaconConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
+import {ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName, MAX_COMMITTEES_PER_SLOT, SLOTS_PER_EPOCH, ZERO_HASH} from "@lodestar/params";
 import {generateTestCachedBeaconStateOnlyValidators} from "@lodestar/state-transition/test-utils";
 import {electra, ssz} from "@lodestar/types";
-import {LodestarError} from "@lodestar/utils";
+import {LodestarError, toRootHex} from "@lodestar/utils";
 import {
   AttestationErrorCode,
   GossipAction,
@@ -216,6 +217,28 @@ describe("validateAttestation", () => {
       },
       AttestationErrorCode.INVALID_TARGET_ROOT
     );
+  });
+
+  it("TOO_MANY_SKIPPED_SLOTS - unless voting for our head", async () => {
+    const {chain, attestation, subnet} = getValidData({targetRoot: KNOWN_BEACON_BLOCK_ROOT});
+    const votedBlock = chain.forkChoice.getBlockDefaultStatus(KNOWN_BEACON_BLOCK_ROOT) as ProtoBlock;
+    votedBlock.slot = stateSlot - (chain.opts.maxSkipSlots as number) - 1;
+    const serializedData = ssz.phase0.Attestation.serialize(attestation);
+    const gossipAttestation = {
+      attestation: null,
+      serializedData,
+      attSlot: attestation.data.slot,
+      attDataBase64: getAttDataFromAttestationSerialized(serializedData) as string,
+      subnet,
+    };
+
+    chain.forkChoice.getHead = () => ({...votedBlock, blockRoot: toRootHex(UNKNOWN_ROOT)});
+    await expectGossipError(chain, gossipAttestation, AttestationErrorCode.TOO_MANY_SKIPPED_SLOTS);
+
+    chain.forkChoice.getHead = () => votedBlock;
+    const fork = chain.config.getForkName(stateSlot);
+    const {results} = await validateGossipAttestationsSameAttData(fork, chain, [gossipAttestation]);
+    expect(results[0].err).toBeNull();
   });
 
   it("WRONG_NUMBER_OF_AGGREGATION_BITS", async () => {
