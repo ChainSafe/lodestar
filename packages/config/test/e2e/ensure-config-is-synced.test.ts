@@ -60,6 +60,8 @@ const ignoredRemoteConfigFields: (keyof ChainConfig)[] = [
   "ORBIT_SIZE" as keyof ChainConfig,
   "ATTESTATION_SUBNET_COUNT_IZAR" as keyof ChainConfig,
   "SUBNETS_PER_NODE_IZAR" as keyof ChainConfig,
+  "ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR" as keyof ChainConfig,
+  "CORE_ENTRY_CHURN_LIMIT_QUOTIENT" as keyof ChainConfig,
 ];
 
 /**
