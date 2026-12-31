@@ -85,10 +85,10 @@ pub const AuthenticatedResponse = struct {
     peer: types.Endpoint,
     source: CallSource,
     matched: ActiveCalls.Matched,
-    /// The responder's record, updated by any newer ENR carried in the handshake.
+    /// The newest responder record among the call, the handshake, this response's NODES and routing.
     record: enr.Record,
-    /// The validated records at requested distances, in NODES order. Slices into
-    /// `Scratch.node_records`; valid until the next `process` call using the same scratch.
+    /// The validated records at requested distances, in NODES order, each replaced by a newer routing
+    /// record. Slices into `Scratch.node_records`; valid until the next `receive` with the same scratch.
     node_records: []const enr.Record,
     external_address: ?types.Address = null,
 };
@@ -628,6 +628,7 @@ fn dispatchResponse(
     else
         remote_record;
     self.routing.upsertVerified(&peer, &verified_record, now_ms) catch {};
+    for (scratch.node_records[0..parsed_records.len]) |*node_record| self.refreshFromRouting(node_record);
 
     var external_address: ?types.Address = null;
     if (matched.response == .pong) {
@@ -667,14 +668,26 @@ fn dispatchResponse(
         },
     }
 
+    var responder_record = verified_record;
+    // FINDNODE(0) can return a newer ENR than the one used to contact this peer.
+    for (parsed_records) |*node_record| {
+        if (std.mem.eql(u8, &node_record.node_id, &peer.node_id) and node_record.sequence > responder_record.sequence) responder_record = node_record.*;
+    }
+    // Revalidation may have refreshed routing after the lookup took its snapshot.
+    self.refreshFromRouting(&responder_record);
     return .{ .response = .{
         .peer = peer,
         .source = call_source,
         .matched = matched,
-        .record = verified_record,
+        .record = responder_record,
         .node_records = parsed_records,
         .external_address = external_address,
     } };
+}
+
+fn refreshFromRouting(self: *const Engine, record: *enr.Record) void {
+    const member = self.routing.get(&record.node_id) orelse return;
+    if (member.record.sequence > record.sequence) record.* = member.record;
 }
 
 fn routeContact(

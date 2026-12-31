@@ -1463,3 +1463,137 @@ test "Engine returns responder ENR on matched response even when bucket is full"
     try std.testing.expect(pair.node_a.routing.get(&pair.record_b.node_id) == null);
     try std.testing.expectEqualSlices(u8, pair.record_b.slice(), outcome.accepted.event.response.record.slice());
 }
+
+test "Engine returns the routing ENR for a referral older than the routing entry" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    test_support.pauseRevalidation(&pair.node_a);
+    test_support.pauseRevalidation(&pair.node_b);
+    test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
+    test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
+
+    const key_c = try keyPair(0x33);
+    const stale = try enr.Record.initTrusted(&key_c, 1, loopback(3, 9_003));
+    const newer = try enr.Record.initTrusted(&key_c, 2, loopback(4, 9_004));
+
+    try pair.node_a.routing.upsertVerified(&pair.peerB(), &pair.record_b, 0);
+    try std.testing.expectEqual(@as(usize, 1), try pair.node_a.startLookup(newer.node_id, null, null));
+    try pair.node_a.routing.upsertVerified(&test_support.endpoint(&newer), &newer, 0);
+
+    const outbound = (try pair.node_a.pollOutbound(1, &pair.a_to_b)).?.call;
+    const request = try pair.node_b.receive(pair.a_to_b[0..outbound.packet_length], pair.address_a, 2, &pair.scratch_b, &pair.b_to_a);
+    const response = message.Message{ .nodes = .{
+        .request_id = request.accepted.event.request.message.find_node.request_id,
+        .total = 1,
+        .enrs = &.{stale.slice()},
+    } };
+    const length = try pair.node_b.encodeResponse(&pair.b_to_a, pair.peerA(), &response, 3);
+    const received = try pair.node_a.receive(pair.b_to_a[0..length], pair.address_b, 4, &pair.scratch_a, &pair.a_to_b);
+
+    const node_records = received.accepted.event.response.node_records;
+    try std.testing.expectEqual(@as(usize, 1), node_records.len);
+    try std.testing.expectEqualSlices(u8, newer.slice(), node_records[0].slice());
+    try std.testing.expectEqualSlices(u8, stale.slice(), received.accepted.event.response.matched.response.nodes.enrs[0]);
+    const lookup = &pair.node_a.lookup.?;
+    const candidate = for (lookup.candidates[0..lookup.candidate_count]) |*candidate| {
+        if (std.mem.eql(u8, &candidate.peer.node_id, &newer.node_id)) break candidate;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(newer.sequence, candidate.record.sequence);
+    try std.testing.expectEqual(loopback(4, 9_004), candidate.peer.address);
+}
+
+test "Engine keeps a referral newer than the routing entry without updating routing" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    test_support.pauseRevalidation(&pair.node_a);
+    test_support.pauseRevalidation(&pair.node_b);
+    test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
+    test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
+
+    const key_c = try keyPair(0x33);
+    const known = try enr.Record.initTrusted(&key_c, 1, loopback(3, 9_003));
+    const referral = try enr.Record.initTrusted(&key_c, 2, loopback(4, 9_004));
+    try pair.node_a.routing.upsertVerified(&test_support.endpoint(&known), &known, 0);
+
+    const distance = types.logDistance(&pair.record_b.node_id, &referral.node_id);
+    const request: message.Message = .{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{distance} } };
+    _ = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 1, &pair.a_to_b);
+    const response: message.Message = .{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &.{referral.slice()} } };
+    const length = try pair.node_b.encodeResponse(&pair.b_to_a, pair.peerA(), &response, 2);
+    const received = try pair.node_a.receive(pair.b_to_a[0..length], pair.address_b, 3, &pair.scratch_a, &pair.a_to_b);
+
+    const node_records = received.accepted.event.response.node_records;
+    try std.testing.expectEqual(@as(usize, 1), node_records.len);
+    try std.testing.expectEqualSlices(u8, referral.slice(), node_records[0].slice());
+    try std.testing.expectEqualSlices(u8, known.slice(), pair.node_a.routing.get(&known.node_id).?.record.slice());
+}
+
+test "Engine returns the routing ENR of a responder called with an older record" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    test_support.pauseRevalidation(&pair.node_a);
+    test_support.pauseRevalidation(&pair.node_b);
+    test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
+    test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
+
+    const key_b = try keyPair(0x22);
+    const newer = try enr.Record.initTrusted(&key_b, 2, pair.address_b);
+    try pair.node_a.routing.upsertVerified(&pair.peerB(), &newer, 0);
+
+    const request = pair.ping(1);
+    _ = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 1, &pair.a_to_b);
+    const pong = message.Message{ .pong = .{
+        .request_id = request.ping.request_id,
+        .enr_sequence = newer.sequence,
+        .recipient_ip = .{ .ip4 = pair.address_a.ip4.octets },
+        .recipient_port = pair.address_a.ip4.port,
+    } };
+    const length = try pair.node_b.encodeResponse(&pair.b_to_a, pair.peerA(), &pong, 2);
+    const received = try pair.node_a.receive(pair.b_to_a[0..length], pair.address_b, 3, &pair.scratch_a, &pair.a_to_b);
+    try std.testing.expectEqualSlices(u8, newer.slice(), received.accepted.event.response.record.slice());
+}
+
+test "Engine returns the responder ENR from its own NODES entry when it is newest" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    test_support.pauseRevalidation(&pair.node_a);
+    test_support.pauseRevalidation(&pair.node_b);
+    test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
+    test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
+
+    const key_b = try keyPair(0x22);
+    const newer = try enr.Record.initTrusted(&key_b, 2, pair.address_b);
+    const request: message.Message = .{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{0} } };
+    _ = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 1, &pair.a_to_b);
+    const response: message.Message = .{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &.{newer.slice()} } };
+    const length = try pair.node_b.encodeResponse(&pair.b_to_a, pair.peerA(), &response, 2);
+    const received = try pair.node_a.receive(pair.b_to_a[0..length], pair.address_b, 3, &pair.scratch_a, &pair.a_to_b);
+    try std.testing.expectEqualSlices(u8, newer.slice(), received.accepted.event.response.record.slice());
+}
+
+test "Engine prefers the responder's own NODES entry over a routing record with the same sequence" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    test_support.pauseRevalidation(&pair.node_a);
+    test_support.pauseRevalidation(&pair.node_b);
+    test_support.installSession(&pair.node_a, pair.peerB(), 0x55);
+    test_support.installSession(&pair.node_b, pair.peerA(), 0x55);
+
+    const key_b = try keyPair(0x22);
+    const routed = try enr.Record.initTrusted(&key_b, 2, pair.address_b);
+    const received_entry = try enr.Record.initTrusted(&key_b, 2, loopback(2, 9_012));
+    try pair.node_a.routing.upsertVerified(&pair.peerB(), &routed, 0);
+
+    const request: message.Message = .{ .find_node = .{ .request_id = try .init(&.{1}), .distances = &.{0} } };
+    _ = try pair.node_a.startCall(pair.peerB(), &pair.record_b, &request, 1, &pair.a_to_b);
+    const response: message.Message = .{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &.{received_entry.slice()} } };
+    const length = try pair.node_b.encodeResponse(&pair.b_to_a, pair.peerA(), &response, 2);
+    const received = try pair.node_a.receive(pair.b_to_a[0..length], pair.address_b, 3, &pair.scratch_a, &pair.a_to_b);
+    try std.testing.expectEqualSlices(u8, received_entry.slice(), received.accepted.event.response.node_records[0].slice());
+    try std.testing.expectEqualSlices(u8, received_entry.slice(), received.accepted.event.response.record.slice());
+}
