@@ -165,13 +165,13 @@ describe("AttestationDutiesService", () => {
       );
 
       await clock.tickEpochFns(epoch, controller.signal);
-      expect(dutiesService.getDutiesAtSlot(slot).map(({duty}) => duty)).toEqual(duties.slice(0, existingCount));
+      expect(dutiesService.getDutiesAtSlot(slot)?.map(({duty}) => duty)).toEqual(duties.slice(0, existingCount));
 
       pollValidatorIndices.mockResolvedValueOnce([existingCount]);
       await clock.tickEpochFns(epoch, controller.signal);
 
       expect(api.validator.getAttesterDuties).toHaveBeenCalledWith({epoch, indices: [existingCount]});
-      expect(dutiesService.getDutiesAtSlot(slot).map(({duty}) => duty)).toEqual(duties);
+      expect(dutiesService.getDutiesAtSlot(slot)?.map(({duty}) => duty)).toEqual(duties);
     }
   );
 
@@ -219,12 +219,12 @@ describe("AttestationDutiesService", () => {
     );
 
     await clock.tickEpochFns(epoch, controller.signal);
-    expect(dutiesService.getDutiesAtSlot(slot).map(({duty}) => duty)).toEqual([duties[1]]);
+    expect(dutiesService.getDutiesAtSlot(slot)?.map(({duty}) => duty)).toEqual([duties[1]]);
 
     // Retried on the next poll
     signSelectionProof.mockResolvedValue(new Uint8Array(96));
     await clock.tickEpochFns(epoch, controller.signal);
-    expect(dutiesService.getDutiesAtSlot(slot).map(({duty}) => duty)).toEqual([duties[1], duties[0]]);
+    expect(dutiesService.getDutiesAtSlot(slot)?.map(({duty}) => duty)).toEqual([duties[1], duties[0]]);
   });
 
   it("Should remove signer from attestation duties", async () => {
@@ -302,8 +302,8 @@ describe("AttestationDutiesService", () => {
     const dutySlot = 3;
     const epoch = computeEpochAtSlot(dutySlot);
 
-    // Duties for slot should be empty as node is still syncing
-    expect(dutiesService.getDutiesAtSlot(dutySlot)).toEqual([]);
+    // Duties for slot should not be fetched as node is still syncing
+    expect(dutiesService.getDutiesAtSlot(dutySlot)).toBeNull();
 
     // Node is synced now
     api.node.getSyncingStatus.mockResolvedValue(

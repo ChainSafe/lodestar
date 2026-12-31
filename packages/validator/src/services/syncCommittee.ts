@@ -77,8 +77,8 @@ export class SyncCommitteeService {
 
       // Fetch info first so a potential delay is absorbed by the sleep() below.
       // This signs selection proofs, so keep it after the optimistic-node gate above.
-      const dutiesAtSlot = await this.dutiesService.getDutiesAtSlot(slot);
-      if (dutiesAtSlot.length === 0) {
+      let dutiesAtSlot = await this.dutiesService.getDutiesAtSlot(slot);
+      if (dutiesAtSlot?.length === 0) {
         return;
       }
 
@@ -94,6 +94,12 @@ export class SyncCommitteeService {
         ]);
       } finally {
         blockReceived.abort();
+      }
+
+      // The duties can be fetched after the slot started, e.g. after a restart
+      dutiesAtSlot ??= await this.dutiesService.getDutiesAtSlot(slot);
+      if (!dutiesAtSlot?.length) {
+        return;
       }
       this.metrics?.syncCommitteeStepCallProduceMessage.observe(this.clock.secFromSlot(slot) - syncMessageDueMs / 1000);
 

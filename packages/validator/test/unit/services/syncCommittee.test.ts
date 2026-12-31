@@ -152,6 +152,50 @@ describe("SyncCommitteeService", () => {
         expect(emitter.listenerCount(ValidatorEvent.chainHead)).toBe(0);
       });
 
+      it("Should perform duties fetched after the slot started", async () => {
+        const {ValidatorEventEmitter: ActualEventEmitter} = await vi.importActual<
+          typeof import("../../../src/services/emitter.js")
+        >("../../../src/services/emitter.js");
+        const slot = 0;
+        const clock = new ClockMock();
+        new SyncCommitteeService(
+          config,
+          loggerVc,
+          api,
+          clock,
+          validatorStore,
+          new ActualEventEmitter(),
+          chainHeaderTracker,
+          syncingStatusTracker,
+          null,
+          opts
+        );
+        const syncCommitteeSignature = ssz.altair.SyncCommitteeMessage.defaultValue();
+
+        validatorStore.getAllLocalIndices.mockReturnValue([0]);
+        validatorStore.pollValidatorIndices.mockResolvedValue([]);
+        validatorStore.hasValidatorIndex.mockReturnValue(true);
+        validatorStore.signSyncCommitteeSignature.mockResolvedValue(syncCommitteeSignature);
+        api.validator.getSyncCommitteeDuties.mockResolvedValue(
+          mockApiResponse({
+            data: [{pubkey: pubkeys[0], validatorIndex: 0, validatorSyncCommitteeIndices: [0]}],
+            meta: {executionOptimistic: false},
+          })
+        );
+        api.validator.prepareSyncCommitteeSubnets.mockResolvedValue(mockApiResponse({}));
+        chainHeaderTracker.getCurrentChainHeadData.mockReturnValue({root: ZERO_HASH, executionOptimistic: false});
+        api.beacon.submitPoolSyncCommitteeSignatures.mockResolvedValue(mockApiResponse({}));
+
+        // At a start of the validator client the tasks of the slot run while the duties are still being fetched
+        const slotTask = clock.tickSlotFns(slot, controller.signal);
+        await clock.tickEpochFns(0, controller.signal);
+        await slotTask;
+
+        expect(api.beacon.submitPoolSyncCommitteeSignatures).toHaveBeenCalledWith({
+          signatures: [syncCommitteeSignature],
+        });
+      });
+
       it("Should not participate in sync committees while the node is optimistic", async () => {
         const clock = new ClockMock();
         const syncCommitteeService = new SyncCommitteeService(

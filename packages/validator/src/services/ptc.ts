@@ -54,6 +54,11 @@ export class PtcService {
       return;
     }
 
+    let duties = this.dutiesService.getDutiesAtSlot(slot);
+    if (duties?.length === 0) {
+      return;
+    }
+
     const payloadAttestationDueMs = this.config.getPayloadAttestationDueMs(fork);
     // Submit as soon as the canonical head block's payload is available, or at the deadline
     const payloadAvailable = new AbortController();
@@ -66,10 +71,10 @@ export class PtcService {
       payloadAvailable.abort();
     }
 
-    // Read the duties only now, they can be fetched after the slot started, e.g. after a restart. Those of the first
-    // Gloas slot always are, they can't be polled ahead of the fork
-    const duties = this.dutiesService.getDutiesAtSlot(slot);
-    if (duties.length === 0) {
+    // The duties can be fetched after the slot started, e.g. after a restart. Those of the first Gloas slot always
+    // are, they can't be polled ahead of the fork
+    duties ??= this.dutiesService.getDutiesAtSlot(slot);
+    if (!duties?.length) {
       return;
     }
 

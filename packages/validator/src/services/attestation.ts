@@ -68,6 +68,11 @@ export class AttestationService {
   }
 
   private runAttestationTasks = async (slot: Slot, signal: AbortSignal): Promise<void> => {
+    // Fetch info first so a potential delay is absorbed by the sleep() below
+    let duties = this.dutiesService.getDutiesAtSlot(slot);
+    if (duties?.length === 0) {
+      return;
+    }
     const fork = this.config.getForkName(slot);
 
     // A validator should create and broadcast the attestation to the associated attestation subnet when either
@@ -84,9 +89,9 @@ export class AttestationService {
       blockReceived.abort();
     }
 
-    // Read the duties only now, they can be fetched after the slot started, e.g. after a restart
-    const duties = this.dutiesService.getDutiesAtSlot(slot);
-    if (duties.length === 0) {
+    // The duties can be fetched after the slot started, e.g. after a restart
+    duties ??= this.dutiesService.getDutiesAtSlot(slot);
+    if (!duties?.length) {
       return;
     }
     this.metrics?.attesterStepCallProduceAttestation.observe(this.clock.secFromSlot(slot) - attestationDueMs / 1000);

@@ -111,15 +111,15 @@ export class AttestationDutiesService {
     }
   }
 
-  /** Returns all `ValidatorDuty` for the given `slot` */
-  getDutiesAtSlot(slot: Slot): AttDutyAndProof[] {
+  /** Returns all `ValidatorDuty` for the given `slot`, or `null` if the duties of its epoch are not fetched yet */
+  getDutiesAtSlot(slot: Slot): AttDutyAndProof[] | null {
     const epoch = computeEpochAtSlot(slot);
-    const duties: AttDutyAndProof[] = [];
     const epochDuties = this.dutiesByIndexByEpoch.get(epoch);
     if (epochDuties === undefined) {
-      return duties;
+      return null;
     }
 
+    const duties: AttDutyAndProof[] = [];
     for (const validatorDuty of epochDuties.dutiesByIndex.values()) {
       if (validatorDuty.duty.slot === slot) {
         duties.push(validatorDuty);

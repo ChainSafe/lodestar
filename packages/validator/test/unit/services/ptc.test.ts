@@ -306,7 +306,7 @@ describe("PtcService", () => {
     expect(api.validator.getPtcDuties).toHaveBeenCalledWith({epoch: 2, indices: [0]});
   });
 
-  it("Should not produce a payload attestation at a slot without duties", async () => {
+  it("Should not wait for the payload at a slot without duties", async () => {
     const clock = new ClockMock();
     const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 0});
     const ptcService = new PtcService(
@@ -320,10 +320,17 @@ describe("PtcService", () => {
       syncingStatusTracker,
       null
     );
-    ptcService["waitForCanonicalPayload"] = vi.fn().mockResolvedValue(undefined);
+    const waitForCanonicalPayload = vi.fn().mockResolvedValue(undefined);
+    ptcService["waitForCanonicalPayload"] = waitForCanonicalPayload;
+    validatorStore.getAllLocalIndices.mockReturnValue([0]);
+    api.validator.getPtcDuties.mockResolvedValue(
+      mockApiResponse({data: [], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+    );
 
+    await clock.tickEpochFns(0, controller.signal);
     await clock.tickSlotFns(1, controller.signal);
 
+    expect(waitForCanonicalPayload).not.toHaveBeenCalled();
     expect(api.validator.producePayloadAttestationData).not.toHaveBeenCalled();
   });
 

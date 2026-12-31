@@ -115,46 +115,47 @@ export class SyncCommitteeDutiesService {
   }
 
   /**
-   * Returns all `ValidatorDuty` for the given `slot`
+   * Returns all `ValidatorDuty` for the given `slot`, or `null` if the duties of its period are not fetched yet
    *
    * Note: The range of slots a validator has to perform duties is off by one.
    * The previous slot wording means that if your validator is in a sync committee for a period that runs from slot
    * 100 to 200,then you would actually produce signatures in slot 99 - 199.
    * https://github.com/ethereum/consensus-specs/pull/2400
    */
-  async getDutiesAtSlot(slot: Slot): Promise<SyncDutyAndProofs[]> {
+  async getDutiesAtSlot(slot: Slot): Promise<SyncDutyAndProofs[] | null> {
     const period = computeSyncPeriodAtSlot(slot + 1); // See note above for the +1 offset
-    const duties: SyncDutyAndProofs[] = [];
-
     const dutiesByIndex = this.dutiesByIndexByPeriod.get(period);
-    if (dutiesByIndex) {
-      for (const dutyAtPeriod of dutiesByIndex.values()) {
-        try {
-          // Validator always has a duty during the entire period
-          duties.push({
-            duty: dutyAtPeriod.duty,
-            selectionProofs: await this.getSelectionProofs(slot, dutyAtPeriod.duty),
-          });
-        } catch (e) {
-          this.logger.error(
-            "Error signing sync committee selection proofs",
-            {slot, validatorIndex: dutyAtPeriod.duty.validatorIndex},
-            e as Error
-          );
-        }
-      }
+    if (dutiesByIndex === undefined) {
+      return null;
+    }
 
-      if (this.opts?.distributedAggregationSelection) {
-        // Validator in distributed cluster only has a key share, not the full private key.
-        // The partial selection proofs must be exchanged for combined selection proofs by
-        // calling submitSyncCommitteeSelections on the distributed validator middleware client.
-        // This will run in parallel to other sync committee tasks but must be finished before starting
-        // sync committee contributions as it is required to correctly determine if validator is aggregator
-        // and to produce a ContributionAndProof that can be threshold aggregated by the middleware client.
-        this.runDistributedAggregationSelectionTasks(duties, slot).catch((e) =>
-          this.logger.debug("Error on sync committee aggregation selection", {slot}, e)
+    const duties: SyncDutyAndProofs[] = [];
+    for (const dutyAtPeriod of dutiesByIndex.values()) {
+      try {
+        // Validator always has a duty during the entire period
+        duties.push({
+          duty: dutyAtPeriod.duty,
+          selectionProofs: await this.getSelectionProofs(slot, dutyAtPeriod.duty),
+        });
+      } catch (e) {
+        this.logger.error(
+          "Error signing sync committee selection proofs",
+          {slot, validatorIndex: dutyAtPeriod.duty.validatorIndex},
+          e as Error
         );
       }
+    }
+
+    if (this.opts?.distributedAggregationSelection) {
+      // Validator in distributed cluster only has a key share, not the full private key.
+      // The partial selection proofs must be exchanged for combined selection proofs by
+      // calling submitSyncCommitteeSelections on the distributed validator middleware client.
+      // This will run in parallel to other sync committee tasks but must be finished before starting
+      // sync committee contributions as it is required to correctly determine if validator is aggregator
+      // and to produce a ContributionAndProof that can be threshold aggregated by the middleware client.
+      this.runDistributedAggregationSelectionTasks(duties, slot).catch((e) =>
+        this.logger.debug("Error on sync committee aggregation selection", {slot}, e)
+      );
     }
 
     return duties;
