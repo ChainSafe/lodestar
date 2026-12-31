@@ -272,19 +272,7 @@ pub const Discovery = struct {
 
     fn publishResponse(self: *Discovery, response: *const d.Transport.Response, out: []adapter.Candidate, result: *Result) void {
         std.debug.assert(response.node_records.len <= d.types.findnode_result_max);
-        if (response.terminal) {
-            // FINDNODE(0) can return a newer ENR than the one used to contact this peer.
-            var responder = &response.record;
-            for (response.node_records) |*record| {
-                if (record.sequence > responder.sequence and std.mem.eql(u8, &record.node_id, &response.peer.node_id)) responder = record;
-            }
-            // Revalidation may have refreshed routing after the lookup took its snapshot.
-            const resident = self.engine.routing.get(&response.peer.node_id);
-            if (resident) |node| {
-                if (node.record.sequence > responder.sequence) responder = &node.record;
-            }
-            self.publish(responder, response.peer.address, out, result);
-        }
+        if (response.terminal) self.publish(&response.record, response.peer.address, out, result);
         for (response.node_records) |*record| {
             if (std.mem.eql(u8, &record.node_id, &response.peer.node_id) or
                 std.mem.eql(u8, &record.node_id, &self.engine.localRecord().node_id)) continue;

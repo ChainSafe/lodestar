@@ -36,10 +36,10 @@ pub const Response = struct {
     source: Engine.CallSource,
     response: Engine.Response,
     terminal: bool,
-    /// The responder's record, updated by any newer ENR carried in the handshake.
+    /// The newest responder record among the call, the handshake, this response's NODES and routing.
     record: enr.Record,
-    /// The validated records at requested distances, in NODES order. Valid until the next
-    /// `advance` or `advanceWith` call.
+    /// The validated records at requested distances, in NODES order, each replaced by a newer routing
+    /// record. Valid until the next `advance` or `advanceWith` call.
     node_records: []const enr.Record,
     external_address: ?types.Address = null,
 };
