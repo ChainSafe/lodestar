@@ -135,8 +135,7 @@ export async function validateGossipFuluDataColumnSidecar(
   };
 
   // Do not regenerate a state for a sidecar without a valid header signature
-  const verifySignatureBeforeRegen = !canUseParentState || chain.regen.getStateSync(parentBlock.stateRoot) === null;
-  if (verifySignatureBeforeRegen) {
+  if (!canUseParentState || chain.regen.getStateSync(parentBlock.stateRoot) === null) {
     if (blockHeader.proposerIndex >= chain.pubkeyCache.size) {
       throw new DataColumnSidecarGossipError(GossipAction.REJECT, {
         code: DataColumnSidecarErrorCode.UNKNOWN_PROPOSER,
@@ -173,9 +172,7 @@ export async function validateGossipFuluDataColumnSidecar(
   }
 
   // 5) [REJECT] The proposer signature of sidecar.signed_block_header, is valid with respect to the block_header.proposer_index pubkey.
-  if (!verifySignatureBeforeRegen) {
-    await verifyFuluDataColumnSidecarProposerSignature(chain, dataColumnSidecar, blockRootHex, metrics);
-  }
+  await verifyFuluDataColumnSidecarProposerSignature(chain, dataColumnSidecar, blockRootHex, metrics);
 
   // 9) [REJECT] The current finalized_checkpoint is an ancestor of the sidecar's block
   //             -- i.e. get_checkpoint_block(store, block_header.parent_root, store.finalized_checkpoint.epoch)

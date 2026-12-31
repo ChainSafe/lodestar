@@ -383,6 +383,31 @@ describe("validateGossipFuluDataColumnSidecar - proposer lookup", () => {
 
     expect(chain.regen.getState).not.toHaveBeenCalled();
   });
+
+  it("checks the expected proposer before the signature if the parent state is cached", async () => {
+    const subnet = setup(deepFulu, deepFulu.signedBlockHeader.message.slot - 1);
+    chain.regen.getStateSync.mockReturnValue({} as IBeaconStateView);
+
+    await expectRejectedWithLodestarError(
+      validateGossipFuluDataColumnSidecar(chain, deepFulu, subnet, null),
+      DataColumnSidecarErrorCode.INCORRECT_PROPOSER
+    );
+
+    expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid header signature if the parent state is cached", async () => {
+    const subnet = setup(deepFulu, deepFulu.signedBlockHeader.message.slot - 1);
+    const {proposerIndex} = deepFulu.signedBlockHeader.message;
+    chain.regen.getStateSync.mockReturnValue({} as IBeaconStateView);
+    chain.regen.getState.mockResolvedValue({getBeaconProposer: () => proposerIndex} as unknown as IBeaconStateView);
+    chain.bls.verifySignatureSets.mockResolvedValue(false);
+
+    await expectRejectedWithLodestarError(
+      validateGossipFuluDataColumnSidecar(chain, deepFulu, subnet, null),
+      DataColumnSidecarErrorCode.PROPOSAL_SIGNATURE_INVALID
+    );
+  });
 });
 
 describe("validateGossipFuluDataColumnSidecar - parent not a descendant of the finalized block", () => {
