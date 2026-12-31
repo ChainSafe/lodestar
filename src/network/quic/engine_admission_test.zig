@@ -24,7 +24,7 @@ fn initAdmissionEngine(seed: u8) !Engine {
     var context = try tls.Context.init(&key, support.now_unix, @splat(seed));
     errdefer context.deinit();
 
-    return Engine.init(std.testing.allocator, .{
+    return Engine.initWithTls(std.testing.allocator, .{
         .tls = context,
         .seed = &@as([32]u8, @splat(seed)),
         .limits = .{ .connections_max = 4, .handshaking_max = 4, .handshaking_per_source_max = 1, .dialing_max = 4, .outbound_max = 4 },
