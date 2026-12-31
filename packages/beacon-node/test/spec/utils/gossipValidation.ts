@@ -83,7 +83,6 @@ type MetaBlock = {
 interface MetaYaml {
   topic: GossipType;
   blocks?: MetaBlock[];
-  finalized_checkpoint?: unknown;
   messages: {
     current_time_ms?: bigint;
     subnet_id?: bigint;
@@ -196,9 +195,6 @@ export async function runGossipValidationTest(
   const topic = getGossipTopic(topicHandler);
   if (meta.topic !== topic) {
     throw Error(`Gossip test topic mismatch for ${topicHandler}: expected ${topic}, got ${meta.topic}`);
-  }
-  if (meta.finalized_checkpoint) {
-    throw Error("Setting a finalized checkpoint is not supported, the blocks of the vector have to finalize it");
   }
 
   const anchorState = sszTypesFor(fork).BeaconState.deserializeToViewDU(loadSszSnappy(testCaseDir, "state"));

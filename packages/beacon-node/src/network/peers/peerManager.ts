@@ -4,7 +4,7 @@ import {BitArray} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
 import {ForkSeq, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
-import {computeTimeAtSlot} from "@lodestar/state-transition";
+import {computeEpochAtSlot, computeTimeAtSlot} from "@lodestar/state-transition";
 import {Metadata, Status, altair, fulu, phase0} from "@lodestar/types";
 import {prettyPrintIndices, toHex, withTimeout} from "@lodestar/utils";
 import {GOODBYE_KNOWN_CODES, GoodByeReasonCode, Libp2pEvent} from "../../constants/index.js";
@@ -412,11 +412,21 @@ export class PeerManager {
 
     let isIrrelevant: boolean;
     try {
+      // Close to a fork boundary the peer may have switched to the new fork digest slightly before or after us, or its
+      // status was in transit while we switched. At any other time both of these are our own digest.
+      const toleranceSec = this.config.MAXIMUM_GOSSIP_CLOCK_DISPARITY / 1000;
+      const forkDigestsWithinClockDisparity = [
+        this.clock.slotWithPastTolerance(toleranceSec),
+        this.clock.slotWithFutureTolerance(toleranceSec),
+      ].map((slot) =>
+        this.config.forkBoundary2ForkDigest(this.config.getForkBoundaryAtEpoch(computeEpochAtSlot(slot)))
+      );
       const irrelevantReasonType = assertPeerRelevance(
         forkName,
         status,
         this.statusCache.get(),
-        this.clock.currentSlot
+        this.clock.currentSlot,
+        forkDigestsWithinClockDisparity
       );
       if (irrelevantReasonType === null) {
         isIrrelevant = false;

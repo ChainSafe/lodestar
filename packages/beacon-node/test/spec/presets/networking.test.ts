@@ -63,20 +63,6 @@ function runNetworkingFnTests(testHandler: string, testSuite: string, testSuiteD
 const skippedGossipTests: RegExp[] = [
   // Broken vectors, to be fixed in consensus-specs
 
-  // The block that is marked as failed is valid, see https://github.com/ethereum/consensus-specs/pull/6097
-  /gossip_beacon_(attestation|aggregate_and_proof)__reject_block_failed_validation$/,
-  /gossip_beacon_block__(ignore|reject)_parent_consensus_failed_execution_(known|not_verified)$/,
-  /^(phase0|altair|bellatrix|fulu)\/.+__reject_parent_failed_validation$/,
-  // The finalized checkpoint is made up: the finalized block does not exist or a chain cannot finalize that early, see
-  // https://github.com/ethereum/consensus-specs/pull/6099
-  /gossip_beacon_(attestation|aggregate_and_proof)__ignore_finalized_not_ancestor$/,
-  /gossip_beacon_block__(ignore_slot_not_greater_than_finalized|reject_finalized_checkpoint_not_ancestor)$/,
-  /gossip_data_column_sidecar__(ignore_not_later_than_finalized_slot|reject_non_ancestor_finalized_checkpoint)$/,
-  /gossip_execution_payload_envelope__ignore_pre_finalized$/,
-  // The finalized checkpoint is made up, or the setup already imports the payload that is also sent as a message, most
-  // vectors do both, see https://github.com/ethereum/consensus-specs/pull/6098 and
-  // https://github.com/ethereum/consensus-specs/pull/6099
-  /gossip_execution_payload_bid__/,
   // The state and the blocks are from Gloas but at slots before the fork, see
   // https://github.com/ethereum/consensus-specs/pull/5932
   /gossip_proposer_preferences__(ignore_pre_gloas_epoch|valid_at_gloas_fork_epoch)$/,
@@ -105,7 +91,9 @@ const skippedGossipTests: RegExp[] = [
   // Lodestar ignores attestations more than `maxSkipSlots` (32) after their head block, which only the epoch window of
   // the mainnet preset allows, see https://github.com/ChainSafe/lodestar/pull/5390
   ...(ACTIVE_PRESET === PresetName.mainnet
-    ? [/gossip_beacon_(attestation|aggregate_and_proof)__accepts_(first|last)_slot_/]
+    ? [
+        /gossip_beacon_(attestation|aggregate_and_proof)__(accepts_(first|last)_slot_|valid_target_epoch_after_empty_epochs$)/,
+      ]
     : []),
 ];
 

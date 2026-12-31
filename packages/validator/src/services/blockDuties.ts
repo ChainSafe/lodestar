@@ -1,13 +1,14 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {isForkPostGloas} from "@lodestar/params";
-import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch, isStartSlotOfEpoch} from "@lodestar/state-transition";
+import {IClock, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {BLSPubkey, Epoch, RootHex, Slot} from "@lodestar/types";
 import {sleep, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc} from "../util/index.js";
 import {ChainHeaderTracker, HeadEventData} from "./chainHeaderTracker.js";
+import {scheduleDutiesTasks} from "./dutiesTasks.js";
 import {SyncingStatusTracker} from "./syncingStatusTracker.js";
 import {ValidatorStore} from "./validatorStore.js";
 
@@ -68,15 +69,10 @@ export class BlockDutiesService {
     syncingStatusTracker: SyncingStatusTracker,
     private readonly metrics: Metrics | null
   ) {
-    clock.runEveryEpoch(this.runEveryEpochTask);
     clock.runEverySlot(this.runEverySlotTask);
+    // Schedule after `runEverySlotTask`, fetched duties notify the proposers of the slot it ran for last
+    scheduleDutiesTasks(clock, syncingStatusTracker, this.runEveryEpochTask);
     chainHeaderTracker.runOnNewHead(this.onNewHead);
-    syncingStatusTracker.runOnResynced(async (slot) => {
-      // Skip on first slot of epoch since tasks are already scheduled
-      if (!isStartSlotOfEpoch(slot)) {
-        return this.runEveryEpochTask(computeEpochAtSlot(slot));
-      }
-    });
 
     if (metrics) {
       metrics.proposerDutiesEpochCount.addCollect(() => {
@@ -134,15 +130,17 @@ export class BlockDutiesService {
   }
 
   /**
-   * Baseline per-epoch fetch. Fires at epoch boundaries, once at startup, and after the beacon node
-   * resynced since `onNewHead` does not fetch duties that are missing in the cache. Post-Gloas the
-   * deterministic 1-epoch lookahead (consumed via v2) lets us also pre-fetch `epoch + 1`;
-   * pre-Gloas the next epoch's dep_root only stabilizes at the boundary and is handled by
-   * `runEverySlotTask`.
+   * Baseline per-epoch fetch. Fires at epoch boundaries, once at startup, after the beacon node
+   * resynced, and at the next slot if it failed, since `onNewHead` does not fetch duties that are
+   * missing in the cache. Post-Gloas the deterministic 1-epoch lookahead (consumed via v2) lets us
+   * also pre-fetch `epoch + 1`; pre-Gloas the next epoch's dep_root only stabilizes at the boundary
+   * and is handled by `runEverySlotTask`.
    *
    * Mid-epoch refreshes (e.g. reorgs) are driven by `onNewHead` instead of polling every slot.
+   *
+   * Returns false if the fetch failed.
    */
-  private runEveryEpochTask = async (epoch: Epoch): Promise<void> => {
+  private runEveryEpochTask = async (epoch: Epoch): Promise<boolean> => {
     try {
       if (epoch < GENESIS_EPOCH) {
         // Pre-genesis: prime the genesis-epoch duties exactly once so the slot-0 proposer
@@ -151,7 +149,7 @@ export class BlockDutiesService {
         if (!this.proposers.has(GENESIS_EPOCH)) {
           await this.pollBeaconProposers(GENESIS_EPOCH);
         }
-        return;
+        return true;
       }
 
       await this.pollBeaconProposers(epoch);
@@ -160,8 +158,10 @@ export class BlockDutiesService {
       if (isForkPostGloas(this.config.getForkName(computeStartSlotAtEpoch(nextEpoch)))) {
         await this.pollBeaconProposers(nextEpoch);
       }
+      return true;
     } catch (e) {
       this.logger.error("Error on runEveryEpochTask", {epoch}, e as Error);
+      return false;
     } finally {
       this.pruneOldDuties(Math.max(epoch, GENESIS_EPOCH));
     }

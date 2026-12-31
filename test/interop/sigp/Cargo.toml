@@ -1,0 +1,14 @@
+[package]
+name = "discv5_sigp_node"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+discv5 = { git = "https://github.com/sigp/discv5", rev = "8dc0696ff58b6af9d160067b0764ab871b9fae82" }
+enr = { version = "0.14", features = ["k256"] }
+hex = "0.4"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

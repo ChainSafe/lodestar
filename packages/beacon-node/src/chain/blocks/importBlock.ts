@@ -9,14 +9,7 @@ import {
   getFinalizedExecutionBlockHash,
   getSafeExecutionBlockHash,
 } from "@lodestar/fork-choice";
-import {
-  ForkPostAltair,
-  ForkPostElectra,
-  ForkSeq,
-  GENESIS_EPOCH,
-  MAX_SEED_LOOKAHEAD,
-  SLOTS_PER_EPOCH,
-} from "@lodestar/params";
+import {ForkPostAltair, ForkPostElectra, ForkSeq, GENESIS_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   IBeaconStateView,
   RootCache,
@@ -37,7 +30,7 @@ import {
   phase0,
   ssz,
 } from "@lodestar/types";
-import {isErrorAborted, toRootHex} from "@lodestar/utils";
+import {LogLevel, isErrorAborted, toRootHex} from "@lodestar/utils";
 import {GENESIS_SLOT, ZERO_HASH_HEX} from "../../constants/index.js";
 import {ExecutionPayloadStatus} from "../../execution/engine/interface.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
@@ -55,13 +48,14 @@ import {AttestationImportOpt, FullyVerifiedBlock, ImportBlockOpts} from "./types
 import {getCheckpointFromState} from "./utils/checkpoint.js";
 
 /**
- * Fork-choice allows to import attestations from current (0) or past (1) epoch.
+ * Fork-choice allows to import gossip attestations from current (0) or past (1) epoch.
  */
 const FORK_CHOICE_ATT_EPOCH_LIMIT = 1;
 /**
- * Whether the attestations of a block at `blockEpoch` are imported into fork choice
+ * Whether a block at `blockEpoch` is recent relative to the clock. Attestations of older blocks still count for
+ * fork choice but are not tracked in the seen caches and the validator monitor
  */
-export function importsBlockAttestations(opts: ImportBlockOpts, blockEpoch: Epoch, currentEpoch: Epoch): boolean {
+export function isRecentBlock(opts: ImportBlockOpts, blockEpoch: Epoch, currentEpoch: Epoch): boolean {
   return (
     opts.importAttestations === AttestationImportOpt.Force ||
     (opts.importAttestations !== AttestationImportOpt.Skip && blockEpoch >= currentEpoch - FORK_CHOICE_ATT_EPOCH_LIMIT)
@@ -177,14 +171,12 @@ export async function importBlock(
   //   - Get indexed attestation
   //   - Register attestation with fork-choice
   //   - Register attestation with validator monitor (only after sync)
-  // Only process attestations of blocks with relevant attestations for the fork-choice:
-  // If current epoch is N, and block is epoch X, block may include attestations for epoch X or X - 1.
-  // The latest block that is useful is at epoch N - 1 which may include attestations for epoch N - 1 or N - 2.
   // the pool is empty outside the slots before a local block proposal, nothing to prune then
   const pruneSingleAttestations = fork >= ForkSeq.electra && !this.singleAttestationPool.isEmpty();
   const includedAttesters: IncludedAttesters[] = [];
-  if (importsBlockAttestations(opts, blockEpoch, currentEpoch)) {
+  if (opts.importAttestations !== AttestationImportOpt.Skip) {
     const attestations = block.message.body.attestations;
+    const isRecent = isRecentBlock(opts, blockEpoch, currentEpoch);
     const rootCache = new RootCache(postState);
     const invalidAttestationErrorsByCode = new Map<string, {error: Error; count: number}>();
 
@@ -205,45 +197,37 @@ export async function importBlock(
             attestingIndices: indexedAttestation.attestingIndices,
           });
         }
-        addAttestation.call(
-          this,
-          postState,
-          target,
-          attDataRoot,
-          attestation as Attestation<ForkPostElectra>,
-          indexedAttestation
-        );
-        // Duplicated logic from fork-choice onAttestation validation logic.
-        // Attestations outside of this range will be dropped as Errors, so no need to import
-        if (
-          opts.importAttestations === AttestationImportOpt.Force ||
-          (target.epoch <= currentEpoch && target.epoch >= currentEpoch - FORK_CHOICE_ATT_EPOCH_LIMIT)
-        ) {
-          this.forkChoice.onAttestation(
-            indexedAttestation,
+        if (isRecent) {
+          addAttestation.call(
+            this,
+            postState,
+            target,
             attDataRoot,
-            opts.importAttestations === AttestationImportOpt.Force
+            attestation as Attestation<ForkPostElectra>,
+            indexedAttestation
+          );
+          this.seenBlockAttesters.addIndices(target.epoch, indexedAttestation.attestingIndices);
+
+          const correctHead = ssz.Root.equals(rootCache.getBlockRootAtSlot(attestation.data.slot), beaconBlockRoot);
+          const missedSlotVote =
+            attestation.data.slot > GENESIS_SLOT &&
+            ssz.Root.equals(
+              rootCache.getBlockRootAtSlot(attestation.data.slot - 1),
+              rootCache.getBlockRootAtSlot(attestation.data.slot)
+            );
+          this.validatorMonitor?.registerAttestationInBlock(
+            indexedAttestation,
+            parentBlockSlot,
+            correctHead,
+            missedSlotVote,
+            blockRootHex,
+            blockSlot
           );
         }
 
-        // Note: To avoid slowing down sync, only register attestations within FORK_CHOICE_ATT_EPOCH_LIMIT
-        this.seenBlockAttesters.addIndices(target.epoch, indexedAttestation.attestingIndices);
-
-        const correctHead = ssz.Root.equals(rootCache.getBlockRootAtSlot(attestation.data.slot), beaconBlockRoot);
-        const missedSlotVote =
-          attestation.data.slot > GENESIS_SLOT &&
-          ssz.Root.equals(
-            rootCache.getBlockRootAtSlot(attestation.data.slot - 1),
-            rootCache.getBlockRootAtSlot(attestation.data.slot)
-          );
-        this.validatorMonitor?.registerAttestationInBlock(
-          indexedAttestation,
-          parentBlockSlot,
-          correctHead,
-          missedSlotVote,
-          blockRootHex,
-          blockSlot
-        );
+        // Attestations from blocks are not subject to the current or previous epoch check that applies to gossip
+        // attestations, see `is_from_block` in the spec's `validate_on_attestation`
+        this.forkChoice.onAttestation(indexedAttestation, attDataRoot, true);
       } catch (e) {
         // a block has a lot of attestations and it may has same error, we don't want to log all of them
         if (e instanceof ForkChoiceError && e.type.code === ForkChoiceErrorCode.INVALID_ATTESTATION) {
@@ -261,8 +245,10 @@ export async function importBlock(
       }
     }
 
+    // Older blocks can attest to blocks that are no longer in fork choice
+    const logLevel = isRecent ? LogLevel.warn : LogLevel.debug;
     for (const {error, count} of invalidAttestationErrorsByCode.values()) {
-      this.logger.warn(
+      this.logger[logLevel](
         "Error processing attestations from block",
         {slot: blockSlot, erroredAttestations: count},
         error
@@ -272,14 +258,8 @@ export async function importBlock(
 
   // 4. Import attester slashings to fork choice
   //
-  // FORK_CHOICE_ATT_EPOCH_LIMIT is for attestation to become valid
-  // but AttesterSlashing could be found before that time and still able to submit valid attestations
-  // until slashed validator become inactive, see computeActivationExitEpoch() function
-  if (
-    opts.importAttestations === AttestationImportOpt.Force ||
-    (opts.importAttestations !== AttestationImportOpt.Skip &&
-      blockEpoch >= currentEpoch - FORK_CHOICE_ATT_EPOCH_LIMIT - 1 - MAX_SEED_LOOKAHEAD)
-  ) {
+  // The justified state of a chain that does not finalize can be from before the slashing, however old that is
+  if (opts.importAttestations !== AttestationImportOpt.Skip) {
     for (const slashing of block.message.body.attesterSlashings) {
       try {
         // all AttesterSlashings are valid before reaching this

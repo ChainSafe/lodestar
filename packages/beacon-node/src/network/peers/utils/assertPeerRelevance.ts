@@ -31,10 +31,14 @@ export function assertPeerRelevance(
   forkName: ForkName,
   remote: Status,
   local: Status,
-  currentSlot: Slot
+  currentSlot: Slot,
+  forkDigestsWithinClockDisparity: ForkDigest[]
 ): IrrelevantPeerType | null {
   // The node is on a different network/fork
-  if (!ssz.ForkDigest.equals(local.forkDigest, remote.forkDigest)) {
+  if (
+    !ssz.ForkDigest.equals(local.forkDigest, remote.forkDigest) &&
+    !forkDigestsWithinClockDisparity.some((forkDigest) => ssz.ForkDigest.equals(forkDigest, remote.forkDigest))
+  ) {
     return {
       code: IrrelevantPeerCode.INCOMPATIBLE_FORKS,
       ours: local.forkDigest,
