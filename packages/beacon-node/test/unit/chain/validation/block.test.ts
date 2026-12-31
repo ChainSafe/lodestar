@@ -1,4 +1,4 @@
-import {Mock, Mocked, beforeEach, describe, expect, it, vi} from "vitest";
+import {Mock, Mocked, afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {BeaconConfig, createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ProtoBlock} from "@lodestar/fork-choice";
@@ -557,11 +557,77 @@ describe("gossip block validation", () => {
     regen.getPreState.mockResolvedValue(state);
     verifySignature.mockResolvedValue(true);
     vi.spyOn(state.cachedState.epochCtx, "getBeaconProposer").mockReturnValue(proposerIndex);
+    const verifiedSignatures = new Map<string, Uint8Array>();
+    chain.seenBlockInputCache.markVerifiedProposerSignature.mockImplementation((_slot, root, sig) => {
+      verifiedSignatures.set(root, sig);
+    });
+    chain.seenBlockInputCache.isVerifiedProposerSignature.mockImplementation((_slot, root) =>
+      verifiedSignatures.has(root)
+    );
 
     await validateGossipBlock(config, chain, deepJob, ForkName.phase0);
 
     expect(regen.getPreState).toHaveBeenCalledOnce();
     expect(regen.getState).not.toHaveBeenCalled();
+    expect(verifySignature).toHaveBeenCalledOnce();
+  });
+
+  describe("authenticates the block before regenerating its validation state", () => {
+    // Block is in epoch 2, parent in epoch 0 -> beyond proposer-lookahead range
+    const deepClockSlot = 2 * SLOTS_PER_EPOCH;
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function setupDeepParent(blockProposerIndex: number): SignedBeaconBlock {
+      vi.spyOn(chain.pubkeyCache, "size", "get").mockReturnValue(proposerIndex + 1);
+      vi.spyOn(chain.clock, "currentSlotWithGossipDisparity", "get").mockReturnValue(deepClockSlot);
+      const deepBlock = ssz.deneb.BeaconBlock.defaultValue();
+      deepBlock.slot = deepClockSlot;
+      deepBlock.proposerIndex = blockProposerIndex;
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce({slot: SLOTS_PER_EPOCH - 1} as ProtoBlock);
+      regen.getPreState.mockResolvedValue(new BeaconStateView(generateCachedState()));
+      return {signature, message: deepBlock};
+    }
+
+    it("rejects an invalid proposer signature before dialing a deep parent forward", async () => {
+      const deepJob = setupDeepParent(proposerIndex);
+      verifySignature.mockResolvedValue(false);
+
+      await expectRejectedWithLodestarError(
+        validateGossipBlock(config, chain, deepJob, ForkName.phase0),
+        BlockErrorCode.PROPOSAL_SIGNATURE_INVALID
+      );
+      expect(regen.getPreState).not.toHaveBeenCalled();
+    });
+
+    it("rejects an unknown proposer before dialing a deep parent forward", async () => {
+      const deepJob = setupDeepParent(proposerIndex + 1);
+
+      await expectRejectedWithLodestarError(
+        validateGossipBlock(config, chain, deepJob, ForkName.phase0),
+        BlockErrorCode.UNKNOWN_PROPOSER
+      );
+      expect(verifySignature).not.toHaveBeenCalled();
+      expect(regen.getPreState).not.toHaveBeenCalled();
+    });
+
+    it("rejects an invalid proposer signature before regenerating a parent state that is not cached", async () => {
+      vi.spyOn(chain.pubkeyCache, "size", "get").mockReturnValue(proposerIndex + 1);
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
+      forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce({slot: clockSlot - 1} as ProtoBlock);
+      regen.getStateSync.mockReturnValue(null);
+      verifySignature.mockResolvedValue(false);
+
+      await expectRejectedWithLodestarError(
+        validateGossipBlock(config, chain, job, ForkName.phase0),
+        BlockErrorCode.PROPOSAL_SIGNATURE_INVALID
+      );
+      expect(regen.getState).not.toHaveBeenCalled();
+      expect(regen.getPreState).not.toHaveBeenCalled();
+    });
   });
 
   it("deneb - TOO_MANY_KZG_COMMITMENTS", async () => {
