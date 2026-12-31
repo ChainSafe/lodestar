@@ -77,6 +77,32 @@ test "gossip policy IP colocation normalizes ports mapping and current path gene
     try std.testing.expectEqual(@as(u16, 1), peers.ipCount(b, &.{}));
 }
 
+test "gossip policy IP colocation groups IPv6 peers by their 64 bit prefix" {
+    var book = try PeerBook.init(std.testing.allocator, &.{ .score_params = .{ .ip_colocation_weight = -5, .ip_colocation_threshold = 3 } }, 1);
+    defer book.deinit(std.testing.allocator);
+    const Address = @FieldType(Metadata, "address");
+    const base: Address = .{ .ip6 = .{ .octets = .{ 0x20, 1, 0xd, 0xb8, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0 }, .port = 1 } };
+    var neighbor = base;
+    neighbor.ip6.octets[7] = 3;
+    var peers: [5]Ref = undefined;
+    for (&peers, 0..) |*peer, i| {
+        var metadata: Metadata = .{ .identity = .{ .bytes = @splat(@intCast(i + 1)) }, .address = base, .direction = .inbound };
+        metadata.address.ip6.octets[15] = @intCast(i);
+        if (i == 4) metadata.address = neighbor;
+        peer.* = book.admit(.{ .index = @intCast(i), .generation = 1 }, &metadata, 0).admitted.peer;
+    }
+    for (peers[0..4]) |peer| try std.testing.expectEqual(@as(f64, -5), book.score(peer, 1));
+    try std.testing.expectEqual(@as(f64, 0), book.score(peers[4], 1));
+
+    book.migrate(.{ .index = 0, .generation = 1 }, neighbor);
+    try std.testing.expectEqual(@as(u16, 3), book.ipCount(peers[1], &.{}));
+    for ([_]Ref{ peers[0], peers[4] }) |peer| try std.testing.expectEqual(@as(u16, 2), book.ipCount(peer, &.{}));
+    book.disconnect(peers[0], 2);
+    try std.testing.expectEqual(@as(u16, 1), book.ipCount(peers[4], &.{}));
+    try std.testing.expectEqual(@as(u16, 0), book.ipCount(peers[1], &.{book.rows[peers[1].index].address}));
+    try std.testing.expectEqual(@as(u16, 3), book.ipCount(peers[2], &.{book.rows[peers[1].index].address}));
+}
+
 test "gossip policy identity generation exhaustion cannot revive stale references" {
     var peers = try PeerBook.init(std.testing.allocator, &.{ .retained_score_ms = 100 }, 512);
     defer peers.deinit(std.testing.allocator);

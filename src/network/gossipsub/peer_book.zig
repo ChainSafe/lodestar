@@ -28,6 +28,8 @@ pub const Row = struct {
     identity: PeerId = undefined,
     connection: ?Handle = null,
     address: Ip = @as([16]u8, @splat(0)),
+    // The current path's source, which groups colocated peers.
+    source: Source = undefined,
     direction: types.Direction = .inbound,
     pins: u32 = 0,
     admission_source: Source = undefined,
@@ -140,7 +142,8 @@ pub const PeerBook = struct {
         const row = &self.rows[index];
         self.scores.setConnected(index, true, now);
         row.connection = conn;
-        row.admission_source = Source.fromAddress(&metadata.address);
+        row.source = Source.fromAddress(&metadata.address);
+        row.admission_source = row.source;
         row.address = normalize(metadata.address);
         row.direction = metadata.direction;
         row.direct = metadata.direct;
@@ -291,6 +294,7 @@ pub const PeerBook = struct {
         for (self.rows, 0..) |*row, index| {
             if (row.connection) |current| if (std.meta.eql(current, conn)) {
                 self.removeIp(index);
+                row.source = Source.fromAddress(&address);
                 row.address = normalize(address);
                 self.addIp(index);
                 return;
@@ -302,7 +306,7 @@ pub const PeerBook = struct {
         const row = &self.rows[index];
         assert(row.connection != null and row.ip_peers == 0);
         for (self.rows, 0..) |*other, i| {
-            if (other.connection == null or !std.mem.eql(u8, &row.address, &other.address)) continue;
+            if (other.connection == null or !row.source.eql(other.source)) continue;
             row.ip_peers += 1;
             if (i != index) other.ip_peers += 1;
         }
@@ -312,7 +316,7 @@ pub const PeerBook = struct {
         const row = &self.rows[index];
         assert(row.connection != null and row.ip_peers > 0);
         for (self.rows, 0..) |*other, i| {
-            if (i == index or other.connection == null or !std.mem.eql(u8, &row.address, &other.address)) continue;
+            if (i == index or other.connection == null or !row.source.eql(other.source)) continue;
             assert(other.ip_peers > 0);
             other.ip_peers -= 1;
         }
@@ -329,7 +333,7 @@ pub const PeerBook = struct {
     }
 };
 
-/// Full IP grouping, ignoring ports and scopes. Mapped IPv6 and IPv4 share one group.
+/// The full IP, ignoring ports and scopes. Mapped IPv6 and IPv4 give the same value.
 pub fn normalize(address: types.Address) Ip {
     return switch (address) {
         .ip4 => |ip| @as([10]u8, @splat(0)) ++ [_]u8{ 0xff, 0xff } ++ ip.octets,
