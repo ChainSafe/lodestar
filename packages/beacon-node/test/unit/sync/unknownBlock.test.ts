@@ -1508,12 +1508,12 @@ describe("UnknownBlockSync", () => {
 
     it("checks an izar block and imports it only once the XMSS key of its proposer is loaded", async () => {
       const izarConfig = createBeaconConfig(
-        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
+        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 1},
         Buffer.alloc(32, 0x01)
       );
       const peer = await getRandPeerIdStr();
       const unsigned = ssz.izar.SignedBeaconBlock.defaultValue();
-      unsigned.message.slot = 1;
+      unsigned.message.slot = SLOTS_PER_EPOCH;
       unsigned.message.parentRoot = parentRoot;
       const rootHex = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(unsigned.message));
       const key = await XmssSecretKey.generate(new Uint8Array(32), 0, 0);
