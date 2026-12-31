@@ -503,6 +503,8 @@ fn runBenchmark(
     block_bytes: []const u8,
     chain_config: config.ChainConfig,
 ) !void {
+    if (comptime fork.gte(.izar)) return error.UnsupportedFork;
+
     var signed_beacon_block = try loadBlock(fork, allocator, block_bytes);
     defer signed_beacon_block.deinit(allocator);
 

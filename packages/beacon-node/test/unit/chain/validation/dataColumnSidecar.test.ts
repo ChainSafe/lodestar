@@ -4,10 +4,12 @@ import {ProtoBlock} from "@lodestar/fork-choice";
 import {ForkName, NUMBER_OF_COLUMNS, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {fulu, gloas, ssz} from "@lodestar/types";
+import {toRootHex} from "@lodestar/utils";
 import {
   DataColumnSidecarErrorCode,
   DataColumnSidecarValidationError,
 } from "../../../../src/chain/errors/dataColumnSidecarError.js";
+import {GossipAction} from "../../../../src/chain/errors/gossipValidation.js";
 import {IBeaconChain} from "../../../../src/chain/interface.js";
 import {
   computeSubnetForDataColumnSidecar,
@@ -334,5 +336,41 @@ describe("validateGossipFuluDataColumnSidecar - proposer lookup", () => {
 
     expect(chain.regen.getBlockSlotState).toHaveBeenCalledOnce();
     expect(chain.regen.getState).not.toHaveBeenCalled();
+  });
+});
+
+describe("validateGossipFuluDataColumnSidecar - parent not a descendant of the finalized block", () => {
+  const sidecar = generateBlockWithColumnSidecars({forkName: ForkName.fulu})
+    .columnSidecars[0] as fulu.DataColumnSidecar;
+  const {slot, parentRoot} = sidecar.signedBlockHeader.message;
+
+  let chain: MockedBeaconChain;
+  let subnet: number;
+
+  beforeEach(() => {
+    chain = getMockedBeaconChain({config});
+    vi.spyOn(chain.clock, "currentSlotWithGossipDisparity", "get").mockReturnValue(slot);
+    chain.forkChoice.getFinalizedCheckpoint.mockReturnValue({epoch: 0, root: ZERO_HASH, rootHex: ""});
+    chain.forkChoice.getBlockHexDefaultStatus.mockReturnValue(null);
+    subnet = computeSubnetForDataColumnSidecar(chain.config, sidecar);
+  });
+
+  it("rejects the sidecar if fork choice still holds the parent", async () => {
+    chain.forkChoice.hasBlockHexUnsafe.mockReturnValue(true);
+
+    await expect(validateGossipFuluDataColumnSidecar(chain, sidecar, subnet, null)).rejects.toMatchObject({
+      action: GossipAction.REJECT,
+      type: {code: DataColumnSidecarErrorCode.NOT_FINALIZED_DESCENDANT, parentRoot: toRootHex(parentRoot)},
+    });
+    expect(chain.forkChoice.hasBlockHexUnsafe).toHaveBeenCalledWith(toRootHex(parentRoot));
+  });
+
+  it("ignores the sidecar if the parent is unknown", async () => {
+    chain.forkChoice.hasBlockHexUnsafe.mockReturnValue(false);
+
+    await expect(validateGossipFuluDataColumnSidecar(chain, sidecar, subnet, null)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.PARENT_UNKNOWN, parentRoot: toRootHex(parentRoot)},
+    });
   });
 });

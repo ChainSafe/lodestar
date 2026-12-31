@@ -20,7 +20,11 @@ import {GossipType} from "../../../../src/network/gossip/interface.js";
 import {PeerAction} from "../../../../src/network/peers/index.js";
 import {AggregatorTracker} from "../../../../src/network/processor/aggregatorTracker.js";
 import {getGossipHandlers} from "../../../../src/network/processor/gossipHandlers.js";
-import {getGossipValidatorFn, rejectPeerAction} from "../../../../src/network/processor/gossipValidatorFn.js";
+import {
+  getGossipValidatorBatchFn,
+  getGossipValidatorFn,
+  rejectPeerAction,
+} from "../../../../src/network/processor/gossipValidatorFn.js";
 import {ClockStopped} from "../../../mocks/clock.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
@@ -94,6 +98,54 @@ describe("gossip SSZ rejection", () => {
       expect(onFatalPeer).not.toHaveBeenCalled();
     }
   );
+  it("reports a malformed beacon_attestation in a batch once with low tolerance without marking the peer fatal", async () => {
+    const reportPeer = vi.fn();
+    const onFatalPeer = vi.fn();
+    const chain = {
+      ...getMockedBeaconChain(),
+      opts: {minSameMessageSignatureSetsToBatch: 2},
+      seenAttestationDatas: {get: () => null},
+      bls: {verifySignatureSets: vi.fn(), verifySignatureSetsSameMessage: vi.fn()},
+    } as unknown as IBeaconChain;
+    const modules = {
+      chain,
+      config: createBeaconConfig(defaultConfig, new Uint8Array(32)),
+      logger: getMockedLogger(),
+      metrics: null,
+      core: {reportPeer} as unknown as INetworkCore,
+      events: new NetworkEventBus(),
+      aggregatorTracker: new AggregatorTracker(),
+    };
+    const validator = getGossipValidatorBatchFn(getGossipHandlers(modules, {}), modules, onFatalPeer);
+    const propagationSource = "16Uiu2HAmInvalidSszPeer";
+    const data = ssz.electra.SingleAttestation.serialize(ssz.electra.SingleAttestation.defaultValue());
+    // Keeps the length, slot and root but sets committee_index above Number.MAX_SAFE_INTEGER
+    data[7] = 0xff;
+
+    expect(
+      await validator([
+        {
+          topic: {
+            type: GossipType.beacon_attestation,
+            boundary: {fork: ForkName.electra, epoch: defaultConfig.ELECTRA_FORK_EPOCH},
+            subnet: 0,
+          },
+          msg: {type: "unsigned", topic: GossipType.beacon_attestation, data},
+          propagationSource,
+          clientAgent: "test",
+          clientVersion: "test",
+          seenTimestampSec: 0,
+          msgSlot: 0,
+        },
+      ])
+    ).toEqual([TopicValidatorResult.Reject]);
+    expect(reportPeer).toHaveBeenCalledExactlyOnceWith(
+      propagationSource,
+      PeerAction.LowToleranceError,
+      GossipErrorCode.INVALID_SERIALIZED_BYTES_ERROR_CODE
+    );
+    expect(onFatalPeer).not.toHaveBeenCalled();
+  });
 });
 
 describe("unknown parent gossip block", () => {

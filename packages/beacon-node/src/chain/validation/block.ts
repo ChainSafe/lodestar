@@ -1,6 +1,13 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {ExecutionStatus} from "@lodestar/fork-choice";
-import {ForkName, MIN_SEED_LOOKAHEAD, isForkPostBellatrix, isForkPostDeneb, isForkPostGloas} from "@lodestar/params";
+import {
+  ForkAll,
+  ForkName,
+  MIN_SEED_LOOKAHEAD,
+  isForkPostBellatrix,
+  isForkPostDeneb,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
@@ -8,9 +15,10 @@ import {
   getBlockProposerSignatureSet,
   isExecutionBlockBodyType,
   isStatePostBellatrix,
+  isStatePostGloas,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
-import {RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from "@lodestar/types";
+import {BeaconBlock, RootHex, SignedBeaconBlock, deneb, gloas, isGloasBeaconBlock, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../interface.js";
@@ -25,7 +33,7 @@ export type GossipBlockValidationResult = {
 export async function validateGossipBlock(
   config: ChainForkConfig,
   chain: IBeaconChain,
-  signedBlock: SignedBeaconBlock,
+  signedBlock: SignedBeaconBlock<ForkAll>,
   fork: ForkName
 ): Promise<GossipBlockValidationResult> {
   const block = signedBlock.message;
@@ -142,9 +150,25 @@ export async function validateGossipBlock(
   // [IGNORE] The block's parent execution payload (defined by bid.parent_block_hash) has been seen
   // (via gossip or non-gossip sources) (a client MAY queue blocks for processing once the parent payload is retrieved).
   if (isGloasBeaconBlock(block)) {
-    const parentBlockHashHex = toRootHex(block.body.signedExecutionPayloadBid.message.parentBlockHash);
+    const {parentBlockHash} = block.body.signedExecutionPayloadBid.message;
+    const parentBlockHashHex = toRootHex(parentBlockHash);
     const parentPayloadBlock = chain.forkChoice.getBlockHexAndBlockHash(parentRoot, parentBlockHashHex);
     if (parentPayloadBlock === null) {
+      // [REJECT] If the parent is not full, the bid builds on the parent's execution head.
+      // Only the payload of the parent's own bid can still arrive, and a pre-Gloas parent already carries its payload.
+      // The signature is not verified yet, only use a cached state and never replay blocks for this check
+      const parentState = chain.regen.getStateSync(parentBlock.stateRoot);
+      const isParentPayloadPending =
+        parentState === null ||
+        (isStatePostGloas(parentState) &&
+          byteArrayEquals(parentState.latestExecutionPayloadBid.blockHash, parentBlockHash));
+      if (!isParentPayloadPending) {
+        throw new BlockGossipError(GossipAction.REJECT, {
+          code: BlockErrorCode.BID_PARENT_BLOCK_HASH_MISMATCH,
+          parentRoot,
+          parentBlockHash: parentBlockHashHex,
+        });
+      }
       throw new BlockGossipError(GossipAction.IGNORE, {
         code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN,
         parentRoot,
@@ -273,7 +297,7 @@ export async function validateGossipBlock(
   if (isForkPostBellatrix(fork) && !isForkPostGloas(fork)) {
     if (!isExecutionBlockBodyType(block.body)) throw Error("Not execution block body type");
     const executionPayload = block.body.executionPayload;
-    if (isStatePostBellatrix(state) && state.isExecutionStateType && state.isExecutionEnabled(block)) {
+    if (isStatePostBellatrix(state) && state.isExecutionStateType && state.isExecutionEnabled(block as BeaconBlock)) {
       const expectedTimestamp = computeTimeAtSlot(config, blockSlot, chain.genesisTime);
       if (executionPayload.timestamp !== computeTimeAtSlot(config, blockSlot, chain.genesisTime)) {
         throw new BlockGossipError(GossipAction.REJECT, {
@@ -344,7 +368,7 @@ export async function validateGossipBlock(
 
 export async function verifyBlockProposerSignature(
   chain: IBeaconChain,
-  signedBlock: SignedBeaconBlock,
+  signedBlock: SignedBeaconBlock<ForkAll>,
   blockRoot: RootHex,
   opts: {verifyOnMainThread?: boolean} = {}
 ): Promise<void> {

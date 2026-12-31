@@ -76,6 +76,7 @@ pub fn getVoluntaryExitValidity(
     verify_signature: bool,
     diag: ?*Diagnostics,
 ) !VoluntaryExitValidity {
+    if (comptime fork.gte(.izar)) return error.UnsupportedFork;
     const voluntary_exit = signed_voluntary_exit.message;
 
     errdefer Diagnostics.fallback(

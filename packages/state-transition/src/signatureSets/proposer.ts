@@ -1,8 +1,8 @@
 import {BeaconConfig} from "@lodestar/config";
-import {DOMAIN_BEACON_PROPOSER} from "@lodestar/params";
+import {DOMAIN_BEACON_PROPOSER, ForkAll} from "@lodestar/params";
 import {SignedBeaconBlock, SignedBlindedBeaconBlock, Slot, isBlindedBeaconBlock, phase0, ssz} from "@lodestar/types";
 import {computeSigningRoot} from "../util/index.js";
-import {ISignatureSet, SignatureSetType, verifySignatureSet} from "../util/signatureSets.js";
+import {ISignatureSet, IndexedSignatureSet, SignatureSetType, verifySignatureSet} from "../util/signatureSets.js";
 
 export function verifyProposerSignature(
   config: BeaconConfig,
@@ -14,8 +14,8 @@ export function verifyProposerSignature(
 
 export function getBlockProposerSignatureSet(
   config: BeaconConfig,
-  signedBlock: SignedBeaconBlock | SignedBlindedBeaconBlock
-): ISignatureSet {
+  signedBlock: SignedBeaconBlock<ForkAll> | SignedBlindedBeaconBlock
+): IndexedSignatureSet {
   // the getDomain() api requires the state slot as 1st param, however it's the same to block.slot in state-transition
   // and the same epoch when we verify blocks in batch in beacon-node. So we can safely use block.slot here.
   const blockSlot = signedBlock.message.slot;

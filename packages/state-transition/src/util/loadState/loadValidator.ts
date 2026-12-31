@@ -62,14 +62,15 @@ export function getEffectiveBalancesFromStateBytes(
   const validatorsFieldIndex = stateFields.indexOf("validators");
   const validatorsRange = stateFieldRanges[validatorsFieldIndex];
   const validatorsBytes = stateBytes.subarray(validatorsRange.start, validatorsRange.end);
-  const validatorSize = ssz.phase0.Validator.fixedSize as number;
+  const validatorType = stateType.fields.validators.elementType;
+  const validatorSize = validatorType.fixedSize as number;
 
   const effectiveBalances: number[] = [];
 
   for (const index of validatorIndices) {
     const validatorBytes = validatorsBytes.subarray(index * validatorSize, (index + 1) * validatorSize);
     effectiveBalances.push(
-      validatorBytes.byteLength === 0 ? 0 : ssz.phase0.Validator.deserialize(validatorBytes).effectiveBalance
+      validatorBytes.byteLength === 0 ? 0 : validatorType.deserialize(validatorBytes).effectiveBalance
     );
   }
 

@@ -78,13 +78,17 @@ pub fn BeaconBlockBody(comptime bt: BlockType, comptime f: ForkSeq) type {
             return @ptrCast(&self.inner.execution_payload_header);
         }
 
-        pub inline fn randaoReveal(self: *const Self) *const [96]u8 {
+        /// A BLS signature, or from Izar a VRF proof
+        pub inline fn randaoReveal(self: *const Self) *const @FieldType(ForkTypes(f).BeaconBlockBody.Type, "randao_reveal") {
             return &self.inner.randao_reveal;
         }
 
         pub inline fn syncAggregate(self: *const Self) *const ForkTypes(f).SyncAggregate.Type {
             if (f.lt(.altair)) {
                 @compileError("syncAggregate is only available for altair and later forks");
+            }
+            if (f.gte(.izar)) {
+                @compileError("syncAggregate is removed in izar");
             }
             return &self.inner.sync_aggregate;
         }

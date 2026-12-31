@@ -1,16 +1,14 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {EFFECTIVE_BALANCE_INCREMENT, ForkAll, ForkSeq} from "@lodestar/params";
-import {Epoch, SSZTypesFor, Slot, phase0, ssz} from "@lodestar/types";
+import {Epoch, SSZTypesFor, Slot, izar, phase0, ssz} from "@lodestar/types";
 import {bytesToInt} from "@lodestar/utils";
 
 const UINT64_SIZE = 8;
 const ROOT_SIZE = 32;
 
 /**
+ * A validator record ends with the same fields at every fork, Izar changes the ones before them
  * ```
- * class Validator(Container):
- *   pubkey: BLSPubkey [fixed - 48 bytes]
- *   withdrawal_credentials: Bytes32 [fixed - 32 bytes]
  *   effective_balance: Gwei [fixed - 8 bytes]
  *   slashed: boolean [fixed - 1 byte]
  *   activation_eligibility_epoch: Epoch [fixed - 8 bytes]
@@ -19,11 +17,14 @@ const ROOT_SIZE = 32;
  *   withdrawable_epoch: Epoch [fixed - 8 bytes]
  * ```
  */
+const VALIDATOR_EXIT_EPOCH_OFFSET_FROM_END = UINT64_SIZE + UINT64_SIZE;
+const VALIDATOR_ACTIVATION_EPOCH_OFFSET_FROM_END = VALIDATOR_EXIT_EPOCH_OFFSET_FROM_END + UINT64_SIZE;
+const VALIDATOR_EFFECTIVE_BALANCE_OFFSET_FROM_END =
+  VALIDATOR_ACTIVATION_EPOCH_OFFSET_FROM_END + UINT64_SIZE + 1 + UINT64_SIZE;
+
 const PUBKEY_SIZE = 48;
-const VALIDATOR_EFFECTIVE_BALANCE_OFFSET = PUBKEY_SIZE + ROOT_SIZE;
-const VALIDATOR_ACTIVATION_EPOCH_OFFSET = VALIDATOR_EFFECTIVE_BALANCE_OFFSET + UINT64_SIZE + 1 + UINT64_SIZE;
-const VALIDATOR_EXIT_EPOCH_OFFSET = VALIDATOR_ACTIVATION_EPOCH_OFFSET + UINT64_SIZE;
-export const VALIDATOR_BYTES_SIZE = VALIDATOR_EXIT_EPOCH_OFFSET + UINT64_SIZE + UINT64_SIZE;
+/** Size of a validator record before Izar */
+export const VALIDATOR_BYTES_SIZE = PUBKEY_SIZE + ROOT_SIZE + VALIDATOR_EFFECTIVE_BALANCE_OFFSET_FROM_END;
 
 /**
  * ```
@@ -89,23 +90,23 @@ export function scanActiveValidatorsFromStateBytes(
   };
   let activeValidatorCount = 0;
   let totalActiveBalanceIncrements = 0;
-  for (let offset = range.start; offset < range.end; offset += VALIDATOR_BYTES_SIZE) {
+  for (let end = range.start + range.recordSize; end <= range.end; end += range.recordSize) {
     const activationEpoch = ssz.EpochInf.value_deserializeFromBytes(
       data,
-      offset + VALIDATOR_ACTIVATION_EPOCH_OFFSET,
-      offset + VALIDATOR_ACTIVATION_EPOCH_OFFSET + UINT64_SIZE
+      end - VALIDATOR_ACTIVATION_EPOCH_OFFSET_FROM_END,
+      end - VALIDATOR_ACTIVATION_EPOCH_OFFSET_FROM_END + UINT64_SIZE
     );
     const exitEpoch = ssz.EpochInf.value_deserializeFromBytes(
       data,
-      offset + VALIDATOR_EXIT_EPOCH_OFFSET,
-      offset + VALIDATOR_EXIT_EPOCH_OFFSET + UINT64_SIZE
+      end - VALIDATOR_EXIT_EPOCH_OFFSET_FROM_END,
+      end - VALIDATOR_EXIT_EPOCH_OFFSET_FROM_END + UINT64_SIZE
     );
     if (activationEpoch <= epoch && epoch < exitEpoch) {
       activeValidatorCount++;
       const effectiveBalance = ssz.UintNum64.value_deserializeFromBytes(
         data,
-        offset + VALIDATOR_EFFECTIVE_BALANCE_OFFSET,
-        offset + VALIDATOR_EFFECTIVE_BALANCE_OFFSET + UINT64_SIZE
+        end - VALIDATOR_EFFECTIVE_BALANCE_OFFSET_FROM_END,
+        end - VALIDATOR_EFFECTIVE_BALANCE_OFFSET_FROM_END + UINT64_SIZE
       );
       totalActiveBalanceIncrements += Math.floor(effectiveBalance / EFFECTIVE_BALANCE_INCREMENT);
     }
@@ -116,24 +117,16 @@ export function scanActiveValidatorsFromStateBytes(
 export function getValidatorCountFromStateBytes(config: ChainForkConfig, stateBytes: Uint8Array): number | null {
   const range = getValidatorsRangeFromStateBytes(stateBytes, getStateTypeFromBytes(config, stateBytes));
   // A non-null range always holds a whole number of validator records, so the division is exact
-  return range === null ? null : (range.end - range.start) / VALIDATOR_BYTES_SIZE;
+  return range === null ? null : (range.end - range.start) / range.recordSize;
 }
 
-/** Returns a view into `stateBytes`, or null if the index is not in the registry. */
+/** Returns null if the index is not in the registry. */
 export function getValidatorPubkeyFromStateBytes(
   config: ChainForkConfig,
   stateBytes: Uint8Array,
   index: number
 ): Uint8Array | null {
-  const range = getValidatorsRangeFromStateBytes(stateBytes, getStateTypeFromBytes(config, stateBytes));
-  if (range === null) {
-    return null;
-  }
-  const start = range.start + index * VALIDATOR_BYTES_SIZE;
-  if (index < 0 || start >= range.end) {
-    return null;
-  }
-  return stateBytes.subarray(start, start + PUBKEY_SIZE);
+  return getValidatorFromStateBytes(config, stateBytes, index)?.pubkey ?? null;
 }
 
 /** Returns null if the index is not in the registry. */
@@ -141,22 +134,27 @@ export function getValidatorFromStateBytes(
   config: ChainForkConfig,
   stateBytes: Uint8Array,
   index: number
-): phase0.Validator | null {
-  const range = getValidatorsRangeFromStateBytes(stateBytes, getStateTypeFromBytes(config, stateBytes));
+): phase0.Validator | izar.Validator | null {
+  const stateType = getStateTypeFromBytes(config, stateBytes);
+  const range = getValidatorsRangeFromStateBytes(stateBytes, stateType);
   if (range === null) {
     return null;
   }
-  const start = range.start + index * VALIDATOR_BYTES_SIZE;
+  const start = range.start + index * range.recordSize;
   if (index < 0 || start >= range.end) {
     return null;
   }
-  return ssz.phase0.Validator.deserialize(stateBytes.subarray(start, start + VALIDATOR_BYTES_SIZE));
+  return getValidatorType(stateType).deserialize(stateBytes.subarray(start, start + range.recordSize));
+}
+
+function getValidatorType(stateType: SSZTypesFor<ForkAll, "BeaconState">): (typeof ssz)[ForkAll]["Validator"] {
+  return (stateType as (typeof ssz)[ForkAll]["BeaconState"]).fields.validators.elementType;
 }
 
 function getValidatorsRangeFromStateBytes(
   stateBytes: Uint8Array,
   stateType: SSZTypesFor<ForkAll, "BeaconState">
-): {start: number; end: number} | null {
+): {start: number; end: number; recordSize: number} | null {
   let range: {start: number; end: number};
   try {
     const containerType = stateType as (typeof ssz)[ForkAll]["BeaconState"];
@@ -169,8 +167,9 @@ function getValidatorsRangeFromStateBytes(
   if (!range || range.start < 0 || range.end > stateBytes.length || range.end < range.start) {
     return null;
   }
-  if ((range.end - range.start) % VALIDATOR_BYTES_SIZE !== 0) {
+  const recordSize = getValidatorType(stateType).fixedSize;
+  if (recordSize === null || (range.end - range.start) % recordSize !== 0) {
     return null;
   }
-  return range;
+  return {start: range.start, end: range.end, recordSize};
 }

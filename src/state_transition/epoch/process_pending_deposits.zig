@@ -15,6 +15,7 @@ const validateDepositSignature = @import("../block/process_deposit.zig").validat
 const addValidatorToRegistry = @import("../block/process_deposit.zig").addValidatorToRegistry;
 const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
+const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
 const PendingDeposit = types.electra.PendingDeposit.Type;
 const c = @import("constants");
@@ -69,7 +70,7 @@ pub fn processPendingDeposits(
         // Read validator state
         var is_validator_exited = false;
         var is_validator_withdrawn = false;
-        const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
+        const validator_index = try epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
 
         if (try isValidatorKnown(fork, state, validator_index)) {
             var validators = try state.validators();
@@ -154,7 +155,7 @@ fn applyPendingDeposit(
     cache: *EpochTransitionCache,
     diag: ?*Diagnostics,
 ) !void {
-    const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
+    const validator_index = try epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
     const pubkey = &deposit.pubkey;
 
     const withdrawal_credentials = &deposit.withdrawal_credentials;
@@ -163,7 +164,8 @@ fn applyPendingDeposit(
 
     if (!is_validator_known) {
         if (comptime fork.gte(.heze)) {
-            if (withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX) return;
+            if (withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX and
+                computeEpochAtSlot(deposit.slot) >= epoch_cache.config.chain.HEZE_FORK_EPOCH) return;
         }
         // Validators are only ever added, so an unknown pubkey now was unknown at the start too.
         if (signature_valid orelse return error.MissingDepositSignatureCheck) {
@@ -230,7 +232,7 @@ fn checkNewValidatorSignatures(
 
     var to_check: BoundedArray(usize, preset.MAX_PENDING_DEPOSITS_PER_EPOCH) = .{};
     for (deposits, 0..) |deposit, index| {
-        const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
+        const validator_index = try epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
         if (try isValidatorKnown(fork, state, validator_index)) continue;
         to_check.appendAssumeCapacity(index);
     }

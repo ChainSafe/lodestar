@@ -1,4 +1,4 @@
-import {ForkName, ForkPostBellatrix, ForkPreGloas, ForkSeq} from "@lodestar/params";
+import {ForkAll, ForkName, ForkPostBellatrix, ForkPreGloas, ForkSeq} from "@lodestar/params";
 import {
   BeaconBlock,
   BeaconBlockBody,
@@ -89,7 +89,7 @@ export function isExecutionCachedStateType(state: CachedBeaconStateAllForks): st
 
 /** Type guard for ExecutionBlockBody */
 export function isExecutionBlockBodyType(
-  blockBody: BeaconBlockBody
+  blockBody: BeaconBlockBody<ForkAll>
 ): blockBody is BeaconBlockBody<ForkPostBellatrix & ForkPreGloas> {
   return (blockBody as BeaconBlockBody<ForkPostBellatrix & ForkPreGloas>).executionPayload !== undefined;
 }

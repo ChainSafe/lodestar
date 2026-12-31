@@ -272,6 +272,7 @@ export class LightClientServer {
     // ```
     // In skipped slots the next value of blockRoots is set to the last block root.
     // So rootSigned will always equal to the parentBlock.
+    if (!("syncAggregate" in block.body)) return;
     const signedBlockRoot = block.parentRoot;
     const syncPeriod = computeSyncPeriodAtSlot(block.slot);
 
