@@ -816,7 +816,7 @@ export class ValidatorStore {
     return {
       message: envelope,
       signature: await this.getSignature(pubkey, signingRoot, signingSlot, signableMessage),
-    };
+    } as SignedExecutionPayloadEnvelope;
   }
 
   async signRandao(pubkey: BLSPubkey, slot: Slot): Promise<BLSSignature> {

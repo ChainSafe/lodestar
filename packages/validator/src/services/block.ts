@@ -21,9 +21,10 @@ import {
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
   SignedBlockContents,
+  SignedExecutionPayloadEnvelope,
+  SignedExecutionPayloadEnvelopeContents,
   Slot,
   bellatrix,
-  gloas,
   isBlindedSignedBeaconBlock,
   ssz,
 } from "@lodestar/types";
@@ -599,7 +600,11 @@ export class BlockProposingService {
         (
           await this.api.beacon
             .publishExecutionPayloadEnvelope({
-              signedEnvelopeOrContents: {signedExecutionPayloadEnvelope: signedEnvelope, kzgProofs, blobs},
+              signedEnvelopeOrContents: {
+                signedExecutionPayloadEnvelope: signedEnvelope,
+                kzgProofs,
+                blobs,
+              } as SignedExecutionPayloadEnvelopeContents,
               broadcastValidation,
             })
             .catch((e: Error) => {
@@ -665,9 +670,7 @@ export class BlockProposingService {
         for (const sibling of extraEquivocations) {
           const siblingLogCtx = {...logCtx, blockRoot: sibling.blockRootHex};
           try {
-            let signedEnvelopeOrContents:
-              | gloas.SignedExecutionPayloadEnvelopeContents
-              | gloas.SignedExecutionPayloadEnvelope;
+            let signedEnvelopeOrContents: SignedExecutionPayloadEnvelopeContents | SignedExecutionPayloadEnvelope;
             if (sibling.contents !== null) {
               const {executionPayloadEnvelope, kzgProofs, blobs} = sibling.contents;
               signedEnvelopeOrContents = {
@@ -679,7 +682,7 @@ export class BlockProposingService {
                 ),
                 kzgProofs,
                 blobs,
-              };
+              } as SignedExecutionPayloadEnvelopeContents;
             } else {
               const envelope = (
                 await this.api.validator.getExecutionPayloadEnvelope({slot, beaconBlockRoot: sibling.blockRoot})

@@ -2494,13 +2494,13 @@ export function getValidatorApi(
         );
       }
 
-      const envelope: ExecutionPayloadEnvelope = {
+      const envelope = {
         payload: executionPayload,
         executionRequests: executionRequests,
         builderIndex: BUILDER_INDEX_SELF_BUILD,
         beaconBlockRoot,
         parentBeaconBlockRoot: parentBlockRoot,
-      };
+      } as ExecutionPayloadEnvelope;
 
       logger.info("Produced execution payload envelope", {
         slot,

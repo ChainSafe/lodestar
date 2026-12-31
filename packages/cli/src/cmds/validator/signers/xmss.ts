@@ -209,14 +209,23 @@ export async function prepareXmssLeafRecordsFromArgs(
   signers: Signer[],
   {db, logger}: {db: LodestarValidatorDatabaseController; logger: Logger}
 ): Promise<void> {
-  const xmssPubkeys = signers.flatMap((signer) =>
-    signer.type === SignerType.LocalXmss ? [signer.xmssKey.publicKey()] : []
-  );
+  const xmssKeys = signers.flatMap((signer) => (signer.type === SignerType.LocalXmss ? [signer.xmssKey] : []));
+  const minLeaf = args["pq.minLeaf"];
+  if (minLeaf !== undefined) {
+    if (!Number.isSafeInteger(minLeaf) || minLeaf < 1) {
+      throw new YargsError(`Invalid --pq.minLeaf ${minLeaf}, expected a positive integer`);
+    }
+    const lastLeaf = Math.min(...xmssKeys.map((xmssKey) => xmssKey.lastLeaf()));
+    if (minLeaf > lastLeaf) {
+      throw new YargsError(`--pq.minLeaf ${minLeaf} is above the last leaf ${lastLeaf} of the keys`);
+    }
+  }
   try {
     const {initialized} = await prepareXmssLeafRecords(
       new XmssLeafStore(db),
-      xmssPubkeys,
-      args["pq.initLeafRecords"] ?? false
+      xmssKeys.map((xmssKey) => xmssKey.publicKey()),
+      args["pq.initLeafRecords"] ?? false,
+      minLeaf
     );
     if (initialized > 0) {
       logger.warn("Initialized XMSS leaf records, only safe for keys that never signed", {count: initialized});

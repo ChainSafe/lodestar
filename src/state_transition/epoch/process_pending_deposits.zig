@@ -15,9 +15,10 @@ const validateDepositSignature = @import("../block/process_deposit.zig").validat
 const addValidatorToRegistry = @import("../block/process_deposit.zig").addValidatorToRegistry;
 const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveBalanceLimit;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
+const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
-const izar = @import("../utils/izar.zig");
-const addIzarValidatorToRegistry = @import("../block/process_deposit.zig").addIzarValidatorToRegistry;
+const findValidatorIndex = @import("../utils/izar.zig").findValidatorIndex;
+const processPendingValidatorDeposits = @import("process_pending_validator_deposits.zig").processPendingValidatorDeposits;
 const ForkTypes = @import("fork_types").ForkTypes;
 const PendingDeposit = types.electra.PendingDeposit.Type;
 const c = @import("constants");
@@ -35,9 +36,11 @@ pub fn processPendingDeposits(
     cache: *EpochTransitionCache,
     diag: ?*Diagnostics,
 ) !void {
+    if (comptime fork.gte(.izar)) return processPendingValidatorDeposits(allocator, io, epoch_cache, state, cache);
+
     const next_epoch = epoch_cache.epoch + 1;
     const deposit_balance_to_consume = try state.depositBalanceToConsume();
-    const churn_limit = if (comptime fork.gte(.gloas)) getActivationBalanceChurnLimit(epoch_cache) else getActivationExitChurnLimit(epoch_cache);
+    const churn_limit = if (comptime fork.gte(.gloas)) getActivationBalanceChurnLimit(fork, epoch_cache) else getActivationExitChurnLimit(epoch_cache);
     const available_for_processing = deposit_balance_to_consume + churn_limit;
     const finalized_slot = computeStartSlotAtEpoch(try state.finalizedEpoch());
 
@@ -61,8 +64,7 @@ pub fn processPendingDeposits(
     // The queue is walked before any deposit is applied, so that signatures are checked together
     // and only for deposits this epoch applies. Applying a deposit cannot change how a later one
     // is handled: at most it tops up a balance or adds a validator that is neither exited nor
-    // withdrawn, which consumes churn just like the unknown pubkey it was. The exception is an Izar
-    // deposit for a BLS public key: the validator it adds is already exited.
+    // withdrawn, which consumes churn just like the unknown pubkey it was.
     var deposits_to_apply: BoundedArray(PendingDeposit, preset.MAX_PENDING_DEPOSITS_PER_EPOCH) = .{};
     while (next_deposit_index < @min(pending_deposits_len, preset.MAX_PENDING_DEPOSITS_PER_EPOCH)) {
         const deposit = (try pending_deposits_it.nextValue()).?;
@@ -73,20 +75,11 @@ pub fn processPendingDeposits(
         // Read validator state
         var is_validator_exited = false;
         var is_validator_withdrawn = false;
-        if (try findDepositValidatorIndex(fork, io, epoch_cache, state, &deposit)) |validator_index| {
+        if (try findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey)) |validator_index| {
             var validators = try state.validators();
             var validator = try validators.getReadonly(validator_index);
             is_validator_exited = try validator.get("exit_epoch") < c.FAR_FUTURE_EPOCH;
             is_validator_withdrawn = try validator.get("withdrawable_epoch") < next_epoch;
-        } else if (comptime fork.gte(.izar)) {
-            // The first deposit of this walk that adds the validator decides: it is added exited if that deposit
-            // names a BLS public key, whichever way this deposit names it
-            const pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials);
-            is_validator_exited = for (deposits_to_apply.constSlice()) |*other| {
-                if (other.withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX) continue;
-                const other_pubkey = izar.computeDepositPubkey(&other.pubkey, &other.withdrawal_credentials);
-                if (std.mem.eql(u8, &other_pubkey, &pubkey)) break izar.isLegacyPubkey(&other.pubkey);
-            } else false;
         }
 
         if (is_validator_withdrawn) {
@@ -167,7 +160,7 @@ fn applyPendingDeposit(
     cache: *EpochTransitionCache,
     diag: ?*Diagnostics,
 ) !void {
-    const validator_index = try findDepositValidatorIndex(fork, io, epoch_cache, state, &deposit);
+    const validator_index = try findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey);
     const pubkey = &deposit.pubkey;
 
     const withdrawal_credentials = &deposit.withdrawal_credentials;
@@ -176,15 +169,11 @@ fn applyPendingDeposit(
 
     if (!is_validator_known) {
         if (comptime fork.gte(.heze)) {
-            if (withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX) return;
+            if (isSkippedForNewValidator(config, &deposit)) return;
         }
         // Validators are only ever added, so an unknown pubkey now was unknown at the start too.
-        if (if (comptime fork.gte(.izar)) true else signature_valid orelse return error.MissingDepositSignatureCheck) {
-            if (comptime fork.gte(.izar)) {
-                try addIzarValidatorToRegistry(io, config, epoch_cache, state, &deposit);
-            } else {
-                try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
-            }
+        if (signature_valid orelse return error.MissingDepositSignatureCheck) {
+            try addValidatorToRegistry(fork, io, epoch_cache, state, pubkey, withdrawal_credentials, amount, diag);
             var validators = try state.validators();
             var added: ForkTypes(fork).Validator.Type = undefined;
             try validators.getValue((try validators.length()) - 1, &added);
@@ -213,16 +202,11 @@ fn applyPendingDeposit(
     }
 }
 
-fn findDepositValidatorIndex(
-    comptime fork: ForkSeq,
-    io: std.Io,
-    epoch_cache: *const EpochCache,
-    state: *BeaconState(fork),
-    deposit: *const PendingDeposit,
-) !?types.primitive.ValidatorIndex.Type {
-    if (comptime fork.lt(.izar)) return izar.findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey);
-    const pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials);
-    return izar.findXmssValidatorIndex(io, epoch_cache, state, &pubkey);
+/// From Heze a deposit does not create a validator with BLS withdrawal credentials. Deposits processed before Heze are
+/// exempt, so it does not matter whether they are applied before or after the fork.
+fn isSkippedForNewValidator(config: *const BeaconConfig, deposit: *const PendingDeposit) bool {
+    return deposit.withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX and
+        computeEpochAtSlot(deposit.slot) >= config.chain.HEZE_FORK_EPOCH;
 }
 
 const SignatureChecks = struct {
@@ -258,8 +242,6 @@ fn checkNewValidatorSignatures(
 ) !void {
     std.debug.assert(deposits.len == valid.len);
     std.debug.assert(deposits.len <= preset.MAX_PENDING_DEPOSITS_PER_EPOCH);
-    // Deposits are not signed from Izar
-    if (comptime fork.gte(.izar)) return;
     const checks: SignatureChecks = .{ .config = config, .deposits = deposits, .valid = valid };
 
     var to_check: BoundedArray(usize, preset.MAX_PENDING_DEPOSITS_PER_EPOCH) = .{};

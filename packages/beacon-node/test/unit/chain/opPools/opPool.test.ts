@@ -405,7 +405,7 @@ describe("attester slashings in block production", () => {
     expect(pool.getSlashingsAndExits(state, BlockType.Full, null)[0]).toEqual(included ? [slashing] : []);
   });
 
-  it("disables them from ATTESTER_SLASHINGS_DISABLED_EPOCH until Izar", () => {
+  it("disables them from ATTESTER_SLASHINGS_DISABLED_EPOCH", () => {
     const forkConfig = createChainForkConfig({
       ALTAIR_FORK_EPOCH: 0,
       BELLATRIX_FORK_EPOCH: 0,
@@ -421,7 +421,7 @@ describe("attester slashings in block production", () => {
     const disabled = [0, 1, 2, 3, 4, 5].map((epoch) =>
       attesterSlashingsDisabledAtSlot(forkConfig, epoch * SLOTS_PER_EPOCH)
     );
-    expect(disabled).toEqual([false, true, true, true, true, false]);
+    expect(disabled).toEqual([false, true, true, true, true, true]);
   });
 
   it("does not disable them at Gloas without ATTESTER_SLASHINGS_DISABLED_EPOCH", () => {

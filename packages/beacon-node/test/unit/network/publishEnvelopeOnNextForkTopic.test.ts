@@ -59,7 +59,8 @@ describe("network - publishSignedExecutionPayloadEnvelopeOnNextForkTopic", () =>
     {epoch: 4, own: ForkName.gloas, next: ForkName.heze},
     {epoch: 9, own: ForkName.heze, next: ForkName.izar},
   ] as const)("publishes a $own envelope of epoch $epoch as $next", async ({epoch, own, next}) => {
-    const signedEnvelope = ssz[own].SignedExecutionPayloadEnvelope.defaultValue() as SignedExecutionPayloadEnvelope;
+    const signedEnvelope = ssz[own].SignedExecutionPayloadEnvelope.defaultValue();
+    signedEnvelope.message.executionRequests.builderDeposits = [ssz.gloas.BuilderDepositRequest.defaultValue()];
     const {result, calls} = await publish(epoch, signedEnvelope);
     expect(result).toEqual({fork: next, sentPeers: 3});
     expect(calls).toHaveLength(1);
@@ -73,6 +74,12 @@ describe("network - publishSignedExecutionPayloadEnvelopeOnNextForkTopic", () =>
     const received = ssz[next].SignedExecutionPayloadEnvelope.deserialize(data);
     expect(received.message.payload.slotNumber).toBe(epoch * SLOTS_PER_EPOCH);
     expect(received.message.beaconBlockRoot).toEqual(new Uint8Array(32).fill(7));
+    const {executionRequests} = received.message;
+    expect(
+      "legacyBuilderDeposits" in executionRequests
+        ? executionRequests.legacyBuilderDeposits
+        : executionRequests.builderDeposits
+    ).toHaveLength(1);
     expect(received.signature.subarray(0, 96)).toEqual(new Uint8Array(96).fill(9));
   });
 });

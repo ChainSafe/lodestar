@@ -46,6 +46,7 @@ import {
   electra,
   fulu,
   gloas,
+  izar,
   phase0,
   rewards,
 } from "@lodestar/types";
@@ -105,7 +106,7 @@ export interface IBeaconStateView {
   getShufflingAtEpoch(epoch: Epoch): EpochShuffling;
   getBeaconCommittee(slot: Slot, index: CommitteeIndex): Uint32Array;
   getBeaconCommitteeCountPerSlot(epoch: Epoch): number;
-  /** The attesting set of an epoch from Izar: its core in rank order and its sorted orbit */
+  /** The attesting set of an epoch from Izar: its core and its orbit, both sorted by index */
   getAttestingSet(epoch: Epoch): {core: Uint32Array; orbit: Uint32Array};
   // Decision roots
   previousDecisionRoot: RootHex;
@@ -262,7 +263,8 @@ export interface IBeaconStateViewDeneb extends IBeaconStateViewCapella {
 /** Electra+ state fields — use isStatePostElectra() guard */
 export interface IBeaconStateViewElectra extends IBeaconStateViewDeneb {
   forkName: ForkPostElectra;
-  pendingDeposits: electra.PendingDeposits;
+  /** `pending_validator_deposits` from Izar on */
+  pendingDeposits: electra.PendingDeposits | izar.PendingValidatorDeposits;
   pendingDepositsCount: number;
   pendingPartialWithdrawals: electra.PendingPartialWithdrawals;
   pendingPartialWithdrawalsCount: number;

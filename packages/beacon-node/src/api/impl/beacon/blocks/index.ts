@@ -1109,13 +1109,17 @@ export function getBeaconBlockApi(
         envelopeSpamTargets.peerIds.length > 0
       ) {
         const count = envelopeSpamTargets.count ?? chain.opts.adversarialSpamUnknownRootEnvelopesCount ?? 0;
-        const spamEnvelopes = Array.from({length: count}, () => ({
-          ...signedExecutionPayloadEnvelope,
-          message: {
-            ...signedExecutionPayloadEnvelope.message,
-            beaconBlockRoot: crypto.getRandomValues(new Uint8Array(32)),
-          },
-        }));
+        const spamEnvelopes = Array.from(
+          {length: count},
+          () =>
+            ({
+              ...signedExecutionPayloadEnvelope,
+              message: {
+                ...signedExecutionPayloadEnvelope.message,
+                beaconBlockRoot: crypto.getRandomValues(new Uint8Array(32)),
+              },
+            }) as SignedExecutionPayloadEnvelope
+        );
         const sent = await network
           .publishSignedExecutionPayloadEnvelopesToPeers(spamEnvelopes, envelopeSpamTargets.peerIds)
           .catch((e) => {

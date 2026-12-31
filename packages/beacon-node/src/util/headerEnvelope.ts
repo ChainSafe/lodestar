@@ -38,13 +38,16 @@ export function toHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
       withdrawalsRoot: withdrawals.hashTreeRoot(wds),
       blockAccessListRoot: blockAccessList.hashTreeRoot(bal),
     },
-  };
+  } as ExecutionPayloadHeaderEnvelope<F>;
 }
 
 export function toSignedHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
   envelope: SignedExecutionPayloadEnvelope<F>
 ): SignedExecutionPayloadHeaderEnvelope<F> {
-  return {message: toHeaderEnvelope(envelope.message), signature: envelope.signature};
+  return {
+    message: toHeaderEnvelope(envelope.message),
+    signature: envelope.signature,
+  } as SignedExecutionPayloadHeaderEnvelope<F>;
 }
 
 /**
@@ -66,7 +69,7 @@ export function signedHeaderEnvelopeToFull<F extends ForkPostGloas = ForkPostGlo
   return {
     message: {...envelopeFields, payload: {...scalars, ...bodies}},
     signature: headerEnvelope.signature,
-  };
+  } as SignedExecutionPayloadEnvelope<F>;
 }
 
 function assertBodyRoot(field: ExecutionPayloadBodyField, slot: number, stored: Uint8Array, rebuilt: Uint8Array): void {

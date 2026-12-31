@@ -1,7 +1,7 @@
 import {CompactMultiProof, ProofType, Tree, createProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
-import {ForkName, ForkPostGloas, ForkSeq, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {ForkName, ForkPostGloas, ForkPreIzar, ForkSeq, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
   BeaconBlock,
   BeaconState,
@@ -938,7 +938,7 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
     }
     const stateCopy = this.cachedState.clone(true) as CachedBeaconStatePostGloas;
 
-    applyParentExecutionPayload(stateCopy, executionRequests);
+    applyParentExecutionPayload(stateCopy, executionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>);
     // Getters such as executionPayloadAvailability read committed nodes
     stateCopy.commit();
 

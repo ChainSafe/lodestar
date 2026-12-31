@@ -5,7 +5,7 @@ import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {routes} from "@lodestar/api";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
-import {ForkAll, ForkName, ForkSeq} from "@lodestar/params";
+import {ForkAll, ForkName, ForkSeq, isForkPostIzar} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
@@ -596,11 +596,17 @@ export class Network implements INetwork {
     const topic = {type: GossipType.execution_payload, boundary: nextBoundary} as const;
     // Keep the values of the own envelope and fill what only exists in the next fork with defaults
     const converted = getGossipSSZType(topic).defaultValue() as SignedExecutionPayloadEnvelope;
+    const executionRequests = {...converted.message.executionRequests, ...signedEnvelope.message.executionRequests};
+    if (isForkPostIzar(nextBoundary.fork) && !isForkPostIzar(currentBoundary.fork)) {
+      // The builder deposits of the forks before Izar are in another field from Izar
+      const {builderDeposits} = signedEnvelope.message.executionRequests as gloas.ExecutionRequests;
+      Object.assign(executionRequests, {legacyBuilderDeposits: builderDeposits, builderDeposits: []});
+    }
     converted.message = {
       ...converted.message,
       ...signedEnvelope.message,
-      executionRequests: {...converted.message.executionRequests, ...signedEnvelope.message.executionRequests},
-    };
+      executionRequests,
+    } as SignedExecutionPayloadEnvelope["message"];
     const signature = new Uint8Array(converted.signature.length);
     signature.set(signedEnvelope.signature.subarray(0, signature.length));
     converted.signature = signature;
@@ -827,7 +833,7 @@ export class Network implements INetwork {
   async sendExecutionPayloadEnvelopesByRange(
     peerId: PeerIdStr,
     request: gloas.ExecutionPayloadEnvelopesByRangeRequest
-  ): Promise<gloas.SignedExecutionPayloadEnvelope[]> {
+  ): Promise<SignedExecutionPayloadEnvelope[]> {
     return collectMaxResponseTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.ExecutionPayloadEnvelopesByRange, [Version.V1], request),
       request.count,
@@ -840,7 +846,7 @@ export class Network implements INetwork {
   async sendExecutionPayloadEnvelopesByRoot(
     peerId: PeerIdStr,
     request: ExecutionPayloadEnvelopesByRootRequest
-  ): Promise<gloas.SignedExecutionPayloadEnvelope[]> {
+  ): Promise<SignedExecutionPayloadEnvelope[]> {
     return collectMaxResponseTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.ExecutionPayloadEnvelopesByRoot, [Version.V1], request),
       request.length,

@@ -114,6 +114,9 @@ pub const EpochCache = struct {
 
     total_active_balance_increments: u64,
 
+    /// Effective balance increments of the core of the epoch, 0 before Izar
+    total_core_balance_increments: u64,
+
     churn_limit: u64,
 
     activation_churn_limit: u64,
@@ -254,6 +257,7 @@ pub const EpochCache = struct {
         const next_epoch = current_epoch + 1;
 
         var total_active_balance_increments: u64 = 0;
+        var total_core_balance_increments: u64 = 0;
         var exit_queue_epoch = computeActivationExitEpoch(current_epoch);
         var exit_queue_churn: u64 = 0;
 
@@ -341,6 +345,7 @@ pub const EpochCache = struct {
                 try list.appendSlice(allocator, indices);
             }
             for (current_active_indices_array_list.items) |index| total_active_balance_increments += effective_balance_increments.items[index];
+            total_core_balance_increments = try attesting_set.coreBalanceIncrements(allocator, izar_state, current_epoch, effective_balance_increments.items);
         }
 
         // Spec: `EFFECTIVE_BALANCE_INCREMENT` Gwei minimum to avoid divisions by zero
@@ -552,6 +557,7 @@ pub const EpochCache = struct {
             .sync_proposer_reward = sync_proposer_reward,
             .base_reward_per_increment = base_reward_pre_increment,
             .total_active_balance_increments = total_active_balance_increments,
+            .total_core_balance_increments = total_core_balance_increments,
             .churn_limit = churn_limit,
             .activation_churn_limit = activation_churn_limit,
             .exit_queue_epoch = exit_queue_epoch,
@@ -613,6 +619,7 @@ pub const EpochCache = struct {
             .sync_proposer_reward = self.sync_proposer_reward,
             .base_reward_per_increment = self.base_reward_per_increment,
             .total_active_balance_increments = self.total_active_balance_increments,
+            .total_core_balance_increments = self.total_core_balance_increments,
             .churn_limit = self.churn_limit,
             .activation_churn_limit = self.activation_churn_limit,
             .exit_queue_epoch = self.exit_queue_epoch,
@@ -677,6 +684,10 @@ pub const EpochCache = struct {
         errdefer next_shuffling_rc.unref();
 
         const next_decision_root = try calculateShufflingDecisionRoot(state, epoch_after_upcoming);
+        const total_core_balance_increments = if (state.forkSeq() == .izar)
+            try attesting_set.coreBalanceIncrements(self.allocator, state.castToFork(.izar), upcoming_epoch, self.effective_balance_increments.get().items)
+        else
+            0;
 
         self.previous_shuffling.unref();
         self.previous_shuffling = self.current_shuffling;
@@ -698,6 +709,7 @@ pub const EpochCache = struct {
         }
 
         self.total_active_balance_increments = @max(1, epoch_transition_cache.next_epoch_total_active_balance_by_increment);
+        self.total_core_balance_increments = total_core_balance_increments;
         if (upcoming_epoch >= self.config.chain.ALTAIR_FORK_EPOCH) {
             self.sync_participant_reward = computeSyncParticipantReward(self.total_active_balance_increments);
             const sync_participant_reward_f64: f64 = @floatFromInt(self.sync_participant_reward);
@@ -769,6 +781,12 @@ pub const EpochCache = struct {
         const current_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &current_active_indices, self.epoch);
         errdefer current_shuffling.unref();
         const next_shuffling = try initEpochShufflingRcForFork(fork, allocator, io, state, &next_active_indices, next_epoch);
+        errdefer next_shuffling.unref();
+
+        const total_core_balance_increments = if (comptime fork.gte(.izar))
+            try attesting_set.coreBalanceIncrements(allocator, state, self.epoch, effective_balance_increments)
+        else
+            0;
 
         // Nothing may fail from here on, `self` takes over the shufflings
         if (previous_shuffling) |shuffling| {
@@ -784,6 +802,7 @@ pub const EpochCache = struct {
         self.activation_churn_limit = getActivationChurnLimit(self.config, fork, active_count);
         // Spec: `EFFECTIVE_BALANCE_INCREMENT` Gwei minimum to avoid divisions by zero
         self.total_active_balance_increments = @max(1, total_active_balance_increments);
+        self.total_core_balance_increments = total_core_balance_increments;
         self.sync_participant_reward = computeSyncParticipantReward(self.total_active_balance_increments);
         const sync_participant_reward_f64: f64 = @floatFromInt(self.sync_participant_reward);
         self.sync_proposer_reward = @intFromFloat(std.math.floor(sync_participant_reward_f64 * proposer_weight_factor));

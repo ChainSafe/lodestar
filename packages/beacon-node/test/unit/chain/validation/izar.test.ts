@@ -12,7 +12,6 @@ import {
   FAR_FUTURE_EPOCH,
   ForkName,
   MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
-  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   SLOTS_PER_EPOCH,
   XMSS_DEPOSIT_PREFIX_LENGTH,
   XMSS_PUBKEY_SIZE,
@@ -165,15 +164,14 @@ describe("izar gossip validation", () => {
     const decisionRoot = toRootHex(Buffer.alloc(32, 0xd2));
     const committee = Uint32Array.from([12, 10, 11]);
 
-    function getChain(opts: {izarForkEpoch?: number; currentSlot?: Slot; headSlot?: Slot} = {}): IBeaconChain {
+    function getChain(opts: {izarForkEpoch?: number; currentSlot?: Slot; blockSlot?: Slot} = {}): IBeaconChain {
       const headBlock = generateProtoBlock({
-        slot: attSlot,
+        slot: opts.blockSlot ?? attSlot,
         blockRoot: toRootHex(blockRoot),
         targetRoot: toRootHex(targetRoot),
       });
       const forkChoice = {
         getBlockDefaultStatus: (root: Root) => (toRootHex(root) === headBlock.blockRoot ? headBlock : null),
-        getHead: () => ({...headBlock, slot: opts.headSlot ?? attSlot}),
         getDependentRoot: () => decisionRoot,
       } as Partial<IForkChoice> as IForkChoice;
       const shuffling: EpochShuffling = {
@@ -267,10 +265,10 @@ describe("izar gossip validation", () => {
       ]);
     });
 
-    it("ignores an attestation whose target epoch the head state no longer holds", async () => {
-      const chain = getChain({headSlot: computeStartSlotAtEpoch(attEpoch + 2)});
+    it("ignores an attestation whose target epoch the state of the attested block no longer holds", async () => {
+      const chain = getChain({blockSlot: computeStartSlotAtEpoch(attEpoch + 2)});
       expect(await validateGossip(chain, [toGossip(await getAttestation(chain, 10))])).toEqual([
-        AttestationErrorCode.TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH,
+        AttestationErrorCode.TARGET_EPOCH_BEFORE_BLOCK_PREVIOUS_EPOCH,
       ]);
     });
 
@@ -406,7 +404,7 @@ describe("izar gossip validation", () => {
   });
 
   describe("beacon_block signature counts", () => {
-    it("bounds the attestation and attester slashing signatures of a block", () => {
+    it("bounds the attestation signatures of a block", () => {
       const body = ssz.izar.BeaconBlockBody.defaultValue();
       const attestation = ssz.izar.Attestation.defaultValue();
       attestation.aggregationBits = BitArray.fromBoolArray(
@@ -415,18 +413,7 @@ describe("izar gossip validation", () => {
       body.attestations = [attestation];
       expect(hasValidSignatureCounts(body)).toBe(true);
 
-      const slashing = ssz.izar.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = [0];
-      body.attesterSlashings = [slashing];
-      expect(hasValidSignatureCounts(body)).toBe(false);
-
-      body.attestations = [];
-      slashing.attestation1.attestingIndices = Array.from(
-        {length: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK},
-        (_, i) => i
-      );
-      expect(hasValidSignatureCounts(body)).toBe(true);
-      slashing.attestation2.attestingIndices = [0];
+      body.attestations.push({...attestation, aggregationBits: BitArray.fromBoolArray([true])});
       expect(hasValidSignatureCounts(body)).toBe(false);
     });
   });
@@ -473,19 +460,6 @@ describe("izar gossip validation", () => {
       await expect(
         validateGossipAttesterSlashing(getChain(swappedPubkeyCache), await getSlashing())
       ).resolves.toHaveLength(2);
-    });
-
-    it("rejects a slashing with more signatures than a block can include", async () => {
-      const slashing = ssz.izar.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = Array.from(
-        {length: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK},
-        (_, i) => i
-      );
-      slashing.attestation2.attestingIndices = [0];
-      await expectRejectedWithLodestarError(
-        validateGossipAttesterSlashing(getChain(), slashing),
-        AttesterSlashingErrorCode.TOO_MANY_SIGNATURES
-      );
     });
 
     it("rejects a slashing without one signature for each attester", async () => {
