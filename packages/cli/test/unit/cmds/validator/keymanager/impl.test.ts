@@ -1,11 +1,13 @@
 import {describe, expect, it, vi} from "vitest";
 import {routes} from "@lodestar/api";
-import {DeletionStatus, ImportRemoteKeyStatus, PubkeyHex} from "@lodestar/api/keymanager";
+import {DeletionStatus, ImportRemoteKeyStatus, ImportStatus, PubkeyHex} from "@lodestar/api/keymanager";
 import {ApiError} from "@lodestar/api/server";
+import {getKeystoresStr} from "@lodestar/test-utils";
 import {toPubkeyHex} from "@lodestar/utils";
 import {SignerType, Validator} from "@lodestar/validator";
 import {KeymanagerApi} from "../../../../../src/cmds/validator/keymanager/impl.js";
 import {IPersistedKeysBackend} from "../../../../../src/cmds/validator/keymanager/interface.js";
+import {cachedPubkeysHex, cachedSeckeysHex} from "../../../../utils/cachedKeys.js";
 
 describe("KeymanagerApi", () => {
   it("returns all proposer config fields as JSON-safe values", async () => {
@@ -66,6 +68,27 @@ describe("KeymanagerApi", () => {
       },
     });
     expect(() => JSON.stringify(response)).not.toThrow();
+  });
+
+  it("skips a keystore with an uppercase pubkey already loaded in lowercase", async () => {
+    const password = "password";
+    const [keystoreStr] = await getKeystoresStr(password, [cachedSeckeysHex[0]]);
+    const keystore = JSON.parse(keystoreStr) as {pubkey: string};
+    keystore.pubkey = keystore.pubkey.toUpperCase();
+    const validator = {
+      validatorStore: {
+        hasVotingPubkey: (pubkey: PubkeyHex) => pubkey === cachedPubkeysHex[0],
+        addSigner: vi.fn(),
+      },
+    } as unknown as Validator;
+    const persistedKeysBackend = {writeKeystore: vi.fn()} as unknown as IPersistedKeysBackend;
+    const api = new KeymanagerApi(validator, persistedKeysBackend, new AbortController().signal);
+
+    const response = await api.importKeystores({keystores: [JSON.stringify(keystore)], passwords: [password]});
+
+    expect(response.data).toEqual([{status: ImportStatus.duplicate}]);
+    expect(persistedKeysBackend.writeKeystore).not.toHaveBeenCalled();
+    expect(validator.validatorStore.addSigner).not.toHaveBeenCalled();
   });
 
   it("imports a repeated remote key only once regardless of case", async () => {

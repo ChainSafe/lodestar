@@ -27,7 +27,27 @@ describe("PersistedKeysBackend", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(tmpDir, {recursive: true, force: true});
+  });
+
+  it("deletes a proposer config persisted under a mixed-case pubkey", () => {
+    const pubkey = `0x${"Ab".repeat(48)}`;
+    fs.writeFileSync(path.join(tmpDir, "proposer", pubkey), "{}");
+
+    backend.deleteProposerConfig(pubkey.toLowerCase());
+
+    expect(backend.readProposerConfigs()).toEqual({});
+  });
+
+  it("replaces a mixed-case proposer config with only the lowercase file", () => {
+    const pubkey = `0x${"Ab".repeat(48)}`;
+    const key = pubkey.toLowerCase();
+    fs.writeFileSync(path.join(tmpDir, "proposer", pubkey), "{}");
+
+    backend.writeProposerConfig(key, {graffiti: "updated"});
+
+    expect(backend.readProposerConfigs()).toEqual({[key]: {graffiti: "updated"}});
   });
 
   it("deletes a keystore persisted under a mixed-case pubkey", () => {
@@ -40,6 +60,26 @@ describe("PersistedKeysBackend", () => {
     expect(backend.deleteKeystore(mixedCasePubkey.toLowerCase())).toBe(true);
     expect(fs.existsSync(keystoreDir)).toBe(false);
     expect(fs.existsSync(path.join(tmpDir, "secrets", mixedCasePubkey))).toBe(false);
+  });
+
+  it("deletes all remote key spellings with one directory scan across deletes and writes", () => {
+    const remoteKeysDir = path.join(tmpDir, "remoteKeys");
+    const mixedCase = `0x${"Ab".repeat(48)}`;
+    const other = `0x${"Cd".repeat(48)}`;
+    const added = `0x${"Ef".repeat(48)}`;
+    const url = "http://localhost:9000";
+    for (const pubkey of [mixedCase, mixedCase.toLowerCase(), other]) {
+      fs.writeFileSync(path.join(remoteKeysDir, pubkey), JSON.stringify({pubkey, url}));
+    }
+    const readdir = vi.spyOn(fs, "readdirSync");
+
+    expect(backend.deleteRemoteKey(mixedCase.toLowerCase()), "key with two spellings").toBe(true);
+    expect(backend.deleteRemoteKey(other.toLowerCase()), "second legacy key").toBe(true);
+    backend.writeRemoteKey({pubkey: added, url, persistIfDuplicate: false});
+    expect(backend.deleteRemoteKey(added.toLowerCase()), "key added after the scan").toBe(true);
+
+    expect(readdir).toHaveBeenCalledOnce();
+    expect(fs.readdirSync(remoteKeysDir)).toEqual([]);
   });
 
   it("deletes a mixed-case remote signer, its duties and its persisted definition", async () => {

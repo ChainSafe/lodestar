@@ -162,7 +162,7 @@ export class KeymanagerApi implements Api {
         }
 
         const keystore = Keystore.parse(keystoreStr);
-        const pubkeyHex = getPubkeyHexFromKeystore(keystore);
+        const pubkeyHex = getPubkeyHexFromKeystore(keystore).toLowerCase();
 
         // Check for duplicates and skip keystore before decrypting
         if (this.validator.validatorStore.hasVotingPubkey(pubkeyHex)) {
