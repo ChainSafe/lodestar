@@ -1732,7 +1732,7 @@ pub fn getBuilder(self: *BeaconStateView, index_arg: js.Number) !js.Value {
     defer self.finishState();
     const index = index_arg.toSafeInteger() catch return error.InvalidBuilderIndex;
     var builders = switch (cached_state.state.*) {
-        inline .gloas, .heze, .izar => |state| try state.getReadonly("builders"),
+        inline .gloas, .heze => |state| try state.getReadonly("builders"),
         else => return error.InvalidAtFork,
     };
     var view = try builders.getReadonly(index);
@@ -1747,7 +1747,7 @@ pub fn canBuilderCoverBid(self: *BeaconStateView, builder_index: js.Number, bid_
     const index = builder_index.toSafeInteger() catch return error.InvalidBuilderIndex;
     const amount = bid_amount.toSafeInteger() catch return error.InvalidBidAmount;
     return switch (cached_state.state.forkSeq()) {
-        inline .gloas, .heze, .izar => |f| js.Boolean.from(try st.canBuilderCoverBid(f, cached_state.state.castToFork(f), index, amount)),
+        inline .gloas, .heze => |f| js.Boolean.from(try st.canBuilderCoverBid(f, cached_state.state.castToFork(f), index, amount)),
         else => error.InvalidAtFork,
     };
 }
@@ -1757,7 +1757,7 @@ pub fn getBuilderBidLimit(self: *BeaconStateView, builder_index: js.Number) !js.
     defer self.finishState();
     const index = builder_index.toSafeInteger() catch return error.InvalidBuilderIndex;
     return switch (cached_state.state.forkSeq()) {
-        inline .gloas, .heze, .izar => |f| js.Number.from(try st.getBuilderBidLimit(f, cached_state.state.castToFork(f), index)),
+        inline .gloas, .heze => |f| js.Number.from(try st.getBuilderBidLimit(f, cached_state.state.castToFork(f), index)),
         else => error.InvalidAtFork,
     };
 }
@@ -1769,7 +1769,7 @@ fn readPayloadTimelinessCommittee(cached_state: *CachedBeaconState, slot_value: 
     if (epoch_value + 1 < current_epoch or epoch_value > current_epoch + preset.MIN_SEED_LOOKAHEAD) return error.EpochOutOfRange;
     const epoch_offset = epoch_value + 1 - current_epoch;
     var window = switch (cached_state.state.*) {
-        inline .gloas, .heze, .izar => |state| try state.getReadonly("ptc_window"),
+        inline .gloas, .heze => |state| try state.getReadonly("ptc_window"),
         else => return error.InvalidAtFork,
     };
     var committee = try window.getReadonly(epoch_offset * preset.SLOTS_PER_EPOCH + slot_value % preset.SLOTS_PER_EPOCH);

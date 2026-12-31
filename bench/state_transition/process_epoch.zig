@@ -774,6 +774,8 @@ fn runBenchmark(
     state_bytes: []const u8,
     chain_config: config.ChainConfig,
 ) !void {
+    if (comptime fork.gte(.izar)) return error.UnsupportedFork;
+
     defer state_transition.deinitReusedEpochTransitionCache();
 
     var beacon_state: ?*AnyBeaconState = try loadState(fork, allocator, pool, state_bytes);

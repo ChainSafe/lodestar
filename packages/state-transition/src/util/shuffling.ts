@@ -1,4 +1,4 @@
-import {ForkName, ForkSeq, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
+import {ForkAll, ForkName, ForkSeq, SLOTS_PER_EPOCH, isForkPostFulu} from "@lodestar/params";
 import {
   Attestation,
   CommitteeIndex,
@@ -158,7 +158,11 @@ export function getIndexedAttestation(
 /**
  * Return indices of validators who attestested in `attestation`
  */
-export function getAttestingIndices(epochShuffling: EpochShuffling, fork: ForkSeq, attestation: Attestation): number[] {
+export function getAttestingIndices(
+  epochShuffling: EpochShuffling,
+  fork: ForkSeq,
+  attestation: Attestation<ForkAll>
+): number[] {
   if (fork < ForkSeq.electra) {
     const {aggregationBits, data} = attestation;
     const validatorIndices = getBeaconCommittee(epochShuffling, data.slot, data.index);

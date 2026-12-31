@@ -57,6 +57,7 @@ pub fn processBlock(
     external_data: BlockExternalData,
     opts: ProcessBlockOpts,
 ) !void {
+    if (comptime fork.gte(.izar)) return error.UnsupportedFork;
     const diag = opts.diagnostics;
     if (diag) |d| d.* = .{};
     var step: []const u8 = "processParentExecutionPayload";

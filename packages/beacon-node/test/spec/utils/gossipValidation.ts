@@ -29,7 +29,7 @@ import {
   createCachedBeaconState,
   isExecutionStateType,
 } from "@lodestar/state-transition";
-import {RootHex, SignedBeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
+import {AttesterSlashing, RootHex, SignedBeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
 import {loadYaml, toHex, toRootHex} from "@lodestar/utils";
 import {
   BlockInputColumns,
@@ -198,7 +198,7 @@ function loadSszSnappy(testCaseDir: string, name: string): Uint8Array {
 
 function loadState(testCaseDir: string, fork: ForkName): BeaconStateAllForks {
   const bytes = loadSszSnappy(testCaseDir, "state");
-  return sszTypesFor(fork).BeaconState.deserializeToViewDU(bytes);
+  return sszTypesFor(fork).BeaconState.deserializeToViewDU(bytes) as BeaconStateAllForks;
 }
 
 function getDataAvailabilityStatusForFork(fork: ForkName): DataAvailabilityStatus {
@@ -438,7 +438,7 @@ export async function runGossipValidationTest(
         }
 
         // Failed blocks have a wrong state root
-        const postState = computePostState(parentState, signedBlock, fork, !blockEntry.failed);
+        const postState = computePostState(parentState, signedBlock as SignedBeaconBlock, fork, !blockEntry.failed);
 
         if (blockEntry.failed) {
           // payload_status === "VALID" (filtered above)
@@ -662,7 +662,9 @@ async function validateMessageForTopic(
     }
 
     case GossipType.attester_slashing: {
-      const slashing = rejectOnInvalidSerializedBytes(() => sszTypesFor(fork).AttesterSlashing.deserialize(bytes));
+      const slashing = rejectOnInvalidSerializedBytes(
+        () => sszTypesFor(fork).AttesterSlashing.deserialize(bytes) as AttesterSlashing
+      );
       const verifiedDomains = await validateGossipAttesterSlashing(chain, slashing);
       // Mirror gossip handler: insert into opPool + fork choice
       chain.opPool.insertAttesterSlashing(fork, slashing, verifiedDomains);
