@@ -41,12 +41,20 @@ pub fn processAttestingSetUpdate(
     var seed: [32]u8 = undefined;
     try getSeed(.izar, state, epoch, c.DOMAIN_ORBIT, &seed);
 
-    const core = try computeCoreIndicesAndUpdateChurn(allocator, config, state, validators, epoch_cache.getEffectiveBalanceIncrements().items, &seed, current_epoch, epoch);
+    const core = if (config.chain.CORE_SIZE_CYCLE_EPOCHS == 1)
+        try computeCoreIndicesAndUpdateChurn(allocator, config, state, validators, epoch_cache.getEffectiveBalanceIncrements().items, &seed, current_epoch, epoch)
+    else if (attesting_set.isNewCoreLevel(&config.chain, epoch))
+        try attesting_set.computeRankedCore(allocator, &config.chain, validators, &seed, epoch)
+    else
+        try attesting_set.readCore(allocator, state, epoch - 1);
     defer allocator.free(core);
 
     var in_core = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
     defer in_core.deinit(allocator);
-    for (core) |index| in_core.set(@intCast(index));
+    for (core) |index| {
+        if (index >= validators.len) return error.InvalidAttestingSetIndex;
+        in_core.set(@intCast(index));
+    }
 
     var orbit_candidates: std.ArrayList(u64) = .empty;
     defer orbit_candidates.deinit(allocator);

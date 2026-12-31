@@ -80,6 +80,12 @@ export const chainConfig: ChainConfig = {
   UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 2048,
   // [customized] 7 * 2**5 (= 224) validators in the core
   CORE_SIZE: 224,
+  // Peak size of the core in the measurements cycle
+  CORE_SIZE_MAX: 224,
+  // Size levels of a cycle, 1 for a core of fixed size
+  CORE_SIZE_CYCLE_EPOCHS: 1,
+  // Epochs that keep the same core at each level
+  CORE_SIZE_HOLD_EPOCHS: 2,
   // [customized] 2**5 (= 32) validators in the orbit
   ORBIT_SIZE: 32,
   // [customized] scale queue churn at much lower validator counts for testing
