@@ -45,19 +45,6 @@ export class XmssLeafStore {
     });
   }
 
-  /** The key signs at `minLeaf` or later from here on, a record that is further along stays as it is */
-  async skipLeavesBefore(xmssPubkey: Uint8Array, minLeaf: number): Promise<void> {
-    await this.serialize(xmssPubkey, async () => {
-      const lastUsedLeaf = await this.readLastUsedLeaf(xmssPubkey);
-      if (lastUsedLeaf === null) {
-        throw new XmssLeafError({code: XmssLeafErrorCode.NO_RECORD, xmssPubkey: toHex(xmssPubkey)});
-      }
-      if (lastUsedLeaf < minLeaf - 1) {
-        await this.writeLastUsedLeaf(xmssPubkey, minLeaf - 1);
-      }
-    });
-  }
-
   /** The spec's `get_next_xmss_leaf_index` for a key over the leaves `firstLeaf..=lastLeaf` */
   async nextLeaf(xmssPubkey: Uint8Array, firstLeaf: number, lastLeaf: number): Promise<number> {
     return this.serialize(xmssPubkey, async () => {
@@ -112,13 +99,12 @@ export class XmssLeafStore {
 
 /**
  * A key without a leaf record may have signed with a record that was lost, so it does not sign unless `initialize`
- * states that it never signed. `minLeaf` skips the leaves that the keys may have used elsewhere.
+ * states that it never signed
  */
 export async function prepareXmssLeafRecords(
   store: XmssLeafStore,
   xmssPubkeys: Uint8Array[],
-  initialize: boolean,
-  minLeaf?: number
+  initialize: boolean
 ): Promise<{initialized: number}> {
   const missing: Uint8Array[] = [];
   for (const xmssPubkey of xmssPubkeys) {
@@ -134,11 +120,6 @@ export async function prepareXmssLeafRecords(
   }
   for (const xmssPubkey of missing) {
     await store.initialize(xmssPubkey);
-  }
-  if (minLeaf !== undefined) {
-    for (const xmssPubkey of xmssPubkeys) {
-      await store.skipLeavesBefore(xmssPubkey, minLeaf);
-    }
   }
   return {initialized: missing.length};
 }
