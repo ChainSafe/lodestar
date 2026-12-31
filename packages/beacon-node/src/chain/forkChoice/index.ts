@@ -497,7 +497,8 @@ export function initializeForkChoiceFromUnfinalizedState(
     ...headBlock,
     slot: anchorFinalizedBlock.slot,
     parentRoot: anchorFinalizedBlock.parentRoot,
-    // dummy data, we're not able to regen state before headBlock
+    // dummy data, we're not able to regen state before headBlock. The zero root marks a block whose payload is
+    // unknown, see getFinalizedExecutionBlockHash
     stateRoot: ZERO_HASH_HEX,
     blockRoot: toRootHex(finalizedCheckpoint.root),
     // same to blockRoot
