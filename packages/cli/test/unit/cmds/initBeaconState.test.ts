@@ -387,6 +387,16 @@ describe("initBeaconState", () => {
     expect(await db.stateArchive.keys()).toEqual([dbStale.state.slot]);
   });
 
+  it("resumes from db as finalized ahead of an older unfinalized checkpoint state", async () => {
+    const db = await createDb({archived: dbStale, persistedCheckpoint: checkpointOlder});
+    for (const source of [{lastPersistedCheckpointState: true}, {unsafeCheckpointState: checkpointOlder.file}]) {
+      const result = await init(db, {...source, ignoreWeakSubjectivityCheck: true});
+
+      expect(result, Object.keys(source)[0]).toEqual(anchorOf(dbStale, true));
+      expect(await db.stateArchive.keys(), Object.keys(source)[0]).toEqual([dbStale.state.slot]);
+    }
+  });
+
   it("rejects forceCheckpointSync without checkpoint source", async () => {
     const db = await createDb();
     await expect(init(db, {forceCheckpointSync: true})).rejects.toMatchObject({

@@ -184,13 +184,14 @@ function prepareCheckpointInitialization(
   }
   const expectedCheckpoint = useArchived ? null : candidate.expectedCheckpoint;
   const source = useArchived ? "db" : candidate.source;
-  const {isFinalized, ignoreWeakSubjectivityCheck} = policy;
+  // `db.stateArchive` holds finalized states only
+  const isFinalized = useArchived || policy.isFinalized;
   const config = createBeaconConfig(chainForkConfig, metadata.genesisValidatorsRoot);
   const archivedWithinWeakSubjectivityPeriod = useArchived ? archived.isWithinWeakSubjectivityPeriod : null;
   const passedValidation =
     archivedWithinWeakSubjectivityPeriod ?? isWithinWeakSubjectivityPeriodFromSummary(config, weakSubjectivity);
   // Fast-fail stale checkpoints before deserializing the state or reserving pubkey-cache capacity.
-  if (!passedValidation && !ignoreWeakSubjectivityCheck) {
+  if (!passedValidation && !policy.ignoreWeakSubjectivityCheck) {
     const clockEpoch = computeEpochAtSlot(getCurrentSlot(config, weakSubjectivity.genesisTime));
     throw new StateInitializationError(
       {code: StateInitializationErrorCode.STALE_CHECKPOINT},
