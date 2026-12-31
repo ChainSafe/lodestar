@@ -35,6 +35,7 @@ import {
 import {BeaconChain} from "../../../src/chain/index.js";
 import {defaultChainOptions} from "../../../src/chain/options.js";
 import {RegenCaller} from "../../../src/chain/regen/interface.js";
+import {QueuedStateRegenerator} from "../../../src/chain/regen/queued.js";
 import {ZERO_HASH_HEX} from "../../../src/constants/constants.js";
 import {ExecutionPayloadStatus} from "../../../src/execution/engine/interface.js";
 import {ExecutionEngineMockBackend} from "../../../src/execution/engine/mock.js";
@@ -378,7 +379,19 @@ export async function runGossipValidationTest(
   } finally {
     controller.abort();
     await chain.close();
+    releaseStates(chain);
     vi.useRealTimers();
+  }
+}
+
+/**
+ * Native states take their nodes from a pool of fixed size. The garbage collector does not know how full it is, so it
+ * frees unused states too late and the pool runs out before all vectors are done.
+ */
+function releaseStates(chain: BeaconChain): void {
+  const regen = chain.regen as QueuedStateRegenerator;
+  for (const state of [...regen["blockStateCache"].getStates(), ...regen["checkpointStateCache"].getStates()]) {
+    state.release();
   }
 }
 
