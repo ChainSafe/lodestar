@@ -15,6 +15,8 @@ export type XmssKeySource = {
   vrfSeed: Uint8Array;
   /** The public key the key must have, if one is claimed for it */
   xmssPubkey?: Uint8Array;
+  /** The root the VRF tree must have, if one is claimed for it */
+  vrfRoot?: Uint8Array;
   /** The ERC-8517 account of the seeds, if they are of one: the index of their records in `XmssKeyFiles` */
   account?: number;
 };
@@ -24,7 +26,8 @@ export type XmssKeyRanges = {xmssLeaves: XmssKeyRange; vrfSlots: XmssKeyRange};
 
 /**
  * Key files of the genesis tool, which hold the work of generating the keys of its accounts: an XMSS key of a source
- * that claims a public key and a VRF tree of a source of an account are loaded from them, and must be in them
+ * that claims a public key and a VRF tree of a source of an account are loaded from them. A key without a usable record
+ * is built from its seed instead.
  */
 export type XmssKeyFiles = {
   /** The `.xmss` file: leanVM's cache of the XMSS key of each account */
@@ -55,64 +58,94 @@ export async function buildXmssSigners(
   let vrfFromFile = 0;
   let next = 0;
 
-  const readRecord = async (file: PqKeyFile, kind: string, name: string, account: number, size: number) => {
-    const record = await file.read(account, size, signal);
-    if (record === null) {
-      throw Error(`${name}: the ${kind} file has no record of account ${account}`);
-    }
-    return record;
-  };
+  /** Files whose reads fail, not tried again */
+  const unreadableFiles = new Set<PqKeyFile>();
+  /** Files with a record that did not load, one warning each */
+  const failedFiles = new Set<PqKeyFile>();
 
-  const loadXmssKey = async ({name, xmssSeed, xmssPubkey, account}: XmssKeySource): Promise<XmssSecretKey | null> => {
-    if (files.xmssCache === undefined || xmssPubkey === undefined || account === undefined) {
+  /** The key or tree that `load` makes of the record of `source`, or null if it has to be built instead */
+  const loadFromFile = async <T>(
+    file: PqKeyFile | undefined,
+    kind: string,
+    {name, account}: XmssKeySource,
+    size: number,
+    load: (record: Uint8Array) => T
+  ): Promise<T | null> => {
+    if (file === undefined || account === undefined || unreadableFiles.has(file)) {
       return null;
     }
-    const record = await readRecord(files.xmssCache, "XMSS key cache", name, account, xmssCacheRecordSize(xmssLeaves));
-    let key: XmssSecretKey;
     try {
-      key = XmssSecretKey.fromCache(xmssSeed, xmssPubkey, record);
+      const record = await file.read(account, size, signal).catch((e) => {
+        unreadableFiles.add(file);
+        throw e;
+      });
+      if (record === null) {
+        throw Error("the file ends before its record");
+      }
+      return load(record);
     } catch (e) {
-      throw Error(
-        `${name}: the XMSS key cache record of account ${account} is not of its key: ${(e as Error).message}`
+      signal?.throwIfAborted();
+      // The records of a file usually fail for the same reason
+      logger[failedFiles.has(file) ? "debug" : "warn"](
+        `Unable to load from the ${kind} file, building from the seed`,
+        {name, account},
+        e as Error
       );
+      failedFiles.add(file);
+      return null;
     }
-    if (key.firstLeaf() !== xmssLeaves.first || key.lastLeaf() !== xmssLeaves.last) {
-      throw Error(
-        `${name}: the XMSS key cache record of account ${account} is over leaves ${key.firstLeaf()}:${key.lastLeaf()}`
-      );
+  };
+
+  const loadXmssKey = async (source: XmssKeySource): Promise<XmssSecretKey | null> => {
+    const {xmssSeed, xmssPubkey} = source;
+    if (xmssPubkey === undefined) {
+      return null;
     }
-    xmssFromFile++;
+    const size = xmssCacheRecordSize(xmssLeaves);
+    const key = await loadFromFile(files.xmssCache, "XMSS key cache", source, size, (record) => {
+      const key = XmssSecretKey.fromCache(xmssSeed, xmssPubkey, record);
+      if (key.firstLeaf() !== xmssLeaves.first || key.lastLeaf() !== xmssLeaves.last) {
+        throw Error(`the record is over leaves ${key.firstLeaf()}:${key.lastLeaf()}`);
+      }
+      return key;
+    });
+    if (key !== null) {
+      xmssFromFile++;
+    }
     return key;
   };
 
-  const loadVrfTree = async ({name, vrfSeed, account}: XmssKeySource): Promise<VrfTree> => {
-    if (files.vrfState === undefined || account === undefined) {
-      return VrfTree.build(vrfSeed, vrfSlots.first, vrfSlots.last);
-    }
-    const record = await readRecord(files.vrfState, "VRF state", name, account, vrfStateRecordSize(vrfSlots));
-    let tree: VrfTree;
-    try {
-      tree = VrfTree.fromCache(vrfSeed, record.subarray(0, VRF_VALUE_SIZE), record.subarray(VRF_VALUE_SIZE));
-    } catch (e) {
-      throw Error(`${name}: the VRF state record of account ${account} is not of its tree: ${(e as Error).message}`);
-    }
-    if (tree.firstSlot() !== vrfSlots.first || tree.lastSlot() !== vrfSlots.last) {
-      throw Error(
-        `${name}: the VRF state record of account ${account} is over slots ${tree.firstSlot()}:${tree.lastSlot()}`
+  const loadVrfTree = async (source: XmssKeySource): Promise<VrfTree | null> => {
+    const size = vrfStateRecordSize(vrfSlots);
+    const tree = await loadFromFile(files.vrfState, "VRF state", source, size, (record) => {
+      const tree = VrfTree.fromCache(
+        source.vrfSeed,
+        record.subarray(0, VRF_VALUE_SIZE),
+        record.subarray(VRF_VALUE_SIZE)
       );
+      if (tree.firstSlot() !== vrfSlots.first || tree.lastSlot() !== vrfSlots.last) {
+        throw Error(`the record is over slots ${tree.firstSlot()}:${tree.lastSlot()}`);
+      }
+      return tree;
+    });
+    if (tree !== null) {
+      vrfFromFile++;
     }
-    vrfFromFile++;
     return tree;
   };
 
+  const generateXmssKey = ({name, xmssSeed}: XmssKeySource): Promise<XmssSecretKey> => {
+    logger.info("Generating XMSS key", {name, leaves: `${xmssLeaves.first}:${xmssLeaves.last}`});
+    return XmssSecretKey.generate(xmssSeed, xmssLeaves.first, xmssLeaves.last);
+  };
+
   const build = async (source: XmssKeySource): Promise<SignerLocalXmss> => {
-    const {name, xmssSeed, xmssPubkey} = source;
+    const {name, xmssSeed, xmssPubkey, vrfSeed, vrfRoot} = source;
     let xmssKey = await cache.get(xmssSeed, xmssLeaves);
     if (xmssKey !== null) {
       cached++;
     } else {
-      xmssKey =
-        (await loadXmssKey(source)) ?? (await XmssSecretKey.generate(xmssSeed, xmssLeaves.first, xmssLeaves.last));
+      xmssKey = (await loadXmssKey(source)) ?? (await generateXmssKey(source));
       try {
         await cache.put(xmssSeed, xmssKey);
       } catch (e) {
@@ -124,7 +157,13 @@ export async function buildXmssSigners(
         `${name}: the key over leaves ${xmssLeaves.first}:${xmssLeaves.last} has public key ${toHex(xmssKey.publicKey())}, not ${toHex(xmssPubkey)}`
       );
     }
-    return {type: SignerType.LocalXmss, xmssKey, vrfTree: await loadVrfTree(source)};
+    const vrfTree = (await loadVrfTree(source)) ?? (await VrfTree.build(vrfSeed, vrfSlots.first, vrfSlots.last));
+    if (vrfRoot !== undefined && toHex(vrfTree.root()) !== toHex(vrfRoot)) {
+      throw Error(
+        `${name}: the VRF tree over slots ${vrfSlots.first}:${vrfSlots.last} has root ${toHex(vrfTree.root())}, not ${toHex(vrfRoot)}`
+      );
+    }
+    return {type: SignerType.LocalXmss, xmssKey, vrfTree};
   };
 
   const worker = async (): Promise<void> => {

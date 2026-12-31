@@ -71,14 +71,15 @@ export declare const PQ_ROLE: {
 export type PqRoleValue = (typeof PQ_ROLE)[keyof typeof PQ_ROLE];
 
 /**
- * The ERC-8517 account seed at `m/5326/3600/<chainId>/<role>/<account>` of `rootSeed`, the BIP-39 seed of a mnemonic
- * (16 to 64 bytes). The seeds of the ethPandaOps genesis tool and of Prysm's and Lighthouse's validator clients.
+ * The ERC-8517 account seed at `m/5326/3600/<chainId>/<role>/<account>/<generation>` of `rootSeed`, the BIP-39 seed of
+ * a mnemonic (16 to 64 bytes). The first keys of an account are those of generation 0.
  */
 export declare function pqAccountSeed(
   rootSeed: Uint8Array,
   chainId: number,
   role: PqRoleValue,
-  account: number
+  account: number,
+  generation: number
 ): Uint8Array;
 
 /** The seed of the leanXMSS key of an ERC-8517 account seed. */

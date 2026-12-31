@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import {afterEach, beforeEach, describe, expect, it} from "vitest";
 import {LevelDbController} from "@lodestar/db/controller/level";
-import {VrfTree, vrfVerify} from "@lodestar/native/vrf";
+import {VRF_VALUE_SIZE, VrfTree, vrfVerify} from "@lodestar/native/vrf";
 import {XmssSecretKey} from "@lodestar/native/xmss";
 import {XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {Bucket} from "../../../src/buckets.js";
@@ -37,7 +37,8 @@ describe("XMSS keys", () => {
     const built = await buildXmssSigners(sources, ranges, {db, logger});
     const loaded = await buildXmssSigners(sources, ranges, {db, logger});
 
-    expect(logger.info.mock.calls.map(([, ctx]) => (ctx as {cached: number}).cached)).toEqual([0, 3]);
+    expect(logger.info).toHaveBeenCalledWith("Loaded XMSS keys", expect.objectContaining({cached: 0}));
+    expect(logger.info).toHaveBeenLastCalledWith("Loaded XMSS keys", expect.objectContaining({cached: 3}));
     for (let i = 0; i < sources.length; i++) {
       const expected = await XmssSecretKey.generate(sources[i].xmssSeed, 0, 63);
       expect(built[i].xmssKey.publicKey(), `public key of source ${i}`).toEqual(expected.publicKey());
@@ -74,6 +75,13 @@ describe("XMSS keys", () => {
     const source = {...sources[0], xmssPubkey: new Uint8Array(XMSS_PUBKEY_SIZE)};
     await expect(buildXmssSigners([source], ranges, {db, logger: getMockedLogger()})).rejects.toThrow(
       "account 1: the key over leaves 0:63 has public key"
+    );
+  });
+
+  it("refuses a VRF tree whose root is not the claimed one", async () => {
+    const source = {...sources[0], vrfRoot: new Uint8Array(VRF_VALUE_SIZE)};
+    await expect(buildXmssSigners([source], ranges, {db, logger: getMockedLogger()})).rejects.toThrow(
+      "account 1: the VRF tree over slots 0:255 has root"
     );
   });
 
@@ -131,27 +139,30 @@ describe("XMSS keys", () => {
       }
     });
 
-    it("refuses an account without records or with those of another account", async () => {
-      const source = {...sources[0], account: 2};
-      const ownRecords = await genesisToolRecords(source);
-      const otherRecords = await genesisToolRecords(sources[1]);
-      const xmssPubkey = (await XmssSecretKey.generate(source.xmssSeed, 0, 63)).publicKey();
-      const build = (xmss: Uint8Array | undefined, vrf: Uint8Array | undefined) =>
-        buildXmssSigners([{...source, xmssPubkey}], fileRanges, {
-          db,
-          logger: getMockedLogger(),
-          files: {
-            xmssCache: memoryFile(xmss ? {2: xmss} : {}),
-            vrfState: memoryFile(vrf ? {2: vrf} : {}),
-          },
-        });
+    it("builds the keys of an account without usable records", async () => {
+      const xmssKey = await XmssSecretKey.generate(sources[0].xmssSeed, 0, 63);
+      const {vrfSlots} = fileRanges;
+      const vrfTree = await VrfTree.build(sources[0].vrfSeed, vrfSlots.first, vrfSlots.last);
+      const source = {...sources[0], xmssPubkey: xmssKey.publicKey(), vrfRoot: vrfTree.root(), account: 2};
+      const other = await genesisToolRecords(sources[1]);
+      const unreadable: PqKeyFile = {read: () => Promise.reject(Error("connection refused")), close: async () => {}};
 
-      await expect(build(undefined, ownRecords.vrf)).rejects.toThrow(
-        "the XMSS key cache file has no record of account 2"
-      );
-      await expect(build(otherRecords.xmss, ownRecords.vrf)).rejects.toThrow("is not of its key");
-      await expect(build(ownRecords.xmss, undefined)).rejects.toThrow("the VRF state file has no record of account 2");
-      await expect(build(ownRecords.xmss, otherRecords.vrf)).rejects.toThrow("is not of its tree");
+      for (const files of [
+        {xmssCache: memoryFile({}), vrfState: memoryFile({})},
+        {xmssCache: memoryFile({2: other.xmss}), vrfState: memoryFile({2: other.vrf})},
+        {xmssCache: unreadable, vrfState: unreadable},
+      ]) {
+        await db.clear();
+        const logger = getMockedLogger();
+        const [signer] = await buildXmssSigners([source], fileRanges, {db, logger, files});
+        expect(signer.xmssKey.publicKey()).toEqual(xmssKey.publicKey());
+        expect(signer.vrfTree.root()).toEqual(vrfTree.root());
+        expect(logger.warn).toHaveBeenCalledTimes(files.xmssCache === unreadable ? 1 : 2);
+        expect(logger.info).toHaveBeenLastCalledWith(
+          "Loaded XMSS keys",
+          expect.objectContaining({cached: 0, xmssFromFile: 0, vrfFromFile: 0})
+        );
+      }
     });
   });
 });
