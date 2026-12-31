@@ -624,10 +624,7 @@ fn dispatchResponse(
     else
         remote_record;
     self.routing.upsertVerified(&peer, &verified_record, now_ms) catch {};
-    for (scratch.node_records[0..parsed_records.len]) |*node_record| {
-        const newest = self.newestKnownRecord(node_record);
-        node_record.* = newest;
-    }
+    for (scratch.node_records[0..parsed_records.len]) |*node_record| self.refreshFromRouting(node_record);
 
     var external_address: ?types.Address = null;
     if (matched.response == .pong) {
@@ -667,23 +664,26 @@ fn dispatchResponse(
         },
     }
 
-    var responder_record = &verified_record;
+    var responder_record = verified_record;
+    // FINDNODE(0) can return a newer ENR than the one used to contact this peer.
     for (parsed_records) |*node_record| {
-        if (std.mem.eql(u8, &node_record.node_id, &peer.node_id) and node_record.sequence > responder_record.sequence) responder_record = node_record;
+        if (std.mem.eql(u8, &node_record.node_id, &peer.node_id) and node_record.sequence > responder_record.sequence) responder_record = node_record.*;
     }
+    // Revalidation may have refreshed routing after the lookup took its snapshot.
+    self.refreshFromRouting(&responder_record);
     return .{ .response = .{
         .peer = peer,
         .source = call_source,
         .matched = matched,
-        .record = self.newestKnownRecord(responder_record),
+        .record = responder_record,
         .node_records = parsed_records,
         .external_address = external_address,
     } };
 }
 
-fn newestKnownRecord(self: *const Engine, record: *const enr.Record) enr.Record {
-    const member = self.routing.get(&record.node_id) orelse return record.*;
-    return if (member.record.sequence > record.sequence) member.record else record.*;
+fn refreshFromRouting(self: *const Engine, record: *enr.Record) void {
+    const member = self.routing.get(&record.node_id) orelse return;
+    if (member.record.sequence > record.sequence) record.* = member.record;
 }
 
 fn routeContact(
