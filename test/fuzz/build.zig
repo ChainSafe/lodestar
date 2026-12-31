@@ -65,6 +65,9 @@ pub fn build(b: *std.Build) void {
     const Fuzzer = struct {
         name: []const u8,
         extra_libs: []const *std.Build.Step.Compile = &.{},
+        /// Links the leanXMSS verifier proven in ethereum/eth-xmss-vrf, which exists
+        /// for Linux on x86_64 and aarch64 only. The target is skipped elsewhere.
+        proven_xmss_verifier: bool = false,
 
         /// Returns the corpus directory path for this fuzzer.
         /// Change the suffix to switch between -cmin and -initial.
@@ -92,9 +95,14 @@ pub fn build(b: *std.Build) void {
         .{ .name = "bls_signature", .extra_libs = &.{dep_blst.artifact("blst")} },
         .{ .name = "bls_aggregate_pk", .extra_libs = &.{dep_blst.artifact("blst")} },
         .{ .name = "bls_aggregate_sig", .extra_libs = &.{dep_blst.artifact("blst")} },
+        .{ .name = "xmss_verify", .proven_xmss_verifier = true },
     };
 
     for (fuzzers) |fuzzer| {
+        const cpu_arch = target.result.cpu.arch;
+        if (fuzzer.proven_xmss_verifier) {
+            if (target.result.os.tag != .linux or (cpu_arch != .x86_64 and cpu_arch != .aarch64)) continue;
+        }
         const lib_mod = b.createModule(.{
             .root_source_file = b.path(fuzzer.source(b)),
             .target = target,
@@ -112,6 +120,40 @@ pub fn build(b: *std.Build) void {
             "persistent_merkle_tree",
             lodestar_z.module("persistent_merkle_tree"),
         );
+        lib_mod.addImport("lean_xmss", lodestar_z.module("lean_xmss"));
+        if (fuzzer.proven_xmss_verifier) {
+            const proven = b.lazyDependency("eth_xmss_vrf", .{}) orelse continue;
+            lib_mod.addIncludePath(proven.path("formal/verified_asm"));
+            lib_mod.addCSourceFile(.{
+                .file = b.path("src/xmss_proven_verifier.S"),
+                // On x86_64 the linker must not rewrite the proven calls through the GOT.
+                .flags = if (cpu_arch == .x86_64) &.{"-Wa,-mrelax-relocations=no"} else &.{},
+            });
+
+            // The pool is the same for every target, so it is made once, on the build machine.
+            const host_lodestar_z = b.dependency("lodestar_z", .{ .target = b.graph.host, .optimize = .ReleaseFast });
+            const pool_layout = b.createModule(.{ .root_source_file = b.path("src/xmss_pool.zig") });
+            const write_pool_mod = b.createModule(.{
+                .root_source_file = b.path("tools/write_xmss_pool.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseFast,
+            });
+            write_pool_mod.addImport("xmss_pool", pool_layout);
+            write_pool_mod.addImport("lean_xmss", host_lodestar_z.module("lean_xmss"));
+            for ([_][]const u8{ "known_answer.hex", "pq_orbit.hex", "wrong_root.hex", "wrong_sum.hex" }) |name| {
+                write_pool_mod.addAnonymousImport(name, .{
+                    .root_source_file = lodestar_z.path(b.fmt("src/lean_xmss/testdata/{s}", .{name})),
+                });
+            }
+            const write_pool = b.addRunArtifact(b.addExecutable(.{
+                .name = "write_xmss_pool",
+                .root_module = write_pool_mod,
+            }));
+            lib_mod.addImport("xmss_pool", pool_layout);
+            lib_mod.addAnonymousImport("xmss_pool.bin", .{
+                .root_source_file = write_pool.addOutputFileArg("xmss_pool.bin"),
+            });
+        }
 
         const lib = b.addLibrary(.{
             .name = fuzzer.name,
