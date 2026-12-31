@@ -344,21 +344,21 @@ pub const Overlay = struct {
             if (!eligiblePeer(context, peer, 0)) self.prune(context, topic, peer, c.prune_backoff_ms, .ineligible);
         }
         if (!self.subscribed(topic)) return;
-        var candidate_peers: [c.peers_cap]u16 = undefined;
-        const n = self.candidates(context, topic, &candidate_peers, true, 0);
-        self.shuffle(candidate_peers[0..n]);
         // Read before the outbound grafts, which can lift a low mesh past this mark short of its target.
         const below_low = members.count() < c.mesh_d_low;
         var out = outboundCount(context, members);
-        for (candidate_peers[0..n]) |peer| {
-            if (out >= c.mesh_d_out) break;
-            if (outbound(context, peer) and self.graft(context, topic, peer, .fill_outbound)) out += 1;
-        }
-        if (below_low) {
+        if (below_low or out < c.mesh_d_out) {
+            var candidate_peers: [c.peers_cap]u16 = undefined;
+            const n = self.candidates(context, topic, &candidate_peers, .graft);
+            self.shuffle(candidate_peers[0..n]);
             for (candidate_peers[0..n]) |peer| {
+                if (out >= c.mesh_d_out) break;
+                if (outbound(context, peer) and self.graft(context, topic, peer, .fill_outbound)) out += 1;
+            }
+            if (below_low) for (candidate_peers[0..n]) |peer| {
                 if (members.count() >= c.mesh_d) break;
                 _ = self.graft(context, topic, peer, .fill_mesh);
-            }
+            };
         }
         if (members.count() > c.mesh_d_high) self.trim(context, topic);
     }
@@ -372,13 +372,17 @@ pub const Overlay = struct {
         }
     }
 
-    fn candidates(self: *Overlay, context: *const Context, topic: u16, out: *[c.peers_cap]u16, graft_only: bool, threshold: f64) usize {
+    fn candidates(self: *Overlay, context: *const Context, topic: u16, out: *[c.peers_cap]u16, purpose: enum { graft, gossip }) usize {
         var count: usize = 0;
-        for (0..context.sessions.rows.len) |index| {
+        var it = self.subscribers(topic).iterator(.{});
+        while (it.next()) |index| {
             const peer: u16 = @intCast(index);
             if (self.mesh(topic).isSet(peer)) continue;
-            if (!self.eligibleSubscriber(context, topic, peer, threshold)) continue;
-            if (graft_only and !self.graftEligible(context, topic, peer)) continue;
+            const eligible = switch (purpose) {
+                .graft => self.graftEligible(context, topic, peer),
+                .gossip => eligiblePeer(context, peer, context.peers.scores.params.gossip_threshold),
+            };
+            if (!eligible) continue;
             out[count] = peer;
             count += 1;
         }
@@ -422,13 +426,14 @@ pub const Overlay = struct {
         if (!self.subscribed(topic)) return;
         const row = &context.sessions.rows[peer];
         const backoff = context.peers.backoff(row.logical, topic);
-        const blocked = context.now < backoff.until;
+        const direct = context.peers.rows[row.logical.index].direct;
+        const blocked = !direct and context.now < backoff.until;
         if (blocked) {
             context.peers.scores.penalizeFor(row.logical.index, .graft_backoff);
             if (backoff.until -| context.now > c.prune_backoff_ms - c.graft_flood_threshold_ms) context.peers.scores.penalizeFor(row.logical.index, .graft_flood);
         }
         if (row.outStream() == null) return;
-        const refused = context.peers.rows[row.logical.index].direct or blocked or context.peers.score(row.logical, context.now) < 0 or
+        const refused = direct or blocked or context.peers.score(row.logical, context.now) < 0 or
             (!self.mesh(topic).isSet(peer) and self.mesh(topic).count() >= c.mesh_d_high and !outbound(context, peer));
         if (refused) return self.prune(context, topic, peer, c.prune_backoff_ms, .refused_graft);
         if (self.mesh(topic).isSet(peer)) return;
@@ -452,6 +457,8 @@ pub const Overlay = struct {
             ordered[count] = @intCast(peer);
             count += 1;
         }
+        // The sort is stable, so without this shuffle score ties would always favor low session indices.
+        self.shuffle(ordered[0..count]);
         sort(context, ordered[0..count]);
         self.shuffle(ordered[c.mesh_d_score..count]);
         var survivors: Set = .empty;
@@ -502,7 +509,7 @@ pub const Overlay = struct {
         else
             score(context, ordered[n / 2]);
         if (median >= context.peers.scores.params.opportunistic_graft_threshold) return;
-        n = self.candidates(context, topic, &ordered, true, 0);
+        n = self.candidates(context, topic, &ordered, .graft);
         self.shuffle(ordered[0..n]);
         var added: usize = 0;
         for (ordered[0..n]) |peer| {
@@ -580,10 +587,11 @@ pub const Overlay = struct {
     pub fn gossipRecipients(self: *Overlay, context: *const Context, topic: u16, factor: f64) Set {
         assert(std.math.isFinite(factor) and factor >= 0 and factor <= 1);
         var candidates_buf: [c.peers_cap]u16 = undefined;
-        const count = self.candidates(context, topic, &candidates_buf, false, context.peers.scores.params.gossip_threshold);
+        const count = self.candidates(context, topic, &candidates_buf, .gossip);
         var n: usize = 0;
         for (candidates_buf[0..count]) |peer| {
-            // Subscribed topics forward only to the mesh, so their fanout peers still need IHAVE.
+            // Fanout covers only our own publications, so on a subscribed topic these peers may still
+            // lack messages received from others.
             if (!self.subscribed(topic) and self.fanoutMembers(topic).isSet(peer)) continue;
             candidates_buf[n] = peer;
             n += 1;
@@ -594,6 +602,7 @@ pub const Overlay = struct {
         for (candidates_buf[0..wanted]) |peer| result.set(peer);
         return result;
     }
+
     fn leaveMesh(self: *Overlay, context: *const Context, topic: u16, peer: u16, reason: MeshReason) void {
         assert(reason.event() == .leave);
         if (!self.rows[topic].mesh.isSet(peer)) return;

@@ -123,6 +123,19 @@ test "gossip short PRUNE backoff does not count a GRAFT flood" {
     try std.testing.expectEqual(@as(f64, 1), f.g.peers.scores.rows[f.g.sessions.rows[0].logical.index].behaviour);
 }
 
+test "gossip refuses a direct peer's GRAFT during backoff without a penalty" {
+    var f = try Fixture.init(1);
+    defer f.g.deinit();
+    const context = f.context(2);
+    f.g.overlay.onPrune(&context, f.topic, 0, c.prune_backoff_ms);
+    f.g.markDirect(f.g.sessions.rows[0].conn);
+    const queued = f.g.sessions.rows[0].io.tx.critical.count;
+    f.g.overlay.onGraft(&context, f.topic, 0);
+    try std.testing.expect(!f.g.overlay.inMesh(f.topic, 0));
+    try std.testing.expectEqual(queued + 1, f.g.sessions.rows[0].io.tx.critical.count);
+    try std.testing.expectEqual(@as(f64, 0), f.g.peers.scores.rows[f.g.sessions.rows[0].logical.index].behaviour);
+}
+
 test "gossip policy mesh trimming preserves highest scores and outbound quota" {
     var f = try Fixture.init(16);
     defer f.g.deinit();
@@ -142,6 +155,23 @@ test "gossip policy mesh trimming preserves highest scores and outbound quota" {
     for (0..4) |peer| try std.testing.expect(f.g.overlay.mesh(f.topic).isSet(peer));
     try std.testing.expect(f.g.overlay.mesh(f.topic).isSet(14));
     try std.testing.expect(f.g.overlay.mesh(f.topic).isSet(15));
+}
+
+test "gossip policy mesh trimming breaks score ties at random" {
+    var low_index_pruned = false;
+    for (0..8) |seed| {
+        var f = try Fixture.init(c.mesh_d_high + 1);
+        defer f.g.deinit();
+        f.g.overlay.rng = std.Random.DefaultPrng.init(seed);
+        for (0..c.mesh_d_high + 1) |peer| f.g.overlay.rows[f.topic].mesh.set(peer);
+        const context = f.context(2);
+        f.g.cycle.takeSnapshot(context.sessions, context.peers, context.now);
+        f.g.overlay.maintain(&context, f.topic);
+        for (0..c.mesh_d_score) |peer| {
+            if (!f.g.overlay.inMesh(f.topic, @intCast(peer))) low_index_pruned = true;
+        }
+    }
+    try std.testing.expect(low_index_pruned);
 }
 
 test "gossip policy outbound repair applies inside mesh degree limits" {

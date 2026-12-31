@@ -29,8 +29,8 @@ pub const fanout_ttl_ms: u64 = 60_000;
 pub const prune_backoff_ms: u64 = 60_000;
 pub const unsubscribe_backoff_ms: u64 = 10_000;
 pub const backoff_slack_heartbeats: u64 = 2;
-/// A GRAFT arriving within this long after we PRUNE a peer is graft flooding and
-/// draws a second behavioural penalty.
+/// A GRAFT draws a second behavioural penalty while more than `prune_backoff_ms` minus this
+/// remains of the peer's backoff. After a PRUNE with the default backoff, that lasts this long.
 pub const graft_flood_threshold_ms: u64 = 10_000;
 pub const default_iwant_followup_ms: u64 = 3_000;
 pub const opportunistic_graft_ms: u64 = 60_000;
