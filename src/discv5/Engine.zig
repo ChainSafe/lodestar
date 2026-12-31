@@ -269,6 +269,10 @@ fn seedRouting(self: *Engine) void {
     }
 }
 
+pub fn isLookupActive(self: *const Engine) bool {
+    return self.lookup != null;
+}
+
 /// Cancels the active lookup and its in-flight calls, returning its final summary.
 pub fn cancelLookup(self: *Engine) ?LookupResult {
     var lookup = &(self.lookup orelse return null);
