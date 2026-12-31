@@ -455,6 +455,14 @@ describe("Gloas Fork Choice", () => {
       });
     });
 
+    it("shouldBuildOnFull returns true for a Fulu head at the first Gloas slot", () => {
+      const fuluBlock = createTestBlock(gloasForkSlot - 1, "0x02", genesisRoot);
+      protoArray.onBlock(fuluBlock, fuluBlock.slot, null);
+
+      const head = protoArray.findHead(fuluBlock.blockRoot, gloasForkSlot);
+      expect(protoArray.shouldBuildOnFull(head, gloasForkSlot)).toBe(true);
+    });
+
     it("first Gloas block points to FULL parent (Fulu block)", () => {
       // Add pre-Gloas block
       const fuluBlock = createTestBlock(gloasForkSlot - 1, "0x02", genesisRoot);
@@ -1487,6 +1495,56 @@ describe("Gloas Fork Choice", () => {
       expect(status(protoArray, "0x0b", PayloadStatus.FULL)).toBe(ExecutionStatus.Invalid);
       expect(status(protoArray, "0x0b", PayloadStatus.PENDING)).toBe(ExecutionStatus.Syncing);
     });
+
+    it.each([LVHInvalidJudged.FromBlock, LVHInvalidJudged.ChildPayload])(
+      "keeps a block built on the EMPTY variant of the justified block when its own payload is invalid, judged %s",
+      (judged) => {
+        const protoArray = setup("0x0b");
+        protoArray.onBlock(
+          {
+            ...createTestBlock(gloasForkSlot + 2, "0x0d", "0x0b", "0xa1"),
+            executionPayloadBlockHash: "0xa1",
+            executionPayloadNumber: gloasForkSlot,
+            executionPayloadGasLimit: 30000000,
+            executionStatus: ExecutionStatus.Syncing,
+            dataAvailabilityStatus: DataAvailabilityStatus.Available,
+          },
+          gloasForkSlot + 2,
+          null
+        );
+        protoArray.onExecutionPayload(
+          "0x0d",
+          gloasForkSlot + 2,
+          "0xd1",
+          gloasForkSlot + 2,
+          30000000,
+          null,
+          ExecutionStatus.Syncing,
+          DataAvailabilityStatus.Available
+        );
+
+        expect(getNodeByPayloadStatus(protoArray, "0x0d", PayloadStatus.PENDING)?.parent).toBe(
+          protoArray.getNodeIndexByRootAndStatus("0x0b", PayloadStatus.EMPTY)
+        );
+
+        const applied = protoArray.validateLatestHash(
+          {
+            executionStatus: ExecutionStatus.Invalid,
+            latestValidExecHash: "0x0a",
+            invalidateFromBlockRoot: "0x0d",
+            invalidateFromBlockHash: "0xd1",
+            judged,
+          },
+          gloasForkSlot + 2
+        );
+
+        expect(applied).toEqual({applied: true});
+        expect(status(protoArray, "0x0d", PayloadStatus.FULL)).toBe(ExecutionStatus.Invalid);
+        expect(status(protoArray, "0x0d", PayloadStatus.PENDING)).toBe(ExecutionStatus.Syncing);
+        expect(status(protoArray, "0x0d", PayloadStatus.EMPTY)).toBe(ExecutionStatus.Syncing);
+        expect(status(protoArray, "0x0b", PayloadStatus.EMPTY)).toBe(ExecutionStatus.Syncing);
+      }
+    );
   });
 
   describe("PTC (Payload Timeliness Committee)", () => {

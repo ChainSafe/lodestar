@@ -74,7 +74,7 @@ describe("SeenBlockAttesters", () => {
     }
   });
 
-  it("prunes epochs older than the lookback and rejects adding to them", () => {
+  it("prunes epochs older than the lookback and ignores adding to them", () => {
     const cache = new SeenBlockAttesters();
     cache.addIndices(7, [1]);
     cache.addIndices(8, [1]);
@@ -85,7 +85,8 @@ describe("SeenBlockAttesters", () => {
     expect(cache.isKnown(7, 1)).toBe(false);
     expect(cache.isKnown(8, 1)).toBe(true);
     expect(cache.isKnown(10, 1)).toBe(true);
-    expect(() => cache.addIndices(7, [2])).toThrow("EpochTooLow 7 < 8");
+    expect(() => cache.addIndices(7, [2])).not.toThrow();
+    expect(cache.isKnown(7, 2)).toBe(false);
     cache.addIndices(8, [2]);
     expect(cache.isKnown(8, 2)).toBe(true);
   });

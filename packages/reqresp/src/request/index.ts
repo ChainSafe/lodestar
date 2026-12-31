@@ -155,7 +155,8 @@ export async function* sendRequest(
       },
       DIAL_TIMEOUT,
       signal
-    ).catch((e: Error) => {
+    ).catch((rejection: unknown) => {
+      const e = toError(rejection, "dial");
       // libp2p does not abort every step of opening a stream on signal, so a dial we stopped waiting for
       // can still resolve with a negotiated stream that nobody owns. Abort it so it does not stay open.
       dialedStream?.then(
@@ -195,13 +196,14 @@ export async function* sendRequest(
       },
       REQUEST_TIMEOUT,
       signal
-    ).catch((e) => {
-      stream.abort(e as Error);
+    ).catch((rejection: unknown) => {
+      const e = toError(rejection, "request");
+      stream.abort(e);
 
       if (e instanceof TimeoutError) {
         throw new RequestError({code: RequestErrorCode.REQUEST_TIMEOUT});
       }
-      throw new RequestError({code: RequestErrorCode.REQUEST_ERROR, error: e as Error});
+      throw new RequestError({code: RequestErrorCode.REQUEST_ERROR, error: e});
     });
 
     logger.debug("Req  request sent", logCtx);
@@ -268,4 +270,23 @@ export async function* sendRequest(
     }
     throw e;
   }
+}
+
+/**
+ * libp2p does not always reject with an Error, a stream the remote closes while the protocol is negotiated or while
+ * waiting to drain rejects with its `StreamCloseEvent` (no message, `error` unset on a clean close)
+ */
+function toError(rejection: unknown, step: "dial" | "request"): Error {
+  if (rejection instanceof Error) return rejection;
+  if (rejection instanceof Event) {
+    const {error} = rejection as Event & {error?: unknown};
+    return error instanceof Error ? error : new Error(`${step} rejected with a ${rejection.type} event`);
+  }
+  let value: string;
+  try {
+    value = String(rejection);
+  } catch {
+    value = Object.prototype.toString.call(rejection);
+  }
+  return new Error(`${step} rejected with ${value}`);
 }

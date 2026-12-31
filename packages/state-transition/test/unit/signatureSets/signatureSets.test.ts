@@ -22,6 +22,7 @@ import {BeaconStateView, EpochShuffling, getIndexedAttestation} from "../../../s
 import {
   getAttestationDataSigningRoot,
   getAttestationsSignatureSets,
+  getAttesterSlashingSignatureSets,
   getBlockSignatureSets,
   getExecutionPayloadBidSigningRoot,
   getPayloadAttestationDataSigningRoot,
@@ -71,6 +72,42 @@ describe("signatureSets", () => {
         signature: secretKey.sign(signingRoot).toBytes(),
       })
     ).toBe(true);
+  });
+
+  it("verifies an attester slashing with a validator that is not in the pubkey cache", () => {
+    pubkeyCache.reset();
+    const secretKeys = [1, 2].map((i) => SecretKey.fromKeygen(Buffer.alloc(32, i)));
+    pubkeyCache.append(0, secretKeys[0].toPublicKey().toBytes());
+    const state = {
+      getValidator: (i: ValidatorIndex): phase0.Validator => ({
+        ...ssz.phase0.Validator.defaultValue(),
+        pubkey: secretKeys[i].toPublicKey().toBytes(),
+      }),
+    };
+    const beaconConfig = createBeaconConfig(config, ZERO_HASH);
+    const attestation = {
+      ...ssz.electra.IndexedAttestationBigint.defaultValue(),
+      attestingIndices: [0, 1],
+    };
+    const [{signingRoot}] = getAttesterSlashingSignatureSets(
+      beaconConfig,
+      0,
+      {attestation1: attestation, attestation2: attestation},
+      state
+    );
+
+    for (const [signers, valid] of [
+      [secretKeys, true],
+      [[secretKeys[0], secretKeys[0]], false],
+    ] as const) {
+      const signature = aggregateSignatures(signers.map((sk) => sk.sign(signingRoot))).toBytes();
+      const attesterSlashing = {
+        attestation1: {...attestation, signature},
+        attestation2: {...attestation, signature},
+      };
+      const sets = getAttesterSlashingSignatureSets(beaconConfig, 0, attesterSlashing, state);
+      expect(sets.map(verifySignatureSet)).toEqual([valid, valid]);
+    }
   });
 
   it("should aggregate all signatures from a block", () => {

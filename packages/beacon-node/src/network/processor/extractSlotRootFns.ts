@@ -5,13 +5,17 @@ import {
   getBlockRootFromBeaconAttestationSerialized,
   getBlockRootFromPayloadAttestationMessageSerialized,
   getBlockRootFromSignedAggregateAndProofSerialized,
+  getBlockRootFromSignedContributionAndProofSerialized,
+  getBlockRootFromSyncCommitteeMessageSerialized,
   getSlotFromBeaconAttestationSerialized,
   getSlotFromDataColumnSidecarSerialized,
   getSlotFromExecutionPayloadEnvelopeSerialized,
   getSlotFromPayloadAttestationMessageSerialized,
   getSlotFromSignedAggregateAndProofSerialized,
   getSlotFromSignedBeaconBlockSerialized,
+  getSlotFromSignedContributionAndProofSerialized,
   getSlotFromSignedExecutionPayloadBidSerialized,
+  getSlotFromSyncCommitteeMessageSerialized,
 } from "../../util/sszBytes.js";
 import {GossipType} from "../gossip/index.js";
 import {ExtractSlotRootFns} from "./types.js";
@@ -34,6 +38,24 @@ export function createExtractBlockSlotRootFns(): ExtractSlotRootFns {
     [GossipType.beacon_aggregate_and_proof]: (data: Uint8Array): SlotRootHex | null => {
       const slot = getSlotFromSignedAggregateAndProofSerialized(data);
       const root = getBlockRootFromSignedAggregateAndProofSerialized(data);
+
+      if (slot === null || root === null) {
+        return null;
+      }
+      return {slot, root};
+    },
+    [GossipType.sync_committee]: (data: Uint8Array): SlotRootHex | null => {
+      const slot = getSlotFromSyncCommitteeMessageSerialized(data);
+      const root = getBlockRootFromSyncCommitteeMessageSerialized(data);
+
+      if (slot === null || root === null) {
+        return null;
+      }
+      return {slot, root};
+    },
+    [GossipType.sync_committee_contribution_and_proof]: (data: Uint8Array): SlotRootHex | null => {
+      const slot = getSlotFromSignedContributionAndProofSerialized(data);
+      const root = getBlockRootFromSignedContributionAndProofSerialized(data);
 
       if (slot === null || root === null) {
         return null;

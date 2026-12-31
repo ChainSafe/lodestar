@@ -109,7 +109,6 @@ pub fn processSlots(
                         config,
                         epoch_cache,
                         state.castToFork(f),
-                        &cached_state.pq_registration_positions,
                         &epoch_transition_cache,
                         diag,
                     );

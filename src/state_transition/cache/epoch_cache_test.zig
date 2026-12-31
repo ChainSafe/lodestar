@@ -15,6 +15,7 @@ const TARGET_COMMITTEE_SIZE = @import("preset").preset.TARGET_COMMITTEE_SIZE;
 const SYNC_COMMITTEE_SIZE = @import("preset").preset.SYNC_COMMITTEE_SIZE;
 const BeaconConfig = @import("config").BeaconConfig;
 const upgradeStateToFulu = @import("../slot/upgrade_state_to_fulu.zig").upgradeStateToFulu;
+const computeSyncParticipantReward = @import("../utils/sync_committee.zig").computeSyncParticipantReward;
 
 test "proposers_next_epoch is set by createFromState and finalProcessEpoch pre-Fulu" {
     const allocator = std.testing.allocator;
@@ -263,6 +264,25 @@ test "memory_safety: EpochCache.clone does not retain shared references when all
             defer cloned.deinit();
         }
     }.run, .{test_state.cached_state.epoch_cache});
+}
+
+test "afterProcessEpoch floors total active balance at one increment as get_total_balance does" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 200_000 });
+    defer pool.deinit();
+
+    var test_state = try TestCachedBeaconState.init(allocator, &pool, 256);
+    defer test_state.deinit();
+
+    const epoch_cache = test_state.cached_state.epoch_cache;
+    const state = test_state.cached_state.state;
+    try state.setSlot((epoch_cache.epoch + 1) * SLOTS_PER_EPOCH);
+    test_state.epoch_transition_cache.next_epoch_total_active_balance_by_increment = 0;
+
+    try epoch_cache.afterProcessEpoch(std.testing.io, state, test_state.epoch_transition_cache);
+
+    try std.testing.expectEqual(1, epoch_cache.total_active_balance_increments);
+    try std.testing.expectEqual(computeSyncParticipantReward(1), epoch_cache.sync_participant_reward);
 }
 
 test "memory_safety: afterProcessEpoch releases copied indices when RC allocation fails" {

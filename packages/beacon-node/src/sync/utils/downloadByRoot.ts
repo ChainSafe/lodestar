@@ -16,6 +16,7 @@ import {BlockInputSource, IBlockInput} from "../../chain/blocks/blockInput/types
 import {PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ChainEventEmitter} from "../../chain/emitter.js";
 import {IBeaconChain} from "../../chain/interface.js";
+import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
 import {validateFuluBlockDataColumnSidecars} from "../../chain/validation/dataColumnSidecar.js";
 import {INetwork} from "../../network/interface.js";
 import {PeerSyncMeta} from "../../network/peers/peersData.js";
@@ -338,6 +339,19 @@ export async function fetchAndValidateBlock({
       });
     }
   }
+  // After the signature check, so a made-up root is not banned
+  if (
+    chain.opts.rejectAttesterSlashings !== false &&
+    block.message.body.attesterSlashings.length > 0 &&
+    attesterSlashingsDisabledAtSlot(config, slot)
+  ) {
+    throw new DownloadByRootError({
+      code: DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED,
+      peer: prettyPrintPeerIdStr(peerIdStr),
+      slot,
+      blockRoot: blockRootHex,
+    });
+  }
   return block;
 }
 
@@ -445,6 +459,7 @@ export enum DownloadByRootErrorCode {
   MISSING_BLOCK_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_BLOCK_RESPONSE",
   MISSING_COLUMN_RESPONSE = "DOWNLOAD_BY_ROOT_ERROR_MISSING_COLUMN_RESPONSE",
   BELOW_FINALIZED_SLOT = "DOWNLOAD_BY_ROOT_ERROR_BELOW_FINALIZED_SLOT",
+  ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_ROOT_ERROR_ATTESTER_SLASHINGS_DISABLED",
   UNKNOWN_PROPOSER = "DOWNLOAD_BY_ROOT_ERROR_UNKNOWN_PROPOSER",
   PROPOSAL_SIGNATURE_INVALID = "DOWNLOAD_BY_ROOT_ERROR_PROPOSAL_SIGNATURE_INVALID",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_ROOT_ERROR_TOO_MANY_KZG_COMMITMENTS",
@@ -514,6 +529,12 @@ export type DownloadByRootErrorType =
     }
   | {
       code: DownloadByRootErrorCode.PROPOSAL_SIGNATURE_INVALID;
+      peer: string;
+      slot: Slot;
+      blockRoot: string;
+    }
+  | {
+      code: DownloadByRootErrorCode.ATTESTER_SLASHINGS_DISABLED;
       peer: string;
       slot: Slot;
       blockRoot: string;

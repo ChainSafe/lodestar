@@ -862,3 +862,37 @@ test "memory_safety: ContainerTreeView commit should retry a sparse progressive 
     }
     try std.testing.expect(saw_failure);
 }
+
+test "ContainerTreeView getValue copies fixed-size fields and getValueAlloc copies variable-size fields" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 256 });
+    defer pool.deinit();
+
+    const Bytes = ByteListType(32);
+    const Parent = VariableContainerType(struct {
+        slot: UintType(64),
+        checkpoint: Checkpoint,
+        extra_data: Bytes,
+    });
+    var source = Parent.default_value;
+    defer Parent.value.deinit(allocator, &source);
+    source.slot = 9;
+    source.checkpoint = .{ .epoch = 3, .root = @splat(0xaa) };
+    try source.extra_data.appendSlice(allocator, &.{ 1, 2, 3 });
+
+    var view = try Parent.TreeView.fromValue(allocator, &pool, &source);
+    defer view.deinit();
+
+    var slot: u64 = 0;
+    try view.getValue("slot", &slot);
+    try std.testing.expectEqual(@as(u64, 9), slot);
+
+    var checkpoint = Checkpoint.default_value;
+    try view.getValue("checkpoint", &checkpoint);
+    try std.testing.expect(Checkpoint.value.equals(&source.checkpoint, &checkpoint));
+
+    var extra_data = Bytes.default_value;
+    defer Bytes.value.deinit(allocator, &extra_data);
+    try view.getValueAlloc(allocator, "extra_data", &extra_data);
+    try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, extra_data.items);
+}

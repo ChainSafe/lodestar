@@ -26,6 +26,7 @@ import {LodestarError, Logger, byteArrayEquals, fromHex, prettyPrintIndices, toR
 import {BlockInputSource, DAType, IBlockInput, isBlockInputColumns} from "../../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInput} from "../../chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/types.js";
+import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
 import {SeenBlockInput} from "../../chain/seenCache/seenGossipBlockInput.js";
 import {SeenPayloadEnvelopeInput} from "../../chain/seenCache/seenPayloadEnvelopeInput.js";
 import {
@@ -77,6 +78,7 @@ export type DownloadByRangeResponses = {
 
 export type DownloadAndCacheByRangeProps = DownloadByRangeRequests & {
   config: ChainForkConfig;
+  rejectAttesterSlashings?: boolean;
   network: INetwork;
   logger: Logger;
   peerIdStr: string;
@@ -312,6 +314,7 @@ export function cacheByRangeResponses({
 
 export async function downloadByRange({
   config,
+  rejectAttesterSlashings,
   network,
   peerIdStr,
   batchBlocks,
@@ -349,6 +352,7 @@ export async function downloadByRange({
 
   return validateResponses({
     config,
+    rejectAttesterSlashings,
     batchBlocks,
     blocksRequest,
     columnsRequest,
@@ -443,6 +447,7 @@ export async function requestByRange({
  */
 export async function validateResponses({
   config,
+  rejectAttesterSlashings,
   batchBlocks,
   blocksRequest,
   columnsRequest,
@@ -457,6 +462,7 @@ export async function validateResponses({
 }: DownloadByRangeRequests &
   DownloadByRangeResponses & {
     config: ChainForkConfig;
+    rejectAttesterSlashings?: boolean;
     batchBlocks?: IBlockInput[];
     parentPayload?: ParentPayload;
     peerDasMetrics?: BeaconMetrics["peerDas"] | null;
@@ -488,7 +494,7 @@ export async function validateResponses({
   let warnings: DownloadByRangeError[] | null = null;
 
   if (blocksRequest) {
-    const result = validateBlockByRangeResponse(config, blocksRequest, blocks ?? []);
+    const result = validateBlockByRangeResponse(config, blocksRequest, blocks ?? [], rejectAttesterSlashings);
     if (result.warnings?.length) {
       warnings = result.warnings;
     }
@@ -650,7 +656,8 @@ async function validateParentPayloadColumns(
 export function validateBlockByRangeResponse(
   config: ChainForkConfig,
   blocksRequest: phase0.BeaconBlocksByRangeRequest,
-  blocks: SignedBeaconBlock[]
+  blocks: SignedBeaconBlock[],
+  rejectAttesterSlashings = true
 ): WarnResult<ValidatedBlock[], DownloadByRangeError> {
   const {startSlot, count} = blocksRequest;
 
@@ -715,6 +722,13 @@ export function validateBlockByRangeResponse(
     const block = blocks[i];
     const slot = block.message.slot;
     const fork = config.getForkName(slot);
+    if (
+      rejectAttesterSlashings &&
+      block.message.body.attesterSlashings.length > 0 &&
+      attesterSlashingsDisabledAtSlot(config, slot)
+    ) {
+      throw new DownloadByRangeError({code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED, slot});
+    }
     if (isForkPostDeneb(fork)) {
       const count = getBlobKzgCommitments(fork, block as SignedBeaconBlock<ForkPostDeneb>).length;
       const limit = config.getMaxBlobsPerBlock(computeEpochAtSlot(slot));
@@ -1051,6 +1065,7 @@ export enum DownloadByRangeErrorCode {
   PARENT_ROOT_MISMATCH = "DOWNLOAD_BY_RANGE_ERROR_PARENT_ROOT_MISMATCH",
   EXTRA_BLOCKS = "DOWNLOAD_BY_RANGE_ERROR_EXTRA_BLOCKS",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_RANGE_ERROR_TOO_MANY_KZG_COMMITMENTS",
+  ATTESTER_SLASHINGS_DISABLED = "DOWNLOAD_BY_RANGE_ERROR_ATTESTER_SLASHINGS_DISABLED",
   OUT_OF_RANGE_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_RANGE_BLOCKS",
   OUT_OF_ORDER_BLOCKS = "DOWNLOAD_BY_RANGE_OUT_OF_ORDER_BLOCKS",
 
@@ -1101,6 +1116,10 @@ export type DownloadByRangeErrorType =
     }
   | {
       code: DownloadByRangeErrorCode.OUT_OF_RANGE_BLOCKS;
+      slot: number;
+    }
+  | {
+      code: DownloadByRangeErrorCode.ATTESTER_SLASHINGS_DISABLED;
       slot: number;
     }
   | {

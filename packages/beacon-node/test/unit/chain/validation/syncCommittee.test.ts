@@ -49,6 +49,7 @@ describe("Sync Committee Signature validation", () => {
     ).seenSyncCommitteeMessages = new SeenSyncCommitteeMessages();
     clockStub = chain.clock;
     forkchoiceStub = chain.forkChoice;
+    forkchoiceStub.hasBlockHex.mockReturnValue(true);
     vi.spyOn(clockStub, "isCurrentSlotGivenGossipDisparity").mockReturnValue(true);
   });
 

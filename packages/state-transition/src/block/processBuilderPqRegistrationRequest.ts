@@ -33,7 +33,9 @@ export function processBuilderPqRegistrationRequest(
     byteArrayEquals(registration.builderPubkey, request.builderPubkey)
   );
   if (position !== -1) {
-    registrations.get(position).pqData = request.pqData;
+    const registration = registrations.get(position);
+    registration.pqData = request.pqData;
+    registration.slot = state.slot;
     return;
   }
 
@@ -41,6 +43,7 @@ export function processBuilderPqRegistrationRequest(
     ssz.heze.BuilderPQRegistration.toViewDU({
       builderPubkey: request.builderPubkey,
       pqData: request.pqData,
+      slot: state.slot,
     })
   );
 }

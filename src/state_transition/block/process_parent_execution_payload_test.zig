@@ -11,8 +11,6 @@ const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig
 const applyParentExecutionPayload = @import("process_parent_execution_payload.zig").applyParentExecutionPayload;
 const BeaconBlock = @import("fork_types").BeaconBlock;
 const processParentExecutionPayload = @import("process_parent_execution_payload.zig").processParentExecutionPayload;
-const initiateValidatorExit = @import("initiate_validator_exit.zig").initiateValidatorExit;
-const initiateBuilderExit = @import("../utils/gloas.zig").initiateBuilderExit;
 const bls = @import("bls");
 
 test "Gloas settles a delayed parent payment before processing its builder exit" {
@@ -75,7 +73,7 @@ fn interopPubkey(index: u64) ![48]u8 {
     return sk.toPublicKey().compress();
 }
 
-test "Heze registers, overwrites, and removes validator and builder PQ registrations" {
+test "Heze registers and overwrites validator and builder PQ registrations" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 350_000 });
     defer pool.deinit();
@@ -151,30 +149,31 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     var pq_registration_positions: PqRegistrationPositionsCache = .{ .allocator = allocator };
     defer pq_registration_positions.deinit();
 
-    const pq_a: [72]u8 = @splat(0xaa);
-    const pq_b: [72]u8 = @splat(0xbb);
-    var pq_a_same_prefix: [72]u8 = @splat(0xcc);
-    @memcpy(pq_a_same_prefix[0..36], pq_a[0..36]);
-    var pq_a_other_suffix: [72]u8 = @splat(0xee);
-    @memcpy(pq_a_other_suffix[0..36], pq_a[0..36]);
+    const pq_a: [80]u8 = @splat(0xaa);
+    const pq_b: [80]u8 = @splat(0xbb);
+    var pq_a_same_prefix: [80]u8 = @splat(0xcc);
+    @memcpy(pq_a_same_prefix[0..40], pq_a[0..40]);
+    var pq_a_other_suffix: [80]u8 = @splat(0xee);
+    @memcpy(pq_a_other_suffix[0..40], pq_a[0..40]);
     var pq_a_other_key_tail = pq_a;
-    @memset(pq_a_other_key_tail[32..36], 0xdd);
+    @memset(pq_a_other_key_tail[36..40], 0xdd);
 
     var requests = ct.heze.ExecutionRequests.default_value;
     defer ct.heze.ExecutionRequests.value.deinit(allocator, &requests);
     try requests.validator_pq_registrations.appendSlice(allocator, &.{
-        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_a },
-        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_same_prefix },
-        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_b },
-        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a },
-        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_other_suffix },
+        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_a, .sweep_threshold = 32 },
+        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_same_prefix, .sweep_threshold = 32 },
+        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_b, .sweep_threshold = 32 },
+        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a, .sweep_threshold = 32 },
+        .{ .source_address = addr1, .validator_pubkey = pk1, .pq_data = pq_a_other_suffix, .sweep_threshold = 64 },
         // A public key that differs from validator 1's only in its last 4 bytes is not taken
-        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_a_other_key_tail },
+        .{ .source_address = addr0, .validator_pubkey = pk0, .pq_data = pq_a_other_key_tail, .sweep_threshold = 32 },
     });
     try requests.builder_pq_registrations.appendSlice(allocator, &.{
         .{ .source_address = b0.execution_address, .builder_pubkey = b0.pubkey, .pq_data = @splat(0x31) },
         .{ .source_address = b1.execution_address, .builder_pubkey = b1.pubkey, .pq_data = @splat(0x31) },
         .{ .source_address = b1.execution_address, .builder_pubkey = b1.pubkey, .pq_data = @splat(0x32) },
+        .{ .source_address = b1.execution_address, .builder_pubkey = b1.pubkey, .pq_data = @splat(0x33) },
     });
 
     try applyParentExecutionPayload(.heze, allocator, std.testing.io, &config, cache, state, &pq_registration_positions, &requests, null);
@@ -188,25 +187,20 @@ test "Heze registers, overwrites, and removes validator and builder PQ registrat
     try std.testing.expectEqual(@as(u64, 0), vr0.validator_index);
     try std.testing.expectEqualSlices(u8, &pq_a_other_key_tail, &vr0.pq_data);
     try std.testing.expectEqual(@as(u64, 1), vr1.validator_index);
+    try std.testing.expectEqual(@as(u64, 1), vr1.target_index);
     try std.testing.expectEqualSlices(u8, &pq_a_other_suffix, &vr1.pq_data);
+    try std.testing.expectEqual(@as(u16, 64), vr1.sweep_threshold);
 
     var bld_regs = try state.inner.getReadonly("builder_pq_registrations");
     try std.testing.expectEqual(@as(usize, 2), try bld_regs.length());
-
-    // Exiting validator 0 and builder 0 removes their PQ registrations
-    const v0 = try (try state.validators()).get(0);
-    try initiateValidatorExit(.heze, &config, cache, state, &pq_registration_positions, v0, 0, null);
-    var val_regs_after = try state.inner.getReadonly("validator_pq_registrations");
-    try std.testing.expectEqual(@as(usize, 1), try val_regs_after.length());
-    try val_regs_after.getValue(0, &vr0);
-    try std.testing.expectEqual(@as(u64, 1), vr0.validator_index);
-
-    try initiateBuilderExit(.heze, &config, state, 0);
-    var bld_regs_after = try state.inner.getReadonly("builder_pq_registrations");
-    try std.testing.expectEqual(@as(usize, 1), try bld_regs_after.length());
     var br0: ct.heze.BuilderPQRegistration.Type = undefined;
-    try bld_regs_after.getValue(0, &br0);
-    try std.testing.expectEqualSlices(u8, &b1.pubkey, &br0.builder_pubkey);
+    var br1: ct.heze.BuilderPQRegistration.Type = undefined;
+    try bld_regs.getValue(0, &br0);
+    try bld_regs.getValue(1, &br1);
+    try std.testing.expectEqualSlices(u8, &b0.pubkey, &br0.builder_pubkey);
+    try std.testing.expectEqualSlices(u8, &@as([40]u8, @splat(0x31)), &br0.pq_data);
+    try std.testing.expectEqualSlices(u8, &b1.pubkey, &br1.builder_pubkey);
+    try std.testing.expectEqualSlices(u8, &@as([40]u8, @splat(0x33)), &br1.pq_data);
 }
 
 test "Heze verifies a pre-Heze full parent against gloas.ExecutionRequests" {

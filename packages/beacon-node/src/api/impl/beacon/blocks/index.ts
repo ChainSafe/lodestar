@@ -16,7 +16,6 @@ import {
   isForkPostGloas,
 } from "@lodestar/params";
 import {
-  computeEpochAtSlot,
   computeTimeAtSlot,
   isStatePostGloas,
   reconstructSignedBlockContents,
@@ -38,7 +37,7 @@ import {
   isSignedExecutionPayloadEnvelopeContents,
   sszTypesFor,
 } from "@lodestar/types";
-import {fromHex, isRootHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
+import {byteArrayEquals, fromHex, isRootHex, prettyGweiToEth, sleep, toHex, toRootHex} from "@lodestar/utils";
 import {BlockInputSource, isBlockInputColumns} from "../../../../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInputSource} from "../../../../chain/blocks/payloadEnvelopeInput/index.js";
 import {ImportBlockOpts} from "../../../../chain/blocks/types.js";
@@ -400,12 +399,15 @@ export function getBeaconBlockApi(
       for (let i = 0; i < dataColumnSidecars.length; i++) {
         // + 1 because we publish to beacon_block first
         const {sentPeers, alreadyPublished} = sentPeersArr[i + 1] as {sentPeers: number; alreadyPublished: boolean};
-        // sent peers could be 0, data_column_sidecar opts out of the zero peers publish error, see gossipTopicAllowPublishToZeroPeers
-        metrics?.dataColumns.sentPeersPerSubnet.observe(sentPeers);
         // A duplicate publish (alreadyPublished=true) means the column is already propagating on the network —
         // expected in self-build flows where peers gossip columns back to us before we publish the envelope.
-        // Only warn when we genuinely failed to reach any peer. See https://github.com/ChainSafe/lodestar/issues/9527.
-        if (sentPeers === 0 && !alreadyPublished) {
+        // Only count and warn when we genuinely failed to reach any peer. See https://github.com/ChainSafe/lodestar/issues/9527.
+        if (alreadyPublished) {
+          continue;
+        }
+        // sent peers could be 0, data_column_sidecar opts out of the zero peers publish error, see gossipTopicAllowPublishToZeroPeers
+        metrics?.dataColumns.sentPeersPerSubnet.observe(sentPeers);
+        if (sentPeers === 0) {
           columnsPublishedWithZeroPeers++;
         }
       }
@@ -676,13 +678,19 @@ export function getBeaconBlockApi(
           };
         }
 
-        if (slot < head.slot && head.slot <= slot + SLOTS_PER_HISTORICAL_ROOT) {
-          const state = chain.getHeadState();
+        // Needs the root of the previous slot as well, block_roots repeats the previous root for an empty slot.
+        // The head state can be a checkpoint state ahead of the head block, it holds the roots of its own window.
+        const state = slot > 0 && slot < head.slot ? chain.getHeadState() : null;
+        if (state !== null && state.slot < slot + SLOTS_PER_HISTORICAL_ROOT) {
+          const root = state.getBlockRootAtSlot(slot);
+          if (byteArrayEquals(root, state.getBlockRootAtSlot(slot - 1))) {
+            throw new ApiError(404, `No block found for slot ${slot}`);
+          }
           return {
-            data: {root: state.getBlockRootAtSlot(slot)},
+            data: {root},
             meta: {
               executionOptimistic,
-              finalized: computeEpochAtSlot(slot) <= chain.forkChoice.getFinalizedCheckpoint().epoch,
+              finalized: slot <= chain.forkChoice.getFinalizedBlock().slot,
             },
           };
         }
@@ -995,10 +1003,13 @@ export function getBeaconBlockApi(
         // Skip first entry (envelope); the final entry is processExecutionPayload(), which returns void.
         for (let i = 0; i < dataColumnSidecars.length; i++) {
           const {sentPeers, alreadyPublished} = sentPeersArr[i + 1] as {sentPeers: number; alreadyPublished: boolean};
-          metrics?.dataColumns.sentPeersPerSubnet.observe(sentPeers);
           // A duplicate publish means the column is already propagating — expected in self-build flows.
-          // Only warn when we genuinely failed to reach any peer. See https://github.com/ChainSafe/lodestar/issues/9527.
-          if (sentPeers === 0 && !alreadyPublished) {
+          // Only count and warn when we genuinely failed to reach any peer. See https://github.com/ChainSafe/lodestar/issues/9527.
+          if (alreadyPublished) {
+            continue;
+          }
+          metrics?.dataColumns.sentPeersPerSubnet.observe(sentPeers);
+          if (sentPeers === 0) {
             columnsPublishedWithZeroPeers++;
           }
         }
