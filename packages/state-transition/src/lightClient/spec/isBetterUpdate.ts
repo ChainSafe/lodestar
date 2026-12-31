@@ -82,7 +82,17 @@ export function isSafeLightClientUpdate(update: LightClientUpdateSummary): boole
   );
 }
 
-export function toLightClientUpdateSummary(update: LightClientUpdate): LightClientUpdateSummary {
+export function toLightClientUpdateSummary(
+  update: Pick<
+    LightClientUpdate,
+    | "syncAggregate"
+    | "attestedHeader"
+    | "signatureSlot"
+    | "finalizedHeader"
+    | "nextSyncCommitteeBranch"
+    | "finalityBranch"
+  >
+): LightClientUpdateSummary {
   return {
     activeParticipants: sumBits(update.syncAggregate.syncCommitteeBits),
     attestedHeaderSlot: update.attestedHeader.beacon.slot,
