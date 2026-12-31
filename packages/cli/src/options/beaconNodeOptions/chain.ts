@@ -36,6 +36,7 @@ export type ChainArgs = {
   "chain.maxSkipSlots"?: number;
   "chain.disableProposerSlashings"?: boolean;
   "chain.rejectAttesterSlashings"?: boolean;
+  "chain.delayBlockPublishingMs"?: number;
   emitPayloadAttributes?: boolean;
   telemetryEvents?: string;
   telemetryAttestationSlots?: string;
@@ -93,6 +94,7 @@ export function parseArgs(args: ChainArgs & CircuitBreakerArgs): IBeaconNodeOpti
     maxSkipSlots: args["chain.maxSkipSlots"],
     disableProposerSlashings: args["chain.disableProposerSlashings"],
     rejectAttesterSlashings: args["chain.rejectAttesterSlashings"],
+    delayBlockPublishingMs: args["chain.delayBlockPublishingMs"],
     emitPayloadAttributes: args.emitPayloadAttributes,
     minSameMessageSignatureSetsToBatch:
       args["chain.minSameMessageSignatureSetsToBatch"] ?? defaultOptions.chain.minSameMessageSignatureSetsToBatch,
@@ -329,6 +331,14 @@ Will double processing times. Use only for debugging purposes.",
     description:
       "From ATTESTER_SLASHINGS_DISABLED_EPOCH until Izar, reject blocks that contain attester slashings and ignore attester slashings received outside of blocks (EIP-8560)",
     defaultDescription: String(defaultOptions.chain.rejectAttesterSlashings),
+    group: "chain",
+  },
+
+  "chain.delayBlockPublishingMs": {
+    hidden: true,
+    type: "number",
+    description:
+      "Testing only. Time in milliseconds to hold a block received on the publish block API before publishing and importing it",
     group: "chain",
   },
 

@@ -327,6 +327,12 @@ export function getBeaconBlockApi(
       await sleep(msToBlockSlot);
     }
 
+    const delayMs = chain.opts.delayBlockPublishingMs;
+    if (delayMs !== undefined && delayMs > 0) {
+      chain.logger.info("Delaying block publishing", {...valLogMeta, delayMs});
+      await sleep(delayMs);
+    }
+
     if (broadcastValidation === routes.beacon.BroadcastValidation.consensusAndEquivocation) {
       const conflictingRoots = chain.seenBlockProposers.getConflictingBlockRoots(
         slot,

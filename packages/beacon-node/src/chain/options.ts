@@ -44,6 +44,8 @@ export type IChainOptions = BlockProcessOpts &
     disableProposerSlashings?: boolean;
     /** From `ATTESTER_SLASHINGS_DISABLED_EPOCH` until Izar, reject blocks that contain attester slashings and ignore standalone attester slashings */
     rejectAttesterSlashings?: boolean;
+    /** Testing only. Hold blocks received on the publish block API for this long before publishing and importing them */
+    delayBlockPublishingMs?: number;
     /** Ensure blobs returned by the execution engine are valid */
     sanityCheckExecutionEngineBlobs?: boolean;
     /** Max number of produced block roots (blinded or full) cached for broadcast validations */

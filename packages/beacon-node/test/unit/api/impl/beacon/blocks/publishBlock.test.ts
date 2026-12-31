@@ -342,6 +342,47 @@ describe("api - beacon - publishBlockV2", () => {
     );
   });
 
+  it("holds the block for delayBlockPublishingMs before publishing and importing it", async () => {
+    vi.useFakeTimers();
+    try {
+      const signedBlock = ssz.fulu.SignedBeaconBlock.defaultValue();
+      const blockRoot = toRootHex(
+        modules.config.getForkTypes(signedBlock.message.slot).BeaconBlock.hashTreeRoot(signedBlock.message)
+      );
+      modules.chain.seenBlockInputCache.getByBlock.mockReturnValue(
+        BlockInputColumns.createFromBlock({
+          forkName: ForkName.fulu,
+          block: signedBlock,
+          blockRootHex: blockRoot,
+          source: BlockInputSource.api,
+          seenTimestampSec: 0,
+          daOutOfRange: false,
+          sampledColumns: [0],
+          custodyColumns: [0],
+        })
+      );
+      modules.chain.opts.delayBlockPublishingMs = 2000;
+
+      const api = getBeaconBlockApi(defaultApiOptions, modules);
+      const published = api.publishBlockV2({
+        signedBlockContents: {signedBlock},
+        broadcastValidation: routes.beacon.BroadcastValidation.gossip,
+      });
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(validateGossipBlock).toHaveBeenCalledOnce();
+      expect(modules.network.publishBeaconBlock).not.toHaveBeenCalled();
+      expect(modules.chain.processBlock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(published).resolves.toBeUndefined();
+      expect(modules.network.publishBeaconBlock).toHaveBeenCalledWith(signedBlock);
+      expect(modules.chain.processBlock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects a pre-fulu block", async () => {
     const signedBlock = ssz.electra.SignedBeaconBlock.defaultValue();
     signedBlock.message.slot = computeStartSlotAtEpoch(ELECTRA_FORK_EPOCH);
