@@ -4,7 +4,7 @@
 //! followed by the Merkle branch of the slot's leaf.
 //!
 //! `isValidProof` and the hashes are the spec's. `Tree` derives a tree pruned to a range of slots
-//! as leanVM's leanVRF does, which is not the spec's `compute_vrf_root`: see there.
+//! as eth-xmss-vrf's leanVRF does, which is not the spec's `compute_vrf_root`: see there.
 
 const std = @import("std");
 const c = @import("constants");
@@ -139,10 +139,10 @@ const subtree_height = std.math.log2_int(u64, secret_batch_size);
 const kept_heights = c.VRF_TREE_DEPTH - subtree_height + 1;
 const cache_header_size = 8;
 
-/// The VRF tree of `seed` pruned to a range of slots, as leanVRF's `VrfKey::pruned` (leanVM
-/// bindings-v0.24.0-beta.1): a node with a slot of the range below it is the spec's, any other
-/// node is its surrogate. The root depends on the range, and is the spec's `compute_vrf_root`
-/// only for the range of every slot, which takes billions of hashes to build.
+/// The VRF tree of `seed` pruned to a range of slots, as leanVRF's `SecretKey::from_seed`: a node
+/// with a slot of the range below it is the spec's, any other node is its surrogate. The root
+/// depends on the range, and is the spec's `compute_vrf_root` only for the range of every slot,
+/// which takes billions of hashes to build.
 ///
 /// The tree keeps the nodes over the range from its subtrees of `secret_batch_size` leaves up,
 /// and rebuilds one subtree for each proof.
@@ -192,7 +192,7 @@ pub const Tree = struct {
 
     pub const CacheError = std.mem.Allocator.Error || error{ InvalidCache, UnsupportedCacheHeight };
 
-    /// The tree of `seed` with `root`, from leanVRF's cache of it (`VrfKey::cache_to_bytes`) instead of hashing its
+    /// The tree of `seed` with `root`, from leanVRF's cache of it (`SecretKey::cache_to_bytes`) instead of hashing its
     /// range: the first and the last slot of the range, 4 little-endian bytes each, then the nodes at one height that
     /// cover the range. Fails with `error.InvalidCache` unless the nodes lead to `root` and the first and the last slot
     /// open under it, as leanVRF's `from_cache_bytes`. Only a cache at the height of the subtree roots loads, that of

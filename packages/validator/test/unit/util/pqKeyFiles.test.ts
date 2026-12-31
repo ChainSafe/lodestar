@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {pathToFileURL} from "node:url";
 import {afterAll, beforeAll, describe, expect, it} from "vitest";
-import {openPqKeyFile, vrfStateRecordSize, xmssCacheRecordSize} from "../../../src/util/pqKeyFiles.js";
+import {openPqKeyFile, vrfCacheSize, vrfStateRecordSize, xmssCacheSize} from "../../../src/util/pqKeyFiles.js";
 
 describe("PQ key files", () => {
   const records = Buffer.from(Array.from({length: 15}, (_, i) => i));
@@ -52,9 +52,10 @@ describe("PQ key files", () => {
     fs.rmSync(dir, {recursive: true, force: true});
   });
 
-  it("has the record sizes of the files of orb-devnet-0", () => {
+  it("has the sizes of the files of the genesis tool", () => {
     const range = {first: 0, last: 2 ** 20 - 1};
-    expect(xmssCacheRecordSize(range)).toBe(20488);
+    expect(xmssCacheSize(range)).toBe(2570);
+    expect(vrfCacheSize(range)).toBe(40970);
     expect(vrfStateRecordSize(range)).toBe(41008);
   });
 

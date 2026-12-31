@@ -114,7 +114,7 @@ export async function getXmssSignersFromArgs(
     xmssLeaves: parseXmssKeyRange(xmssLeaves, "pq.xmssLeaves"),
     vrfSlots: parseXmssKeyRange(vrfSlots, "pq.vrfSlots"),
   };
-  // leanVM builds XMSS keys over the leaves 0..2^b-1 only
+  // eth-xmss-vrf builds XMSS keys over the leaves 0..2^b-1 only
   if (ranges.xmssLeaves.first !== 0 || !Number.isInteger(Math.log2(ranges.xmssLeaves.last + 1))) {
     throw new YargsError(`Invalid --pq.xmssLeaves ${xmssLeaves}, expected 0:2^b-1`);
   }
@@ -150,7 +150,8 @@ function getMnemonicSources(mnemonicFile: string, accounts: number[] | undefined
 
 /**
  * The ERC-8519 keystores `0x<xmss pubkey>.json` at the top level of `keystoresDir`, each with its password in
- * `0x<xmss pubkey>.txt` of `secretsDir`. Pruned keys must be over `ranges`, which the operator has to set.
+ * `0x<xmss pubkey>.txt` of `secretsDir`, and optionally with its caches in `0x<xmss pubkey>.xmsscache` and
+ * `0x<xmss pubkey>.vrfcache` next to it. Pruned keys must be over `ranges`, which the operator has to set.
  */
 async function getKeystoreSources(
   keystoresDir: string,
@@ -201,6 +202,8 @@ async function getKeystoreSources(
         xmssPubkey: keystore.xmssPubkey,
         vrfRoot: keystore.vrfRoot,
         account: keystore.account,
+        xmssCachePath: path.join(keystoresDir, `${name}.xmsscache`),
+        vrfCachePath: path.join(keystoresDir, `${name}.vrfcache`),
       };
     }
   };

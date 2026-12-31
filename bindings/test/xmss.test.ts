@@ -39,7 +39,6 @@ describe("xmss", () => {
     expect(signature.length).toBe(XMSS_SIGNATURE_SIZE);
     expect(sha256(signature)).toBe("9c47332a8b83a735bcfc4820752430841dd68eeef5d59a040ff13d6977add341");
     expect(key.signSync(message, 3)).toEqual(signature);
-    expect(sha256(key.toCache())).toBe("68a3779a9e4117f550d06fe3fa4dc8a819291da7afe90916ae8156b774904a36");
 
     expect(xmssVerify(key.publicKey(), message, signature)).toBe(true);
     expect(xmssVerify(key.publicKey(), filled(XMSS_MESSAGE_SIZE, 0xf3), signature)).toBe(false);

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import {availableParallelism} from "node:os";
 import {VRF_VALUE_SIZE, VrfTree} from "@lodestar/native/vrf";
 import {XmssSecretKey} from "@lodestar/native/xmss";
@@ -5,7 +6,7 @@ import {Logger, toHex} from "@lodestar/utils";
 import {XmssKeyCacheRepository} from "../repositories/xmssKeyCacheRepository.js";
 import {SignerLocalXmss, SignerType} from "../services/validatorStore.js";
 import {LodestarValidatorDatabaseController} from "../types.js";
-import {PqKeyFile, vrfStateRecordSize, xmssCacheRecordSize} from "./pqKeyFiles.js";
+import {PqKeyFile, decodeVrfCache, decodeXmssCache, vrfStateRecordSize, xmssCacheSize} from "./pqKeyFiles.js";
 import {XmssKeyRange} from "./xmss.js";
 
 export type XmssKeySource = {
@@ -19,26 +20,28 @@ export type XmssKeySource = {
   vrfRoot?: Uint8Array;
   /** The ERC-8517 account of the seeds, if they are of one: the index of their records in `XmssKeyFiles` */
   account?: number;
+  /** Paths of the ERC-8519 caches of the keystore, if it has any */
+  xmssCachePath?: string;
+  vrfCachePath?: string;
 };
 
 /** Parameters of the network: keys of one seed over other ranges are other keys */
 export type XmssKeyRanges = {xmssLeaves: XmssKeyRange; vrfSlots: XmssKeyRange};
 
 /**
- * Key files of the genesis tool, which hold the work of generating the keys of its accounts: an XMSS key of a source
- * that claims a public key and a VRF tree of a source of an account are loaded from them. A key without a usable record
- * is built from its seed instead.
+ * Files with the caches of all accounts of a network, for a source that claims a public key and has an account. A key
+ * without a usable cache is built from its seed instead.
  */
 export type XmssKeyFiles = {
-  /** The `.xmss` file: leanVM's cache of the XMSS key of each account */
+  /** The ERC-8519 cache of the XMSS key of each account */
   xmssCache?: PqKeyFile;
-  /** The `.vrf` file: the root of the VRF tree of each account, then leanVRF's cache of it */
+  /** The `.vrf` file of the genesis tool: the root of the VRF tree of each account, then eth-xmss-vrf's cache of it */
   vrfState?: PqKeyFile;
 };
 
 /**
  * Builds the XMSS key and VRF tree of each source in parallel. An XMSS key takes seconds to minutes to generate, so it
- * is loaded from the database if a previous run cached it, else from `files`.
+ * is loaded from the database if a previous run cached it, else from the cache of its keystore, else from `files`.
  */
 export async function buildXmssSigners(
   sources: XmssKeySource[],
@@ -60,55 +63,63 @@ export async function buildXmssSigners(
 
   /** Files whose reads fail, not tried again */
   const unreadableFiles = new Set<PqKeyFile>();
-  /** Files with a record that did not load, one warning each */
-  const failedFiles = new Set<PqKeyFile>();
+  /** Kinds of caches that did not load, one warning each: all of them usually fail for the same reason */
+  const failedKinds = new Set<string>();
 
-  /** The key or tree that `load` makes of the record of `source`, or null if it has to be built instead */
-  const loadFromFile = async <T>(
-    file: PqKeyFile | undefined,
+  /** The key or tree that `load` makes of the cache that `read` finds, or null if there is no usable one */
+  const loadCache = async <T>(
     kind: string,
-    {name, account}: XmssKeySource,
-    size: number,
-    load: (record: Uint8Array) => T
+    {name}: XmssKeySource,
+    read: () => Promise<Uint8Array | null>,
+    load: (cache: Uint8Array) => T
   ): Promise<T | null> => {
-    if (file === undefined || account === undefined || unreadableFiles.has(file)) {
-      return null;
-    }
     try {
-      const record = await file.read(account, size, signal).catch((e) => {
-        unreadableFiles.add(file);
-        throw e;
-      });
-      if (record === null) {
-        throw Error("the file ends before its record");
-      }
-      return load(record);
+      const cache = await read();
+      return cache === null ? null : load(cache);
     } catch (e) {
       signal?.throwIfAborted();
-      // The records of a file usually fail for the same reason
-      logger[failedFiles.has(file) ? "debug" : "warn"](
-        `Unable to load from the ${kind} file, building from the seed`,
-        {name, account},
-        e as Error
-      );
-      failedFiles.add(file);
+      logger[failedKinds.has(kind) ? "debug" : "warn"](`Unable to load from the ${kind}`, {name}, e as Error);
+      failedKinds.add(kind);
       return null;
     }
   };
 
+  const readRecord = async (
+    file: PqKeyFile | undefined,
+    {account}: XmssKeySource,
+    size: number
+  ): Promise<Uint8Array | null> => {
+    if (file === undefined || account === undefined || unreadableFiles.has(file)) {
+      return null;
+    }
+    const record = await file.read(account, size, signal).catch((e) => {
+      unreadableFiles.add(file);
+      throw e;
+    });
+    if (record === null) {
+      throw Error("the file ends before its record");
+    }
+    return record;
+  };
+
   const loadXmssKey = async (source: XmssKeySource): Promise<XmssSecretKey | null> => {
-    const {xmssSeed, xmssPubkey} = source;
+    const {xmssSeed, xmssPubkey, xmssCachePath} = source;
     if (xmssPubkey === undefined) {
       return null;
     }
-    const size = xmssCacheRecordSize(xmssLeaves);
-    const key = await loadFromFile(files.xmssCache, "XMSS key cache", source, size, (record) => {
-      const key = XmssSecretKey.fromCache(xmssSeed, xmssPubkey, record);
-      if (key.firstLeaf() !== xmssLeaves.first || key.lastLeaf() !== xmssLeaves.last) {
-        throw Error(`the record is over leaves ${key.firstLeaf()}:${key.lastLeaf()}`);
-      }
+    const load = (cache: Uint8Array): XmssSecretKey => {
+      const key = XmssSecretKey.fromCache(xmssSeed, xmssPubkey, decodeXmssCache(cache, xmssLeaves));
+      assertRange({first: key.firstLeaf(), last: key.lastLeaf()}, xmssLeaves);
       return key;
-    });
+    };
+    const key =
+      (await loadCache("XMSS cache of the keystore", source, () => readOptionalFile(xmssCachePath), load)) ??
+      (await loadCache(
+        "XMSS cache file of the network",
+        source,
+        () => readRecord(files.xmssCache, source, xmssCacheSize(xmssLeaves)),
+        load
+      ));
     if (key !== null) {
       xmssFromFile++;
     }
@@ -116,18 +127,26 @@ export async function buildXmssSigners(
   };
 
   const loadVrfTree = async (source: XmssKeySource): Promise<VrfTree | null> => {
-    const size = vrfStateRecordSize(vrfSlots);
-    const tree = await loadFromFile(files.vrfState, "VRF state", source, size, (record) => {
-      const tree = VrfTree.fromCache(
-        source.vrfSeed,
-        record.subarray(0, VRF_VALUE_SIZE),
-        record.subarray(VRF_VALUE_SIZE)
-      );
-      if (tree.firstSlot() !== vrfSlots.first || tree.lastSlot() !== vrfSlots.last) {
-        throw Error(`the record is over slots ${tree.firstSlot()}:${tree.lastSlot()}`);
-      }
+    const {vrfSeed, vrfRoot, vrfCachePath} = source;
+    const load = (root: Uint8Array, cache: Uint8Array): VrfTree => {
+      const tree = VrfTree.fromCache(vrfSeed, root, cache);
+      assertRange({first: tree.firstSlot(), last: tree.lastSlot()}, vrfSlots);
       return tree;
-    });
+    };
+    const tree =
+      (vrfRoot &&
+        (await loadCache(
+          "VRF cache of the keystore",
+          source,
+          () => readOptionalFile(vrfCachePath),
+          (cache) => load(vrfRoot, decodeVrfCache(cache, vrfSlots))
+        ))) ??
+      (await loadCache(
+        "VRF state file of the network",
+        source,
+        () => readRecord(files.vrfState, source, vrfStateRecordSize(vrfSlots)),
+        (record) => load(record.subarray(0, VRF_VALUE_SIZE), record.subarray(VRF_VALUE_SIZE))
+      ));
     if (tree !== null) {
       vrfFromFile++;
     }
@@ -185,4 +204,24 @@ export async function buildXmssSigners(
     elapsedMs: Date.now() - start,
   });
   return signers;
+}
+
+function assertRange(actual: XmssKeyRange, expected: XmssKeyRange): void {
+  if (actual.first !== expected.first || actual.last !== expected.last) {
+    throw Error(`the cache is over ${actual.first}:${actual.last}, not ${expected.first}:${expected.last}`);
+  }
+}
+
+async function readOptionalFile(path: string | undefined): Promise<Uint8Array | null> {
+  if (path === undefined) {
+    return null;
+  }
+  try {
+    return await fs.promises.readFile(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw e;
+  }
 }
