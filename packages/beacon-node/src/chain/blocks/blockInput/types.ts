@@ -1,4 +1,4 @@
-import {ForkName} from "@lodestar/params";
+import {ForkAll, ForkName} from "@lodestar/params";
 import {ColumnIndex, DataColumnSidecar, RootHex, SignedBeaconBlock, Slot, fulu} from "@lodestar/types";
 import {VersionedHashes} from "../../../execution/index.js";
 
@@ -47,7 +47,7 @@ export type SourceMeta = {
   peerIdStr?: string;
 };
 
-export type BlockWithSource = SourceMeta & {block: SignedBeaconBlock; blockRootHex: RootHex};
+export type BlockWithSource = SourceMeta & {block: SignedBeaconBlock<ForkAll>; blockRootHex: RootHex};
 
 export type ColumnWithSource = SourceMeta & {columnSidecar: fulu.DataColumnSidecar};
 

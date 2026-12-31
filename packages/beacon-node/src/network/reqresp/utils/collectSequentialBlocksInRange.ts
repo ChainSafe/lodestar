@@ -1,3 +1,4 @@
+import {ForkAll} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {SignedBeaconBlock, phase0} from "@lodestar/types";
 import {LodestarError} from "@lodestar/utils";
@@ -14,8 +15,8 @@ export async function collectSequentialBlocksInRange(
   {count, startSlot}: Pick<phase0.BeaconBlocksByRangeRequest, "count" | "startSlot">,
   serializedCache?: SerializedCache,
   onInvalidResponse?: (chunk: ResponseIncoming) => void
-): Promise<SignedBeaconBlock[]> {
-  const blocks: SignedBeaconBlock[] = [];
+): Promise<SignedBeaconBlock<ForkAll>[]> {
+  const blocks: SignedBeaconBlock<ForkAll>[] = [];
 
   for await (const chunk of blockStream) {
     const blockType = responseSszTypeByMethod[ReqRespMethod.BeaconBlocksByRange](chunk.fork, chunk.protocolVersion);

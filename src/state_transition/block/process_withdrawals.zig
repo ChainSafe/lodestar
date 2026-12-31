@@ -117,6 +117,7 @@ pub fn getExpectedWithdrawals(
     withdrawals_result: *WithdrawalsResult,
     diag: ?*Diagnostics,
 ) !void {
+    if (comptime fork.gte(.izar)) return error.UnsupportedFork;
     errdefer Diagnostics.fallback(diag, "operation=get_expected_withdrawals fork={s}", .{@tagName(fork)});
     if (comptime fork.gte(.gloas)) return gloas_withdrawals.getExpectedWithdrawals(fork, epoch_cache, state, withdrawals_result, diag);
 

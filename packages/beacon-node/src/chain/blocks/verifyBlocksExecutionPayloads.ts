@@ -10,7 +10,7 @@ import {
 } from "@lodestar/fork-choice";
 import {ForkPostDeneb, ForkSeq, isForkPostDeneb} from "@lodestar/params";
 import {IBeaconStateView, isExecutionBlockBodyType, isStatePostBellatrix} from "@lodestar/state-transition";
-import {SignedBeaconBlock, bellatrix, electra} from "@lodestar/types";
+import {BeaconBlock, SignedBeaconBlock, bellatrix, electra} from "@lodestar/types";
 import {ErrorAborted, Logger, toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadStatus, IExecutionEngine} from "../../execution/engine/interface.js";
 import {Metrics} from "../../metrics/metrics.js";
@@ -158,7 +158,7 @@ export async function verifyBlockExecutionPayload(
     isStatePostBellatrix(preState0) &&
     preState0.isExecutionStateType &&
     isExecutionBlockBodyType(block.message.body) &&
-    preState0.isExecutionEnabled(block.message)
+    preState0.isExecutionEnabled(block.message as BeaconBlock)
       ? block.message.body.executionPayload
       : null;
 

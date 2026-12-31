@@ -9,6 +9,7 @@ import {testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, ForkPostGloas, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {
+  BeaconStateAllForks,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
   computeTimeAtSlot,
@@ -198,7 +199,9 @@ export async function runGossipValidationTest(
     throw Error(`Gossip test topic mismatch for ${topicHandler}: expected ${topic}, got ${meta.topic}`);
   }
 
-  const anchorState = sszTypesFor(fork).BeaconState.deserializeToViewDU(loadSszSnappy(testCaseDir, "state"));
+  const anchorState = sszTypesFor(fork).BeaconState.deserializeToViewDU(
+    loadSszSnappy(testCaseDir, "state")
+  ) as BeaconStateAllForks;
   const beaconConfig = createBeaconConfig(
     {...getConfig(fork), ...loadSpecTestConfig(testCaseDir)},
     anchorState.genesisValidatorsRoot
