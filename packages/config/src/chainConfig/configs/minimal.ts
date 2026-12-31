@@ -78,10 +78,10 @@ export const chainConfig: ChainConfig = {
   // Izar
   // 2**14 (= 16,384) epochs
   UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 16384,
-  // 7 * 2**10 (= 7,168) validators in the core
-  CORE_SIZE: 7168,
-  // 2**10 (= 1,024) validators in the orbit
-  ORBIT_SIZE: 1024,
+  // [customized] 7 * 2**5 (= 224) validators in the core
+  CORE_SIZE: 224,
+  // [customized] 2**5 (= 32) validators in the orbit
+  ORBIT_SIZE: 32,
   // [customized] higher frequency of committee turnover and faster time to acceptable voluntary exit
   SHARD_COMMITTEE_PERIOD: 64,
   // [customized] process deposits more quickly, but insecure
