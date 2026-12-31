@@ -2503,6 +2503,7 @@ export class ForkChoice implements IForkChoice {
         return {
           root: node.blockRoot,
           payloadStatus: node.payloadStatus,
+          executionStatus: node.executionStatus,
           epoch: computeEpochAtSlot(this.voteNextSlots[validatorIndex]),
         };
       },
