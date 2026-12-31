@@ -23,9 +23,7 @@ const SignatureSetBatch = @import("../signature_sets/verifier.zig").SignatureSet
 const getMaxEffectiveBalance = @import("../utils/validator.zig").getMaxEffectiveBalance;
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const validator_utils = @import("../utils/validator.zig");
-const getRequestedSweepThreshold = validator_utils.getRequestedSweepThreshold;
 const isSweepThresholdInRange = validator_utils.isSweepThresholdInRange;
-const izar = @import("../utils/izar.zig");
 const verifyMerkleBranch = @import("../utils/verify_merkle_branch.zig").verifyMerkleBranch;
 
 pub const DepositData = union(enum) {
@@ -216,21 +214,22 @@ pub fn addValidatorToRegistry(
     try balances.push(amount);
 }
 
-/// Deposits from Izar carry the VRF root in place of a signature.
+/// `add_validator_to_registry` from Izar. Deposits carry no signature, so the validator is not verified.
 pub fn addIzarValidatorToRegistry(
     io: std.Io,
-    config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(.izar),
-    deposit: *const types.electra.PendingDeposit.Type,
+    deposit: *const types.izar.PendingValidatorDeposit.Type,
 ) !void {
-    const requested_threshold = getRequestedSweepThreshold(&deposit.withdrawal_credentials);
-    const max_effective_balance = if (isSweepThresholdInRange(requested_threshold)) requested_threshold else preset.MAX_EFFECTIVE_BALANCE_IZAR;
-    var validator: types.izar.Validator.Type = .{
-        .version = 0,
-        .pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials),
-        .vrf_root = izar.computeDepositVrfRoot(&deposit.pubkey, &deposit.signature),
-        .execution_address = deposit.withdrawal_credentials[12..32].*,
+    const max_effective_balance = if (isSweepThresholdInRange(deposit.max_effective_balance))
+        deposit.max_effective_balance - deposit.max_effective_balance % preset.EFFECTIVE_BALANCE_INCREMENT
+    else
+        preset.MAX_EFFECTIVE_BALANCE_IZAR;
+    const validator: types.izar.Validator.Type = .{
+        .version = c.PQ_VALIDATOR_VERSION,
+        .pubkey = deposit.pubkey,
+        .vrf_root = deposit.vrf_root,
+        .execution_address = deposit.execution_address,
         .max_effective_balance = max_effective_balance,
         .effective_balance = @min(deposit.amount - deposit.amount % preset.EFFECTIVE_BALANCE_INCREMENT, max_effective_balance),
         .slashed = false,
@@ -239,10 +238,6 @@ pub fn addIzarValidatorToRegistry(
         .exit_epoch = c.FAR_FUTURE_EPOCH,
         .withdrawable_epoch = c.FAR_FUTURE_EPOCH,
     };
-    if (izar.isLegacyPubkey(&deposit.pubkey)) {
-        validator.exit_epoch = epoch_cache.epoch;
-        validator.withdrawable_epoch = epoch_cache.epoch + config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY;
-    }
 
     var validators = try state.validators();
     const validator_index = try validators.length();

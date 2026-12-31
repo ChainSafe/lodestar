@@ -5,6 +5,7 @@ import {
   MIN_SEED_LOOKAHEAD,
   SLOTS_PER_EPOCH,
   SYNC_COMMITTEE_SUBNET_SIZE,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   IBeaconStateView,
@@ -423,6 +424,9 @@ export function getBeaconStateApi({
 
       if (!isStatePostElectra(state)) {
         throw new ApiError(400, `Cannot retrieve pending deposits for pre-electra state fork=${fork}`);
+      }
+      if (isForkPostIzar(fork)) {
+        throw new ApiError(400, `Pending deposits are refunded at the Izar upgrade fork=${fork}`);
       }
 
       const pendingDeposits = state.pendingDeposits;

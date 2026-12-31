@@ -468,6 +468,11 @@ pub fn pendingDeposits(self: *BeaconStateView) !js.Uint8Array {
 pub fn pendingDepositsCount(self: *BeaconStateView) !js.Number {
     const cached_state = try self.acquireState();
     defer self.finishState();
+    // Izar keeps the deposits of the new deposit contract in a queue of their own
+    if (cached_state.state.forkSeq() == .izar) {
+        var pending_validator_deposits = try cached_state.state.castToFork(.izar).inner.get("pending_validator_deposits");
+        return js.Number.from(try pending_validator_deposits.length());
+    }
     var pending_deposits = try cached_state.state.pendingDeposits();
     return js.Number.from(try pending_deposits.length());
 }

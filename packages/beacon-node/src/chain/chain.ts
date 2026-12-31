@@ -24,6 +24,8 @@ import {
   ForkAll,
   type ForkPostFulu,
   type ForkPostGloas,
+  type ForkPostIzar,
+  type ForkPreIzar,
   GENESIS_SLOT,
   SLOTS_PER_EPOCH,
   isForkPostFulu,
@@ -1247,7 +1249,17 @@ export class BeaconChain implements IBeaconChain {
 
     // A parent from before a fork has none of the request lists the fork adds, they are empty
     if (childFork !== parentFork) {
-      return {...this.config.getPostGloasForkTypes(childSlot).ExecutionRequests.defaultValue(), ...parentRequests};
+      const childRequests = this.config.getPostGloasForkTypes(childSlot).ExecutionRequests.defaultValue();
+      if (isForkPostIzar(childFork) && !isForkPostIzar(parentFork)) {
+        // The builder deposits of a parent from before Izar are legacy builder deposits
+        const {builderDeposits, ...requests} = parentRequests as ExecutionRequests<ForkPreIzar & ForkPostGloas>;
+        return {
+          ...childRequests,
+          ...requests,
+          legacyBuilderDeposits: builderDeposits,
+        } as ExecutionRequests<ForkPostIzar>;
+      }
+      return {...childRequests, ...parentRequests};
     }
     return parentRequests;
   }

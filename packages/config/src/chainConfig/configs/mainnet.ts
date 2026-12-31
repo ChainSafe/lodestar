@@ -84,12 +84,16 @@ export const chainConfig: ChainConfig = {
   // 2**6 (= 64) epochs ~6.8 hours
   MIN_BUILDER_WITHDRAWABILITY_DELAY: 64,
   // Izar
-  // 2**14 (= 16,384) epochs
-  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 16384,
-  // 7 * 2**10 (= 7,168) validators in the core
-  CORE_SIZE: 7168,
+  // 2**11 (= 2,048) epochs
+  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 2048,
+  // 2**11 (= 2,048)
+  ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: 2048,
+  // 5 * 2**10 (= 5,120) validators in the core
+  CORE_SIZE: 5120,
   // 2**10 (= 1,024) validators in the orbit
   ORBIT_SIZE: 1024,
+  // 2**15 (= 32,768)
+  CORE_ENTRY_CHURN_LIMIT_QUOTIENT: 32768,
   // 2**8 (= 256) epochs ~27 hours
   SHARD_COMMITTEE_PERIOD: 256,
   // 2**11 (= 2,048) Eth1 blocks ~8 hours

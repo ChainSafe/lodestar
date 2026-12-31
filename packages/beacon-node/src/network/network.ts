@@ -734,7 +734,7 @@ export class Network implements INetwork {
       responseSszTypeByMethod[ReqRespMethod.ExecutionPayloadEnvelopesByRange],
       undefined,
       () => this.reportInvalidResponse(peerId)
-    );
+    ) as Promise<gloas.SignedExecutionPayloadEnvelope[]>;
   }
 
   async sendExecutionPayloadEnvelopesByRoot(
@@ -747,7 +747,7 @@ export class Network implements INetwork {
       responseSszTypeByMethod[ReqRespMethod.ExecutionPayloadEnvelopesByRoot],
       this.chain.serializedCache,
       () => this.reportInvalidResponse(peerId)
-    );
+    ) as Promise<gloas.SignedExecutionPayloadEnvelope[]>;
   }
 
   private async reportInvalidResponse(peerId: PeerIdStr): Promise<void> {

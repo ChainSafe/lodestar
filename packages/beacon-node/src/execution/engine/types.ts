@@ -1,6 +1,7 @@
 import {SerializedList, Type} from "@chainsafe/ssz";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
+  BUILDER_DEPOSIT_REQUEST_TYPE_IZAR,
   BUILDER_EXIT_REQUEST_TYPE,
   BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
   BYTES_PER_CELL,
@@ -13,6 +14,8 @@ import {
   ForkName,
   ForkPostElectra,
   ForkSeq,
+  LEGACY_BUILDER_DEPOSIT_REQUEST_TYPE,
+  VALIDATOR_DEPOSIT_REQUEST_TYPE,
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
@@ -27,6 +30,7 @@ import {
   deneb,
   gloas,
   heze,
+  izar,
   ssz,
   sszTypesFor,
 } from "@lodestar/types";
@@ -225,15 +229,17 @@ export type WithdrawalRpc = {
 };
 
 /**
- * ExecutionRequestsRpc holds at most 7 elements and no repeated type, ordered by
+ * ExecutionRequestsRpc holds at most 9 elements and no repeated type, ordered by
  * the single-byte request type prefix:
  * - ssz'ed DepositRequests                  (0x00)
  * - ssz'ed WithdrawalRequests               (0x01)
  * - ssz'ed ConsolidationRequests            (0x02)
- * - ssz'ed BuilderDepositRequests           (0x03)
+ * - ssz'ed BuilderDepositRequests           (0x03), LegacyBuilderDepositRequests from Izar
  * - ssz'ed BuilderExitRequests              (0x04)
  * - ssz'ed ValidatorPQRegistrationRequests  (0x05)
  * - ssz'ed BuilderPQRegistrationRequests    (0x06)
+ * - ssz'ed ValidatorDepositRequests         (0x07), from Izar
+ * - ssz'ed BuilderDepositRequests           (0x08), from Izar
  */
 export type ExecutionRequestsRpc = (
   | DepositRequestsRpc
@@ -560,12 +566,26 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
   }
 
   if (ForkSeq[fork] >= ForkSeq.gloas) {
-    const {builderDeposits, builderExits} = executionRequests as gloas.ExecutionRequests;
+    const {builderExits} = executionRequests as gloas.ExecutionRequests;
 
-    if (builderDeposits.length !== 0) {
-      result.push(
-        serializePrefixedRequests(ssz.gloas.BuilderDepositRequests, builderDeposits, BUILDER_DEPOSIT_REQUEST_TYPE)
-      );
+    if (ForkSeq[fork] >= ForkSeq.izar) {
+      const {legacyBuilderDeposits} = executionRequests as izar.ExecutionRequests;
+      if (legacyBuilderDeposits.length !== 0) {
+        result.push(
+          serializePrefixedRequests(
+            ssz.izar.LegacyBuilderDepositRequests,
+            legacyBuilderDeposits,
+            LEGACY_BUILDER_DEPOSIT_REQUEST_TYPE
+          )
+        );
+      }
+    } else {
+      const {builderDeposits} = executionRequests as gloas.ExecutionRequests;
+      if (builderDeposits.length !== 0) {
+        result.push(
+          serializePrefixedRequests(ssz.gloas.BuilderDepositRequests, builderDeposits, BUILDER_DEPOSIT_REQUEST_TYPE)
+        );
+      }
     }
 
     if (builderExits.length !== 0) {
@@ -597,6 +617,22 @@ export function serializeExecutionRequestsToBytes(fork: ForkName, executionReque
     }
   }
 
+  if (ForkSeq[fork] >= ForkSeq.izar) {
+    const {validatorDeposits, builderDeposits} = executionRequests as izar.ExecutionRequests;
+
+    if (validatorDeposits.length !== 0) {
+      result.push(
+        serializePrefixedRequests(ssz.izar.ValidatorDepositRequests, validatorDeposits, VALIDATOR_DEPOSIT_REQUEST_TYPE)
+      );
+    }
+
+    if (builderDeposits.length !== 0) {
+      result.push(
+        serializePrefixedRequests(ssz.izar.BuilderDepositRequests, builderDeposits, BUILDER_DEPOSIT_REQUEST_TYPE_IZAR)
+      );
+    }
+  }
+
   return result;
 }
 
@@ -606,19 +642,31 @@ export function serializeExecutionRequests(fork: ForkName, executionRequests: Ex
 
 export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized: Uint8Array[]): ExecutionRequests {
   const result: ExecutionRequests =
-    ForkSeq[fork] >= ForkSeq.heze
+    ForkSeq[fork] >= ForkSeq.izar
       ? {
           deposits: [],
           withdrawals: [],
           consolidations: [],
-          builderDeposits: [],
+          legacyBuilderDeposits: [],
           builderExits: [],
           validatorPqRegistrations: [],
           builderPqRegistrations: [],
+          validatorDeposits: [],
+          builderDeposits: [],
         }
-      : ForkSeq[fork] >= ForkSeq.gloas
-        ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
-        : {deposits: [], withdrawals: [], consolidations: []};
+      : ForkSeq[fork] >= ForkSeq.heze
+        ? {
+            deposits: [],
+            withdrawals: [],
+            consolidations: [],
+            builderDeposits: [],
+            builderExits: [],
+            validatorPqRegistrations: [],
+            builderPqRegistrations: [],
+          }
+        : ForkSeq[fork] >= ForkSeq.gloas
+          ? {deposits: [], withdrawals: [], consolidations: [], builderDeposits: [], builderExits: []}
+          : {deposits: [], withdrawals: [], consolidations: []};
 
   let prevRequestType: ExecutionRequestType | undefined;
 
@@ -664,7 +712,12 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
         if (ForkSeq[fork] < ForkSeq.gloas) {
           throw Error(`Builder deposit request is not supported pre-gloas fork=${fork}`);
         }
-        (result as gloas.ExecutionRequests).builderDeposits = ssz.gloas.BuilderDepositRequests.deserialize(requests);
+        if (ForkSeq[fork] >= ForkSeq.izar) {
+          (result as izar.ExecutionRequests).legacyBuilderDeposits =
+            ssz.izar.LegacyBuilderDepositRequests.deserialize(requests);
+        } else {
+          (result as gloas.ExecutionRequests).builderDeposits = ssz.gloas.BuilderDepositRequests.deserialize(requests);
+        }
         break;
       }
       case BUILDER_EXIT_REQUEST_TYPE: {
@@ -688,6 +741,20 @@ export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized
         }
         (result as heze.ExecutionRequests).builderPqRegistrations =
           ssz.heze.BuilderPQRegistrationRequests.deserialize(requests);
+        break;
+      }
+      case VALIDATOR_DEPOSIT_REQUEST_TYPE: {
+        if (ForkSeq[fork] < ForkSeq.izar) {
+          throw Error(`Validator deposit request is not supported pre-izar fork=${fork}`);
+        }
+        (result as izar.ExecutionRequests).validatorDeposits = ssz.izar.ValidatorDepositRequests.deserialize(requests);
+        break;
+      }
+      case BUILDER_DEPOSIT_REQUEST_TYPE_IZAR: {
+        if (ForkSeq[fork] < ForkSeq.izar) {
+          throw Error(`Builder deposit request of the new deposit contract is not supported pre-izar fork=${fork}`);
+        }
+        (result as izar.ExecutionRequests).builderDeposits = ssz.izar.BuilderDepositRequests.deserialize(requests);
         break;
       }
     }

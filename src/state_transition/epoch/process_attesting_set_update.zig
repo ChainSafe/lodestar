@@ -166,8 +166,8 @@ fn computeCoreIndicesAndUpdateChurn(
     return core;
 }
 
-/// `get_core_entry_churn_limit`, the exit churn limit of the current epoch's attesting set, with
-/// the effective balances this epoch transition has set.
+/// `get_core_entry_churn_limit`, a share of the stake of the current epoch's core, with the
+/// effective balances this epoch transition has set.
 fn coreEntryChurnLimit(
     allocator: Allocator,
     config: *const BeaconConfig,
@@ -178,11 +178,9 @@ fn coreEntryChurnLimit(
     var current = try attesting_set.readAttestingSet(allocator, state, current_epoch);
     defer current.deinit(allocator);
     var total_increments: u64 = 0;
-    for ([_][]const u64{ current.core, current.orbit }) |indices| {
-        for (indices) |index| {
-            if (index >= validators.len) return error.InvalidAttestingSetIndex;
-            total_increments += validators[@intCast(index)].effective_balance / preset.EFFECTIVE_BALANCE_INCREMENT;
-        }
+    for (current.core) |index| {
+        if (index >= validators.len) return error.InvalidAttestingSetIndex;
+        total_increments += validators[@intCast(index)].effective_balance / preset.EFFECTIVE_BALANCE_INCREMENT;
     }
-    return getBalanceChurnLimit(@max(1, total_increments), config.chain.CHURN_LIMIT_QUOTIENT_GLOAS, config.chain.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA);
+    return getBalanceChurnLimit(@max(1, total_increments), config.chain.CORE_ENTRY_CHURN_LIMIT_QUOTIENT, config.chain.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA);
 }

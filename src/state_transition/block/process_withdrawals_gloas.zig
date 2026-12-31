@@ -25,7 +25,10 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
     try pending_builders.commit();
     const pending_builders_len = try pending_builders.length();
     var pending_builder_it = pending_builders.iteratorReadonly(0);
-    for (0..@min(pending_builders_len, preset.MAX_WITHDRAWALS_PER_PAYLOAD - 1)) |_| {
+    // From Izar the limit leaves room for other withdrawals, refunds of legacy deposits could otherwise take nearly
+    // all of a payload
+    const builder_withdrawals_limit = if (comptime fork.gte(.izar)) preset.MAX_WITHDRAWALS_PER_PAYLOAD / 2 else preset.MAX_WITHDRAWALS_PER_PAYLOAD - 1;
+    for (0..@min(pending_builders_len, builder_withdrawals_limit)) |_| {
         const withdrawal = (try pending_builder_it.nextValue()).?;
         out.withdrawals.appendAssumeCapacity(.{
             .index = next_index,
@@ -85,7 +88,14 @@ pub fn getExpectedWithdrawals(comptime fork: ForkSeq, epoch_cache: *const EpochC
         errdefer Diagnostics.fallback(diag, "operation=builder_withdrawal_sweep builder_index={d} builder_count={d}", .{ index, builder_count });
         var builder: ForkTypes(fork).Builder.Type = undefined;
         try builders.getValue(index, &builder);
-        const balance = builder.balance -| try withdrawnSoFar(out.withdrawals.items, gloas.convertBuilderIndexToValidatorIndex(index));
+        // From Izar the sweep leaves the balance of the builder's pending payments, which the upgrade can exit a
+        // builder with and which do not always fit in one payload
+        const balance = if (comptime fork.lt(.izar))
+            builder.balance -| try withdrawnSoFar(out.withdrawals.items, gloas.convertBuilderIndexToValidatorIndex(index))
+        else if (builder.withdrawable_epoch <= epoch and builder.balance > 0)
+            builder.balance -| try gloas.getPendingBalanceToWithdrawForBuilder(fork, state, index)
+        else
+            0;
         if (builder.withdrawable_epoch <= epoch and balance > 0) {
             out.withdrawals.appendAssumeCapacity(.{
                 .index = next_index,
@@ -156,6 +166,10 @@ pub fn processWithdrawals(comptime fork: ForkSeq, state: *BeaconState(fork), res
         if (gloas.isBuilderIndex(withdrawal.validator_index)) {
             var builders = try state.inner.get("builders");
             const index = gloas.convertValidatorIndexToBuilderIndex(withdrawal.validator_index);
+            // The refund of a legacy deposit, which no builder funds
+            if (comptime fork.gte(.izar)) {
+                if (index == c.BUILDER_INDEX_DEPOSIT_REFUND) continue;
+            }
             errdefer if (diag) |d| {
                 const count: ?usize = builders.length() catch null;
                 Diagnostics.fallback(

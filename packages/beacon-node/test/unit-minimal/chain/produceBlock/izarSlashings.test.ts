@@ -13,8 +13,6 @@ import {
   ForkName,
   MAX_ATTESTATIONS_IZAR,
   MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
-  MAX_ATTESTER_SLASHINGS_IZAR,
-  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   MAX_EFFECTIVE_BALANCE,
   SLOTS_PER_EPOCH,
 } from "@lodestar/params";
@@ -66,7 +64,6 @@ function getConfig(izarForkEpoch: number) {
       GLOAS_FORK_EPOCH: 0,
       HEZE_FORK_EPOCH: 0,
       IZAR_FORK_EPOCH: izarForkEpoch,
-      ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
     },
     Buffer.alloc(32)
   );
@@ -140,11 +137,10 @@ describe("selection of the slashings of an Izar block", () => {
     return [attesterSlashings as unknown as izar.AttesterSlashing[], proposerSlashings];
   }
 
-  it("keeps the shared indices that no other slashing covers, with their signatures", () => {
+  it("keeps the shared indices that are still slashable, with their signatures", () => {
     const pool = new OpPool(config);
     insertProposerSlashing(pool, ssz.izar.ProposerSlashing.defaultValue(), 4);
     insertAttesterSlashing(pool, getAttesterSlashing([1, 2, 3, 4, 5, 7], [2, 3, 4, 5, 6, 7]));
-    insertAttesterSlashing(pool, getAttesterSlashing([5, 7], [5, 7]));
     insertAttesterSlashing(pool, getAttesterSlashing([7, 8], [7, 8, 9]));
     // Izar blocks have no voluntary exits
     pool.insertVoluntaryExit(ssz.phase0.SignedVoluntaryExit.defaultValue());
@@ -152,34 +148,7 @@ describe("selection of the slashings of an Izar block", () => {
     // Validator 3 is slashed already
     const [attesterSlashings, proposerSlashings] = select(pool, getState([3]));
     expect(proposerSlashings.map(({signedHeader1}) => signedHeader1.message.proposerIndex)).toEqual([4]);
-    expect(attesterSlashings).toEqual([getAttesterSlashing([2, 5, 7], [2, 5, 7]), getAttesterSlashing([8], [8])]);
-  });
-
-  it("splits a slashing at the signature limit and leaves the rest to a later block", () => {
-    const maxIndices = MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK / 2;
-    const first = range(0, maxIndices - 5);
-    const second = range(maxIndices - 5, 2 * maxIndices - 5);
-    const pool = new OpPool(config);
-    insertAttesterSlashing(pool, getAttesterSlashing(first, first));
-    insertAttesterSlashing(pool, getAttesterSlashing(second, second));
-
-    const [attesterSlashings] = select(pool, getState());
-    expect(attesterSlashings).toEqual([
-      getAttesterSlashing(first, first),
-      getAttesterSlashing(second.slice(0, 5), second.slice(0, 5)),
-    ]);
-    expect(getSignatureCount(attesterSlashings)).toBe(MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK);
-
-    const [later] = select(pool, getState([...first, ...second.slice(0, 5)]));
-    expect(later).toEqual([getAttesterSlashing(second.slice(5), second.slice(5))]);
-  });
-
-  it("fills a block with slashings of one validator each", () => {
-    const pool = new OpPool(config);
-    for (const index of range(0, MAX_ATTESTER_SLASHINGS_IZAR + 1)) {
-      insertAttesterSlashing(pool, getAttesterSlashing([index], [index]));
-    }
-    expect(select(pool, getState())[0]).toHaveLength(MAX_ATTESTER_SLASHINGS_IZAR);
+    expect(attesterSlashings).toEqual([getAttesterSlashing([2, 5, 7], [2, 5, 7])]);
   });
 
   it("does not select slashings with BLS signatures from before the upgrade", () => {
@@ -369,7 +338,7 @@ describe("Izar block with pooled slashings", () => {
     return {chain, state, addAttestations, addProposerSlashing, addAttesterSlashing, produceBody, applyBlock};
   }
 
-  it("slashes the validators and leaves the other signatures to a full attestation pool", async () => {
+  it("slashes the validators without taking signatures from the attestations", async () => {
     const {chain, state, addAttestations, addProposerSlashing, addAttesterSlashing, produceBody, applyBlock} =
       await getFixture();
     for (const slot of attestationSlots) {
@@ -379,25 +348,20 @@ describe("Izar block with pooled slashings", () => {
       body.attestations.reduce((count, {signature}) => count + signature.length, 0);
     expect(getAttestationSignatureCount(await produceBody())).toBe(MAX_ATTESTATION_SIGNATURES_PER_BLOCK);
 
-    // The first attester slashing names the proposer of the block and the validator of the proposer slashing. Without that
-    // validator and those named twice, the attester slashings have one validator more than a block can include
-    const maxIndices = MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK / 2;
+    // The attester slashing names the proposer of the block and the validator of the proposer slashing
     expect(state.getBeaconProposer(blockSlot)).toBe(0);
     await addProposerSlashing(3);
-    await addAttesterSlashing(range(0, maxIndices - 2), [maxIndices + 5]);
-    await addAttesterSlashing(range(maxIndices - 4, maxIndices + 2), []);
+    await addAttesterSlashing(range(0, 6), [11]);
 
     const body = await produceBody();
     expect(body.proposerSlashings).toHaveLength(1);
-    expect(body.attesterSlashings).toHaveLength(2);
-    expect(getSignatureCount(body.attesterSlashings)).toBe(MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK);
-    expect(getAttestationSignatureCount(body)).toBe(
-      MAX_ATTESTATION_SIGNATURES_PER_BLOCK - MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
-    );
+    expect(body.attesterSlashings).toHaveLength(1);
+    expect(getSignatureCount(body.attesterSlashings)).toBe(10);
+    expect(getAttestationSignatureCount(body)).toBe(MAX_ATTESTATION_SIGNATURES_PER_BLOCK);
 
     const {post} = await applyBlock(body);
     const slashed = range(0, validatorCount).filter((index) => post.getValidator(index).slashed);
-    expect(slashed).toEqual(range(0, maxIndices + 1));
+    expect(slashed).toEqual(range(0, 6));
 
     chain.opts.disableProposerSlashings = true;
     expect((await produceBody()).proposerSlashings).toHaveLength(0);

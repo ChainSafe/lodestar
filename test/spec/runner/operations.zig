@@ -238,11 +238,9 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                     try state_transition.processDeposit(fork, io, config, epoch_cache, state, &self.op, diag);
                 },
                 .deposit_request => {
-                    if (comptime fork.gte(.izar)) {
-                        try state_transition.processDepositRequestIzar(state, &self.op);
-                    } else {
-                        try state_transition.processDepositRequest(fork, state, &self.op);
-                    }
+                    // Izar refunds the deposit requests of a parent payload and has no vectors of its own for them
+                    if (comptime fork.gte(.izar)) return error.InvalidAtFork;
+                    try state_transition.processDepositRequest(fork, state, &self.op);
                 },
                 .execution_payload => {
                     const config = cached_state.config;

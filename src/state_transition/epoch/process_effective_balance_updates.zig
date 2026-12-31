@@ -184,6 +184,9 @@ pub fn processEffectiveBalanceUpdates(
         var members = izar.attesting_next.iterator(.{});
         while (members.next()) |i| attesting_total += effective_balance_increments[i];
         next_epoch_total_active_balance_by_increment = attesting_total;
+        var core_total: u64 = 0;
+        for (izar.core_next) |index| core_total += effective_balance_increments[@intCast(index)];
+        cache.next_epoch_total_core_balance_by_increment = @max(1, core_total);
     }
 
     cache.next_epoch_total_active_balance_by_increment = next_epoch_total_active_balance_by_increment;

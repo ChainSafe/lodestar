@@ -7,6 +7,7 @@ import {
   ForkPostElectra,
   ForkPostGloas,
   ForkPostHeze,
+  ForkPostIzar,
   ForkPreGloas,
   ForkPreIzar,
 } from "@lodestar/params";
@@ -126,6 +127,12 @@ export function isHezeExecutionRequests(
   requests: ExecutionRequests<ForkPostGloas>
 ): requests is ExecutionRequests<ForkPostHeze> {
   return (requests as ExecutionRequests<ForkPostHeze>).validatorPqRegistrations !== undefined;
+}
+
+export function isIzarExecutionRequests(
+  requests: ExecutionRequests<ForkPostGloas>
+): requests is ExecutionRequests<ForkPostIzar> {
+  return (requests as ExecutionRequests<ForkPostIzar>).legacyBuilderDeposits !== undefined;
 }
 
 export function isGloasDataColumnSidecar(sidecar: DataColumnSidecar): sidecar is DataColumnSidecar<ForkPostGloas> {

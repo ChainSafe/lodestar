@@ -11,7 +11,7 @@ import {
   SLOTS_PER_EPOCH,
 } from "@lodestar/params";
 import {IBeaconStateView, computeEpochAtSlot, getBeaconCommittee, isStatePostAltair} from "@lodestar/state-transition";
-import {Attestation, AttesterSlashing, RootHex, SingleAttestation, Slot, ValidatorIndex, phase0} from "@lodestar/types";
+import {Attestation, RootHex, SingleAttestation, Slot, ValidatorIndex, phase0} from "@lodestar/types";
 import {byteArrayEquals} from "@lodestar/utils";
 import {getValidateAttestationDataFn} from "./aggregatedAttestationPool.js";
 import {InsertOutcome} from "./types.js";
@@ -28,7 +28,6 @@ const TIMELY_SOURCE_INCLUSION_DELAY = Math.floor(Math.sqrt(SLOTS_PER_EPOCH));
  * `stoppedEarly` when the signature or attestation limit left candidates of the pool unexamined.
  */
 export type IzarPackingBudget = {
-  slashingSignatures: number;
   signatureBudget: number;
   orbitBudget: number;
   eligibleCore: number;
@@ -111,16 +110,9 @@ export class IzarAttestationPool {
     config: Pick<ChainConfig, "IZAR_FORK_EPOCH">,
     forkChoice: IForkChoice,
     state: IBeaconStateView,
-    attesterSlashings: AttesterSlashing<ForkPostIzar>[],
     packing?: IzarPackingBudget
   ): Attestation<ForkPostIzar>[] {
-    let slashingSignatures = 0;
-    for (const slashing of attesterSlashings) {
-      slashingSignatures +=
-        slashing.attestation1.attestingIndices.length + slashing.attestation2.attestingIndices.length;
-    }
-    if (packing) packing.slashingSignatures = slashingSignatures;
-    let signatureBudget = Math.max(0, MAX_ATTESTATION_SIGNATURES_PER_BLOCK - slashingSignatures);
+    let signatureBudget = MAX_ATTESTATION_SIGNATURES_PER_BLOCK;
     let orbitBudget = MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK;
 
     const stateSlot = state.slot;

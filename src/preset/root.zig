@@ -17,6 +17,8 @@ pub const KZG_COMMITMENTS_SUBTREE_INDEX = KZG_COMMITMENTS_GINDEX - std.math.pow(
 
 // Misc
 pub const GENESIS_EPOCH = 0;
+/// Most validators that an epoch transition of any fork adds to the registry
+pub const MAX_VALIDATORS_ADDED_PER_EPOCH = @max(preset.MAX_PENDING_DEPOSITS_PER_EPOCH, preset.MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR);
 
 test {
     testing.refAllDecls(@This());

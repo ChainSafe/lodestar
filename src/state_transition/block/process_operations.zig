@@ -188,23 +188,16 @@ pub fn processOperations(
     }
 }
 
-/// `has_valid_signature_counts`: a block carries no more attestation signatures,
-/// counting those of its attester slashings, and no more attester slashing signatures than a
-/// block can. Block processing and the `beacon_block` gossip topic both check it.
+/// `has_valid_signature_counts`: a block carries no more attestation signatures than a block can.
+/// Block processing and the `beacon_block` gossip topic both check it.
 pub fn hasValidSignatureCounts(body: *const ForkTypes(.izar).BeaconBlockBody.Type) bool {
-    const slashing_count = attesterSlashingSignatureCount(body);
-    var attestation_count: u64 = slashing_count;
-    for (body.attestations.items) |*attestation| {
-        attestation_count += setBitCount(&attestation.aggregation_bits);
-    }
-    return attestation_count <= preset.MAX_ATTESTATION_SIGNATURES_PER_BLOCK and
-        slashing_count <= preset.MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK;
+    return attestationSignatureCount(body) <= preset.MAX_ATTESTATION_SIGNATURES_PER_BLOCK;
 }
 
-fn attesterSlashingSignatureCount(body: *const ForkTypes(.izar).BeaconBlockBody.Type) u64 {
+fn attestationSignatureCount(body: *const ForkTypes(.izar).BeaconBlockBody.Type) u64 {
     var count: u64 = 0;
-    for (body.attester_slashings.items) |*slashing| {
-        count += slashing.attestation_1.attesting_indices.items.len + slashing.attestation_2.attesting_indices.items.len;
+    for (body.attestations.items) |*attestation| {
+        count += setBitCount(&attestation.aggregation_bits);
     }
     return count;
 }
@@ -213,8 +206,8 @@ fn assertValidSignatureCounts(body: *const ForkTypes(.izar).BeaconBlockBody.Type
     if (!hasValidSignatureCounts(body)) try Diagnostics.fail(
         diag,
         error.InvalidSignatureCounts,
-        "attester_slashing_signatures={d} max_attestation_signatures={d} max_attester_slashing_signatures={d}",
-        .{ attesterSlashingSignatureCount(body), preset.MAX_ATTESTATION_SIGNATURES_PER_BLOCK, preset.MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK },
+        "attestation_signatures={d} max_attestation_signatures={d}",
+        .{ attestationSignatureCount(body), preset.MAX_ATTESTATION_SIGNATURES_PER_BLOCK },
     );
 }
 

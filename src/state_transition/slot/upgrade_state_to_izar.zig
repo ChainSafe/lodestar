@@ -10,8 +10,9 @@
 //!    consolidation survives the upgrade.
 //! 3. A builder that has not initiated an exit takes the key of its registration, finalized or not. Every other
 //!    builder gets a key derived from its BLS public key and is exited, and its pending payments are settled.
-//! 4. Pending deposits follow their validator, the pending partial withdrawals of legacy validators are dropped, and
-//!    effective balances are updated.
+//! 4. Pending deposits are refunded as builder withdrawals behind the payments settled in 3, the pending partial
+//!    withdrawals of legacy validators are dropped, and effective balances are updated. The validator deposit queue
+//!    of Izar starts empty, with no accumulated deposit churn.
 //! 5. The exits take effect at once, unlike any exit before Izar, so the committees, the proposers and the
 //!    payload timeliness committees of the upgrade epoch and the next are computed again.
 const std = @import("std");
@@ -45,6 +46,10 @@ const isSweepThresholdInRange = validator_utils.isSweepThresholdInRange;
 const getWithdrawalAddress = validator_utils.getWithdrawalAddress;
 const hasWithdrawalAddress = validator_utils.hasWithdrawalAddress;
 const izar = @import("../utils/izar.zig");
+const hasCompoundingWithdrawalCredential = @import("../utils/electra.zig").hasCompoundingWithdrawalCredential;
+const hasExecutionWithdrawalCredential = @import("../utils/electra.zig").hasExecutionWithdrawalCredential;
+const hasEth1WithdrawalCredential = @import("../utils/capella.zig").hasEth1WithdrawalCredential;
+const queueLegacyDepositRefund = @import("../block/process_deposit_request.zig").queueLegacyDepositRefund;
 const attesting_set = @import("../utils/attesting_set.zig");
 const seed_utils = @import("../utils/seed.zig");
 const getSeed = seed_utils.getSeed;
@@ -94,7 +99,8 @@ pub fn upgradeStateToIzar(
 
     try upgradeBuilders(allocator, io, heze_state, &state, epoch, builder_payment_quorum);
     observeStep(io, .builders, &step_started);
-    try upgradePendingDeposits(allocator, io, epoch_cache, heze_state, &state, upgraded_validators);
+    try refundLegacyDeposits(allocator, io, epoch_cache, heze_state, &state, validators.validators);
+    try state.setDepositBalanceToConsume(0);
     try validators.writePendingPartialWithdrawals(&state);
     try state.commit();
     observeStep(io, .pending_deposits, &step_started);
@@ -297,7 +303,12 @@ const ValidatorUpgrade = struct {
     fn fillRecord(self: *const ValidatorUpgrade, pre: *const Validator, validator: *ct.izar.Validator.Type, index: usize, legacy_withdrawable_epoch: Epoch) void {
         const max_effective_balance = self.max_effective_balances[index];
         validator.* = .{
-            .version = 0,
+            .version = if (hasCompoundingWithdrawalCredential(&pre.withdrawal_credentials))
+                c.COMPOUNDING_VALIDATOR_VERSION
+            else if (hasEth1WithdrawalCredential(&pre.withdrawal_credentials))
+                c.ETH1_VALIDATOR_VERSION
+            else
+                c.BLS_VALIDATOR_VERSION,
             .pubkey = undefined,
             .vrf_root = undefined,
             // A validator that still has BLS withdrawal credentials gets no address, its balance stays locked
@@ -312,6 +323,7 @@ const ValidatorUpgrade = struct {
         };
         if (self.registration_of[index] != no_registration) {
             const pq_data = &self.registrations[self.registration_of[index]].pq_data;
+            validator.version = c.PQ_VALIDATOR_VERSION;
             validator.pubkey = pq_data[0..40].*;
             validator.vrf_root = pq_data[40..80].*;
         } else {
@@ -441,32 +453,30 @@ fn upgradeBuilders(
     }
 }
 
-fn upgradePendingDeposits(
+/// `process_legacy_deposits`. Heze ignores the withdrawal credentials of a top-up, so its refund goes to the execution
+/// address of the validator, if it has one. `validators` are the records of the Heze state.
+fn refundLegacyDeposits(
     allocator: Allocator,
     io: std.Io,
     epoch_cache: *const EpochCache,
     heze_state: *BeaconState(.heze),
     state: *BeaconState(.izar),
-    validators: []const ct.izar.Validator.Type,
+    validators: []const *const Validator,
 ) !void {
     var pre_deposits_view = try heze_state.pendingDeposits();
     const pre_deposits = try pre_deposits_view.getAllReadonlyValues(allocator);
     defer allocator.free(pre_deposits);
 
-    var deposits: ct.izar.PendingDeposits.Type = try .initCapacity(allocator, pre_deposits.len);
-    defer deposits.deinit(allocator);
-    for (pre_deposits) |pre| {
-        var deposit = pre;
-        const validator_index = epoch_cache.pubkey_cache.get(io, pre.pubkey);
-        if (validator_index != null and validator_index.? < validators.len) {
-            deposit.pubkey = izar.padXmssPubkey(&validators[@intCast(validator_index.?)].pubkey);
-        } else if (!izar.isLegacyPubkey(&pre.pubkey)) {
-            // Not a valid deposit in Heze. It could create the validator that a deposit behind it is refunded through
-            continue;
+    for (pre_deposits) |*deposit| {
+        var credentials: *const [32]u8 = &deposit.withdrawal_credentials;
+        if (epoch_cache.pubkey_cache.get(io, deposit.pubkey)) |validator_index| {
+            if (validator_index < validators.len) {
+                const validator = validators[@intCast(validator_index)];
+                if (hasExecutionWithdrawalCredential(&validator.withdrawal_credentials)) credentials = &validator.withdrawal_credentials;
+            }
         }
-        deposits.appendAssumeCapacity(deposit);
+        try queueLegacyDepositRefund(state, credentials, deposit.amount);
     }
-    try state.inner.setValue("pending_deposits", &deposits);
 }
 
 fn resetProposerLookahead(

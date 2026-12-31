@@ -32,9 +32,9 @@ pub fn computeWeakSubjectivityPeriodCachedState(epoch_cache: *const EpochCache) 
     if (fork.gte(.gloas)) {
         return computeWeakSubjectivityPeriodFromConstituentsGloas(
             epoch_cache.total_active_balance_increments,
-            validator.getExitChurnLimit(epoch_cache),
-            validator.getActivationBalanceChurnLimit(epoch_cache),
-            validator.getConsolidationChurnLimitForFork(.gloas, epoch_cache),
+            validator.getExitChurnLimit(fork, epoch_cache),
+            validator.getActivationBalanceChurnLimit(fork, epoch_cache),
+            validator.getConsolidationChurnLimitForFork(fork, epoch_cache),
             config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY,
         );
     }

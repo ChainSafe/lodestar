@@ -45,21 +45,17 @@ pub const BLSToExecutionChanges = heze.BLSToExecutionChanges;
 pub const HistoricalSummary = heze.HistoricalSummary;
 pub const BlobIdentifier = heze.BlobIdentifier;
 pub const BlobKZGCommitments = heze.BlobKZGCommitments;
-pub const PendingDeposit = heze.PendingDeposit;
 pub const PendingPartialWithdrawal = heze.PendingPartialWithdrawal;
 pub const PendingConsolidation = heze.PendingConsolidation;
-pub const PendingDeposits = heze.PendingDeposits;
 pub const PendingPartialWithdrawals = heze.PendingPartialWithdrawals;
 pub const PendingConsolidations = heze.PendingConsolidations;
 pub const DepositRequest = heze.DepositRequest;
 pub const WithdrawalRequest = heze.WithdrawalRequest;
 pub const ConsolidationRequest = heze.ConsolidationRequest;
-pub const BuilderDepositRequest = heze.BuilderDepositRequest;
 pub const BuilderExitRequest = heze.BuilderExitRequest;
 pub const DepositRequests = heze.DepositRequests;
 pub const WithdrawalRequests = heze.WithdrawalRequests;
 pub const ConsolidationRequests = heze.ConsolidationRequests;
-pub const BuilderDepositRequests = heze.BuilderDepositRequests;
 pub const BuilderExitRequests = heze.BuilderExitRequests;
 pub const ValidatorPQRegistrationRequest = heze.ValidatorPQRegistrationRequest;
 pub const ValidatorPQRegistrationRequests = heze.ValidatorPQRegistrationRequests;
@@ -170,7 +166,7 @@ pub const AttesterSlashing = ssz.VariableContainerType(struct {
     attestation_1: IndexedAttestation,
     attestation_2: IndexedAttestation,
 });
-pub const AttesterSlashings = ssz.VariableProgressiveListType(AttesterSlashing, .{ .limit = preset.MAX_ATTESTER_SLASHINGS_IZAR });
+pub const AttesterSlashings = ssz.VariableProgressiveListType(AttesterSlashing, .{ .limit = preset.MAX_ATTESTER_SLASHINGS_ELECTRA });
 
 pub const Builder = ssz.FixedContainerType(struct {
     pubkey: XMSSPubkey,
@@ -212,9 +208,46 @@ pub const AttestingSet = ssz.VariableContainerType(struct {
 });
 pub const AttestingSets = ssz.VariableVectorType(AttestingSet, preset.ATTESTING_SET_EPOCHS);
 
+/// A builder deposit made through the deposit contract of before the upgrade, which is refunded
+pub const LegacyBuilderDepositRequest = heze.BuilderDepositRequest;
+pub const LegacyBuilderDepositRequests = ssz.FixedProgressiveListType(LegacyBuilderDepositRequest, .{ .limit = preset.MAX_LEGACY_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD });
+pub const BuilderDepositRequest = ssz.FixedContainerType(struct {
+    pubkey: XMSSPubkey,
+    execution_address: p.ExecutionAddress,
+    amount: p.Gwei,
+});
+pub const BuilderDepositRequests = ssz.FixedProgressiveListType(BuilderDepositRequest, .{ .limit = preset.MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD });
+pub const ValidatorDepositRequest = ssz.FixedContainerType(struct {
+    pubkey: XMSSPubkey,
+    vrf_root: VRFRoot,
+    execution_address: p.ExecutionAddress,
+    max_effective_balance: p.Gwei,
+    amount: p.Gwei,
+});
+pub const ValidatorDepositRequests = ssz.FixedProgressiveListType(ValidatorDepositRequest, .{ .limit = preset.MAX_VALIDATOR_DEPOSIT_REQUESTS_PER_PAYLOAD });
+pub const PendingValidatorDeposit = ssz.FixedContainerType(struct {
+    pubkey: XMSSPubkey,
+    vrf_root: VRFRoot,
+    execution_address: p.ExecutionAddress,
+    max_effective_balance: p.Gwei,
+    amount: p.Gwei,
+    slot: p.Slot,
+});
+pub const PendingValidatorDeposits = ssz.FixedProgressiveListType(PendingValidatorDeposit, .{});
+
 // The PQ registration request lists stay so that the first block after the upgrade can carry the
 // requests of a full parent from before it.
-pub const ExecutionRequests = heze.ExecutionRequests;
+pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
+    deposits: DepositRequests,
+    withdrawals: WithdrawalRequests,
+    consolidations: ConsolidationRequests,
+    legacy_builder_deposits: LegacyBuilderDepositRequests,
+    builder_exits: BuilderExitRequests,
+    validator_pq_registrations: ValidatorPQRegistrationRequests,
+    builder_pq_registrations: BuilderPQRegistrationRequests,
+    validator_deposits: ValidatorDepositRequests,
+    builder_deposits: BuilderDepositRequests,
+}, &@as([9]u1, @splat(1)));
 
 pub const NewPayloadRequest = ssz.VariableProgressiveContainerType(struct {
     execution_payload: ExecutionPayload,
@@ -260,7 +293,7 @@ pub const SignedBeaconBlock = ssz.VariableContainerType(struct {
     signature: XMSSSignature,
 });
 
-// Removed the sync committees (22, 23) and the
+// Removed the sync committees (22, 23), the pending deposits (34) and the
 // EIP-8483 registrations (46, 47)
 pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     genesis_time: p.Uint64,
@@ -291,7 +324,6 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     earliest_exit_epoch: p.Epoch,
     consolidation_balance_to_consume: p.Gwei,
     earliest_consolidation_epoch: p.Epoch,
-    pending_deposits: PendingDeposits,
     pending_partial_withdrawals: PendingPartialWithdrawals,
     pending_consolidations: PendingConsolidations,
     proposer_lookahead: ProposerLookahead,
@@ -305,4 +337,5 @@ pub const BeaconState = ssz.VariableProgressiveContainerType(struct {
     ptc_window: PtcWindow,
     attesting_sets: AttestingSets,
     core_entry_balance: p.Gwei,
-}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1 });
+    pending_validator_deposits: PendingValidatorDeposits,
+}, &.{ 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1 });

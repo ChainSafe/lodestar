@@ -1,5 +1,5 @@
 import {mainnetChainConfig, minimalChainConfig} from "@lodestar/config/configs";
-import {ACTIVE_PRESET, MAX_PENDING_DEPOSITS_PER_EPOCH, PresetName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ACTIVE_PRESET, MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR, PresetName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {describe, expect, it} from "vitest";
 import {
   type BalanceSource,
@@ -366,7 +366,7 @@ describe("ForkChoice", () => {
         ANCHOR,
         0,
         ANCHOR,
-        Uint32Array.from([VALIDATOR_COUNT + MAX_PENDING_DEPOSITS_PER_EPOCH]),
+        Uint32Array.from([VALIDATOR_COUNT + MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR]),
         false
       )
     ).toThrow("ValidatorIndexOutOfRange");

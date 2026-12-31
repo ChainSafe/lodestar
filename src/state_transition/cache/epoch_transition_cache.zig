@@ -9,6 +9,7 @@ const ValidatorIndex = types.primitive.ValidatorIndex.Type;
 const ForkSeq = @import("config").ForkSeq;
 const Epoch = types.primitive.Epoch.Type;
 const preset = @import("preset").preset;
+const MAX_VALIDATORS_ADDED_PER_EPOCH = @import("preset").MAX_VALIDATORS_ADDED_PER_EPOCH;
 const BeaconConfig = @import("config").BeaconConfig;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const AnyBeaconState = @import("fork_types").AnyBeaconState;
@@ -62,8 +63,8 @@ const min_activation_balance_increments: u16 = preset.MIN_ACTIVATION_BALANCE / p
 const EffectiveBalanceLimits = struct {
     /// An immutable view on the base array.
     base: []const u16,
-    /// Growth is bounded by `preset.MAX_PENDING_DEPOSITS_PER_EPOCH` = 16.
-    tail: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]u16 = undefined,
+    /// Growth is bounded by the pending deposits that an epoch transition processes.
+    tail: [MAX_VALIDATORS_ADDED_PER_EPOCH]u16 = undefined,
     tail_len: usize = 0,
 
     /// Appends the limit for a validator added during epoch processing.
@@ -347,7 +348,7 @@ const ReusedEpochTransitionCache = struct {
     validator_scratch: U64Array,
     penalties: U64Array,
     slashing_penalties: U64Array,
-    /// Spare MAX_PENDING_DEPOSITS_PER_EPOCH slots for the balances processPendingDeposits appends.
+    /// Spare MAX_VALIDATORS_ADDED_PER_EPOCH slots for the balances processPendingDeposits appends.
     balances_buffer: U64Array,
 
     /// Holds a ref into the node pool. Teardown this struct before the pool.
@@ -370,12 +371,12 @@ const ReusedEpochTransitionCache = struct {
         errdefer self.next_epoch_shuffling_active_validator_indices.deinit(allocator);
         self.index_scratch = try std.ArrayList(u32).initCapacity(
             allocator,
-            validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH,
+            validator_count + MAX_VALIDATORS_ADDED_PER_EPOCH,
         );
         errdefer self.index_scratch.deinit(allocator);
         self.chunk_counts = try UsizeArray.initCapacity(
             allocator,
-            validator_chunks.count(validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH),
+            validator_chunks.count(validator_count + MAX_VALIDATORS_ADDED_PER_EPOCH),
         );
         errdefer self.chunk_counts.deinit(allocator);
         self.effective_balance_limit_arr = .empty;
@@ -388,7 +389,7 @@ const ReusedEpochTransitionCache = struct {
         self.slashing_penalties = .empty;
         self.balances_buffer = try U64Array.initCapacity(
             allocator,
-            validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH,
+            validator_count + MAX_VALIDATORS_ADDED_PER_EPOCH,
         );
     }
 
@@ -400,17 +401,17 @@ const ReusedEpochTransitionCache = struct {
         try self.next_epoch_shuffling_active_validator_indices.resize(self.allocator, validator_count);
         try self.index_scratch.resize(
             self.allocator,
-            validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH,
+            validator_count + MAX_VALIDATORS_ADDED_PER_EPOCH,
         );
         try self.chunk_counts.resize(
             self.allocator,
-            validator_chunks.count(validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH),
+            validator_chunks.count(validator_count + MAX_VALIDATORS_ADDED_PER_EPOCH),
         );
         try self.validator_scratch.resize(self.allocator, validator_count);
         try self.penalties.resize(self.allocator, validator_count);
         try self.balances_buffer.resize(
             self.allocator,
-            validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH,
+            validator_count + MAX_VALIDATORS_ADDED_PER_EPOCH,
         );
     }
 
@@ -525,6 +526,9 @@ pub const EpochTransitionCache = struct {
     /// From Izar: the total active stake of the next epoch, all active validators, which the base
     /// reward follows. Updated in processEffectiveBalanceUpdates.
     next_epoch_total_active_stake_by_increment: u64,
+    /// From Izar: the stake of the next epoch's core, which its churn limits are shares of. Updated in
+    /// processEffectiveBalanceUpdates.
+    next_epoch_total_core_balance_by_increment: u64,
 
     pub fn appendEffectiveBalanceLimit(self: *EpochTransitionCache, limit: u64) void {
         self.effective_balance_limits.append(@intCast(limit / preset.EFFECTIVE_BALANCE_INCREMENT));
@@ -854,6 +858,7 @@ pub const EpochTransitionCache = struct {
             .balances = null,
             .izar = izar,
             .next_epoch_total_active_stake_by_increment = 0,
+            .next_epoch_total_core_balance_by_increment = 0,
         };
     }
 

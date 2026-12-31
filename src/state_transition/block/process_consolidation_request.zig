@@ -82,13 +82,6 @@ pub fn processConsolidationRequest(
         return;
     }
 
-    if (comptime fork.gte(.izar)) {
-        // The sweep would withdraw a larger excess at once
-        var balances = try state.balances();
-        const consolidated_balance = try balances.get(@intCast(source_index)) + try balances.get(@intCast(target_index));
-        if (consolidated_balance > getEffectiveBalanceLimit(fork, &target) + preset.EFFECTIVE_BALANCE_INCREMENT) return;
-    }
-
     // Verify the source and the target are active
     if (!(try isActiveValidatorView(source_validator, current_epoch)) or !(try isActiveValidatorView(target_validator, current_epoch))) {
         return;

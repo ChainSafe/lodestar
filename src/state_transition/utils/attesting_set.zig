@@ -77,6 +77,24 @@ pub fn attestingSetIndices(allocator: Allocator, state: *BeaconState(.izar), epo
     return set.sortedIndices(allocator);
 }
 
+/// `get_total_core_balance` in effective balance increments, at least 1: the stake of the core of
+/// `epoch` with the effective balances of `effective_balance_increments`.
+pub fn totalCoreBalanceIncrements(
+    allocator: Allocator,
+    state: *BeaconState(.izar),
+    epoch: u64,
+    effective_balance_increments: []const u16,
+) !u64 {
+    var set = try readAttestingSet(allocator, state, epoch);
+    defer set.deinit(allocator);
+    var total: u64 = 0;
+    for (set.core) |index| {
+        if (index >= effective_balance_increments.len) return error.InvalidAttestingSetIndex;
+        total += effective_balance_increments[@intCast(index)];
+    }
+    return @max(1, total);
+}
+
 /// `get_core_rank`, lowest first: higher effective balance first, ties broken by a per-epoch hash
 /// so tied validators rotate through the core.
 pub const CoreRank = struct {

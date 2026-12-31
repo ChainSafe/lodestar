@@ -343,8 +343,10 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     MAX_BUILDERS_PER_WITHDRAWALS_SWEEP: gloasForkRelevant,
     MIN_BUILDER_WITHDRAWABILITY_DELAY: gloasForkRelevant,
     UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: izarForkRelevant,
+    ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: izarForkRelevant,
     CORE_SIZE: izarForkRelevant,
     ORBIT_SIZE: izarForkRelevant,
+    CORE_ENTRY_CHURN_LIMIT_QUOTIENT: izarForkRelevant,
     GAS_LIMIT_SCHEDULE: false,
 
     // FastConfirmationRule
@@ -365,8 +367,9 @@ function getSpecCriticalParams(localConfig: ChainConfig): Record<keyof ConfigWit
     ATTESTING_SET_LIMIT: izarForkRelevant,
     MAX_ATTESTATIONS_IZAR: izarForkRelevant,
     MAX_ATTESTATION_SIGNATURES_PER_BLOCK: izarForkRelevant,
-    MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK: izarForkRelevant,
     MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK: izarForkRelevant,
-    MAX_ATTESTER_SLASHINGS_IZAR: izarForkRelevant,
+    MAX_LEGACY_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD: izarForkRelevant,
+    MAX_VALIDATOR_DEPOSIT_REQUESTS_PER_PAYLOAD: izarForkRelevant,
+    MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR: izarForkRelevant,
   };
 }

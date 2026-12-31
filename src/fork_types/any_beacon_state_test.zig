@@ -266,15 +266,19 @@ test "state lists preserve borrowed mutations and concrete roots across forks" {
                 try std.testing.expectError(error.InvalidAtFork, state.inactivityScores());
             }
 
-            if (comptime fork.gte(.electra)) {
+            // Izar replaces the pending deposits with the pending validator deposits
+            if (comptime fork.gte(.electra) and fork.lt(.izar)) {
                 try (try state.pendingDeposits()).pushValue(&ct.electra.PendingDeposit.default_value);
+                try std.testing.expectEqual(@as(usize, 1), try (try state.pendingDeposits()).length());
+            } else {
+                try std.testing.expectError(error.InvalidAtFork, state.pendingDeposits());
+            }
+            if (comptime fork.gte(.electra)) {
                 try (try state.pendingPartialWithdrawals()).pushValue(&ct.electra.PendingPartialWithdrawal.default_value);
                 try (try state.pendingConsolidations()).pushValue(&ct.electra.PendingConsolidation.default_value);
-                try std.testing.expectEqual(@as(usize, 1), try (try state.pendingDeposits()).length());
                 try std.testing.expectEqual(@as(usize, 1), try (try state.pendingPartialWithdrawals()).length());
                 try std.testing.expectEqual(@as(usize, 1), try (try state.pendingConsolidations()).length());
             } else {
-                try std.testing.expectError(error.InvalidAtFork, state.pendingDeposits());
                 try std.testing.expectError(error.InvalidAtFork, state.pendingPartialWithdrawals());
                 try std.testing.expectError(error.InvalidAtFork, state.pendingConsolidations());
             }

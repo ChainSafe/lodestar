@@ -32,9 +32,12 @@ pub const IzarEpochData = struct {
     prev_orbit_candidate_count: u64,
     /// Members of the next epoch's attesting set
     attesting_next: std.DynamicBitSetUnmanaged,
+    /// The next epoch's core, whose stake the churn limits of that epoch are shares of
+    core_next: []u64,
 
     pub fn deinit(self: *IzarEpochData, allocator: Allocator) void {
         allocator.free(self.prev_orbit);
+        allocator.free(self.core_next);
         self.attesting_next.deinit(allocator);
     }
 
@@ -114,6 +117,8 @@ pub const IzarEpochData = struct {
         }
 
         const prev_orbit = try allocator.dupe(u64, prev.orbit);
+        errdefer allocator.free(prev_orbit);
+        const core_next = try allocator.dupe(u64, next.core);
         return .{
             .prev_attesting_balance = @max(1, sumIncrements(effective_balance_increments, &prev)),
             .prev_attesting_set_empty = prev.core.len == 0 and prev.orbit.len == 0,
@@ -124,6 +129,7 @@ pub const IzarEpochData = struct {
             .prev_orbit = prev_orbit,
             .prev_orbit_candidate_count = prev.orbit_candidate_count,
             .attesting_next = attesting_next,
+            .core_next = core_next,
         };
     }
 };

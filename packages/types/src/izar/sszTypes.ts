@@ -11,10 +11,13 @@ import {
   ATTESTING_SET_EPOCHS,
   ATTESTING_SET_LIMIT,
   MAX_ATTESTATIONS_IZAR,
-  MAX_ATTESTER_SLASHINGS_IZAR,
+  MAX_ATTESTER_SLASHINGS_ELECTRA,
+  MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD,
   MAX_COMMITTEES_PER_SLOT,
+  MAX_LEGACY_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD,
   MAX_PROPOSER_SLASHINGS,
   MAX_VALIDATORS_PER_COMMITTEE,
+  MAX_VALIDATOR_DEPOSIT_REQUESTS_PER_PAYLOAD,
   MIN_SEED_LOOKAHEAD,
   PTC_SIZE_IZAR,
   SLOTS_PER_EPOCH,
@@ -32,7 +35,8 @@ import {ssz as primitiveSsz} from "../primitive/index.js";
 
 // biome-ignore lint/suspicious/noShadowRestrictedNames: We explicitly want `Boolean` name to be imported
 const {Boolean} = primitiveSsz;
-const {CommitteeIndex, Epoch, EpochInf, ExecutionAddress, Uint8, UintBn64, UintNum64, ValidatorIndex} = primitiveSsz;
+const {CommitteeIndex, Epoch, EpochInf, ExecutionAddress, Slot, Uint8, UintBn64, UintNum64, ValidatorIndex} =
+  primitiveSsz;
 
 function activeFields(count: number, gaps: number[] = []): boolean[] {
   return Array.from({length: count}, (_, index) => !gaps.includes(index));
@@ -161,7 +165,7 @@ export const AttesterSlashing = new ContainerType(
 
 export const AttesterSlashings = new ProgressiveListCompositeType(AttesterSlashing, {
   typeName: "AttesterSlashings",
-  limit: MAX_ATTESTER_SLASHINGS_IZAR,
+  limit: MAX_ATTESTER_SLASHINGS_ELECTRA,
 });
 
 export const Builder = new ContainerType(
@@ -226,9 +230,79 @@ export const AttestingSet = new ContainerType(
 
 export const AttestingSets = new VectorCompositeType(AttestingSet, ATTESTING_SET_EPOCHS);
 
+/** A builder deposit made through the deposit contract of before the upgrade, which is refunded */
+export const LegacyBuilderDepositRequest = gloasSsz.BuilderDepositRequest;
+
+export const LegacyBuilderDepositRequests = new ProgressiveListCompositeType(LegacyBuilderDepositRequest, {
+  typeName: "LegacyBuilderDepositRequests",
+  limit: MAX_LEGACY_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD,
+});
+
+export const BuilderDepositRequest = new ContainerType(
+  {
+    pubkey: XMSSPubkey,
+    executionAddress: ExecutionAddress,
+    amount: UintNum64,
+  },
+  {typeName: "BuilderDepositRequest", jsonCase: "eth2"}
+);
+
+export const BuilderDepositRequests = new ProgressiveListCompositeType(BuilderDepositRequest, {
+  typeName: "BuilderDepositRequests",
+  limit: MAX_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD,
+});
+
+export const ValidatorDepositRequest = new ContainerType(
+  {
+    pubkey: XMSSPubkey,
+    vrfRoot: VRFRoot,
+    executionAddress: ExecutionAddress,
+    maxEffectiveBalance: UintNum64,
+    amount: UintNum64,
+  },
+  {typeName: "ValidatorDepositRequest", jsonCase: "eth2"}
+);
+
+export const ValidatorDepositRequests = new ProgressiveListCompositeType(ValidatorDepositRequest, {
+  typeName: "ValidatorDepositRequests",
+  limit: MAX_VALIDATOR_DEPOSIT_REQUESTS_PER_PAYLOAD,
+});
+
+export const PendingValidatorDeposit = new ContainerType(
+  {
+    pubkey: XMSSPubkey,
+    vrfRoot: VRFRoot,
+    executionAddress: ExecutionAddress,
+    maxEffectiveBalance: UintNum64,
+    amount: UintNum64,
+    slot: Slot,
+  },
+  {typeName: "PendingValidatorDeposit", jsonCase: "eth2"}
+);
+
+export const PendingValidatorDeposits = new ProgressiveListCompositeType(PendingValidatorDeposit, {
+  typeName: "PendingValidatorDeposits",
+});
+
+const hezeExecutionRequestsFields = hezeSsz.ExecutionRequests.fields;
+
 // The PQ registration requests stay so the first block after the upgrade can carry those of a
 // full parent from before it
-export const ExecutionRequests = hezeSsz.ExecutionRequests;
+export const ExecutionRequests = new ProgressiveContainerType(
+  {
+    deposits: hezeExecutionRequestsFields.deposits,
+    withdrawals: hezeExecutionRequestsFields.withdrawals,
+    consolidations: hezeExecutionRequestsFields.consolidations,
+    legacyBuilderDeposits: LegacyBuilderDepositRequests,
+    builderExits: hezeExecutionRequestsFields.builderExits,
+    validatorPqRegistrations: hezeExecutionRequestsFields.validatorPqRegistrations,
+    builderPqRegistrations: hezeExecutionRequestsFields.builderPqRegistrations,
+    validatorDeposits: ValidatorDepositRequests,
+    builderDeposits: BuilderDepositRequests,
+  },
+  activeFields(9),
+  {typeName: "ExecutionRequests", jsonCase: "eth2"}
+);
 
 export const NewPayloadRequest = new ProgressiveContainerType(
   {
@@ -334,6 +408,7 @@ const {
   nextSyncCommittee: _nextSyncCommittee,
   validatorPqRegistrations: _validatorPqRegistrations,
   builderPqRegistrations: _builderPqRegistrations,
+  pendingDeposits: _pendingDeposits,
   ...hezeBeaconStateFields
 } = hezeSsz.BeaconState.fields;
 
@@ -345,9 +420,10 @@ export const BeaconState = new ProgressiveContainerType(
     ptcWindow: PayloadTimelinessCommitteeWindow,
     attestingSets: AttestingSets,
     coreEntryBalance: UintNum64,
+    pendingValidatorDeposits: PendingValidatorDeposits,
   },
-  // [Modified in Izar:EIP8390:EIP8530:EIP8558] gaps keep the surviving generalized indices stable
-  activeFields(50, [8, 9, 10, 22, 23, 28, 46, 47]),
+  // [Modified in Izar:EIP8390:EIP8394:EIP8530:EIP8558] gaps keep the surviving generalized indices stable
+  activeFields(51, [8, 9, 10, 22, 23, 28, 34, 46, 47]),
   {typeName: "BeaconState", jsonCase: "eth2"}
 );
 

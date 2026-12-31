@@ -259,19 +259,6 @@
         LIMIT = MAX_ATTESTER_SLASHINGS_ELECTRA
     </spec>
 
-- name: AttesterSlashings#izar
-  sources: []
-  spec: |
-    <spec container="AttesterSlashings" fork="izar" hash="aaf52940">
-    class AttesterSlashings(ProgressiveList[AttesterSlashing]):
-        """
-        The attester slashings included in a beacon block.
-        """
-
-        # [Modified in Izar:EIP8558]
-        LIMIT = MAX_ATTESTER_SLASHINGS_IZAR
-    </spec>
-
 - name: AttestingIndices#phase0
   sources:
     - file: packages/types/src/phase0/sszTypes.ts
@@ -1135,9 +1122,9 @@
 - name: BeaconState#izar
   sources: []
   spec: |
-    <spec container="BeaconState" fork="izar" hash="477a1597">
+    <spec container="BeaconState" fork="izar" hash="0806e2f6">
     class BeaconState(ProgressiveContainer):
-        ACTIVE_FIELDS = active_fields(width=50, gaps=(8, 9, 10, 22, 23, 28, 46, 47))
+        ACTIVE_FIELDS = active_fields(width=51, gaps=(8, 9, 10, 22, 23, 28, 34, 46, 47))
 
         genesis_time: Uint64
         genesis_validators_root: Root
@@ -1171,7 +1158,8 @@
         earliest_exit_epoch: Epoch
         consolidation_balance_to_consume: Gwei
         earliest_consolidation_epoch: Epoch
-        pending_deposits: PendingDeposits
+        # [Modified in Izar:EIP8394]
+        # Removed `pending_deposits`
         pending_partial_withdrawals: PendingPartialWithdrawals
         pending_consolidations: PendingConsolidations
         proposer_lookahead: ProposerLookahead
@@ -1191,6 +1179,8 @@
         attesting_sets: AttestingSets
         # [New in Izar:EIP8558]
         core_entry_balance: Gwei
+        # [New in Izar:EIP8394]
+        pending_validator_deposits: PendingValidatorDeposits
     </spec>
 
 - name: Blob#deneb
@@ -1349,14 +1339,17 @@
 - name: BuilderDepositRequest#izar
   sources: []
   spec: |
-    <spec container="BuilderDepositRequest" fork="izar" hash="a910d409">
+    <spec container="BuilderDepositRequest" fork="izar" hash="4e2633e4">
     class BuilderDepositRequest(Container):
-        # [Modified in Izar:EIP8530]
-        pubkey: Bytes48
-        withdrawal_credentials: Bytes32
+        # [Modified in Izar:EIP8394]
+        pubkey: XMSSPubkey
+        # [New in Izar:EIP8394]
+        execution_address: ExecutionAddress
+        # [Modified in Izar:EIP8394]
+        # Removed `withdrawal_credentials`
         amount: Gwei
-        # [Modified in Izar:EIP8530]
-        signature: Bytes96
+        # [Modified in Izar:EIP8394]
+        # Removed `signature`
     </spec>
 
 - name: BuilderDepositRequests#gloas
@@ -1921,20 +1914,6 @@
         index: Uint64
     </spec>
 
-- name: DepositRequest#izar
-  sources: []
-  spec: |
-    <spec container="DepositRequest" fork="izar" hash="a0ae383c">
-    class DepositRequest(Container):
-        # [Modified in Izar:EIP8530]
-        pubkey: Bytes48
-        withdrawal_credentials: Bytes32
-        amount: Gwei
-        # [Modified in Izar:EIP8530]
-        signature: Bytes96
-        index: Uint64
-    </spec>
-
 - name: DepositRequests#electra
   sources:
     - file: packages/types/src/electra/sszTypes.ts
@@ -2412,6 +2391,27 @@
         builder_pq_registrations: BuilderPQRegistrationRequests
     </spec>
 
+- name: ExecutionRequests#izar
+  sources: []
+  spec: |
+    <spec container="ExecutionRequests" fork="izar" hash="b4703923">
+    class ExecutionRequests(ProgressiveContainer):
+        ACTIVE_FIELDS = active_fields(width=9)
+
+        deposits: DepositRequests
+        withdrawals: WithdrawalRequests
+        consolidations: ConsolidationRequests
+        # [Modified in Izar:EIP8394]
+        legacy_builder_deposits: LegacyBuilderDepositRequests
+        builder_exits: BuilderExitRequests
+        validator_pq_registrations: ValidatorPQRegistrationRequests
+        builder_pq_registrations: BuilderPQRegistrationRequests
+        # [New in Izar:EIP8394]
+        validator_deposits: ValidatorDepositRequests
+        # [New in Izar:EIP8394]
+        builder_deposits: BuilderDepositRequests
+    </spec>
+
 - name: ExtraData#bellatrix
   sources:
     - file: packages/types/src/bellatrix/sszTypes.ts
@@ -2709,6 +2709,29 @@
         """
 
         LIMIT = MAX_BLOB_COMMITMENTS_PER_BLOCK
+    </spec>
+
+- name: LegacyBuilderDepositRequest#izar
+  sources: []
+  spec: |
+    <spec container="LegacyBuilderDepositRequest" fork="izar" hash="ad705df0">
+    class LegacyBuilderDepositRequest(Container):
+        pubkey: Bytes48
+        withdrawal_credentials: Bytes32
+        amount: Gwei
+        signature: Bytes96
+    </spec>
+
+- name: LegacyBuilderDepositRequests#izar
+  sources: []
+  spec: |
+    <spec container="LegacyBuilderDepositRequests" fork="izar" hash="02fbad0e">
+    class LegacyBuilderDepositRequests(ProgressiveList[LegacyBuilderDepositRequest]):
+        """
+        The legacy builder deposit requests pertaining to a single execution payload.
+        """
+
+        LIMIT = MAX_LEGACY_BUILDER_DEPOSIT_REQUESTS_PER_PAYLOAD
     </spec>
 
 - name: LightClientBootstrap#altair
@@ -3292,20 +3315,6 @@
         slot: Slot
     </spec>
 
-- name: PendingDeposit#izar
-  sources: []
-  spec: |
-    <spec container="PendingDeposit" fork="izar" hash="06ca58d6">
-    class PendingDeposit(Container):
-        # [Modified in Izar:EIP8530]
-        pubkey: Bytes48
-        withdrawal_credentials: Bytes32
-        amount: Gwei
-        # [Modified in Izar:EIP8530]
-        signature: Bytes96
-        slot: Slot
-    </spec>
-
 - name: PendingDeposits#electra
   sources:
     - file: packages/types/src/electra/sszTypes.ts
@@ -3373,6 +3382,29 @@
         """
 
         # [Modified in Gloas:EIP7688]
+        LIMIT = None
+    </spec>
+
+- name: PendingValidatorDeposit#izar
+  sources: []
+  spec: |
+    <spec container="PendingValidatorDeposit" fork="izar" hash="448105ce">
+    class PendingValidatorDeposit(Container):
+        pubkey: XMSSPubkey
+        vrf_root: VRFRoot
+        execution_address: ExecutionAddress
+        max_effective_balance: Gwei
+        amount: Gwei
+        slot: Slot
+    </spec>
+
+- name: PendingValidatorDeposits#izar
+  sources: []
+  spec: |
+    <spec container="PendingValidatorDeposits" fork="izar" hash="512fe586">
+    class PendingValidatorDeposits(ProgressiveList[PendingValidatorDeposit]):
+        """Validator deposit requests awaiting epoch processing."""
+
         LIMIT = None
     </spec>
 
@@ -4010,6 +4042,30 @@
         activation_epoch: Epoch
         exit_epoch: Epoch
         withdrawable_epoch: Epoch
+    </spec>
+
+- name: ValidatorDepositRequest#izar
+  sources: []
+  spec: |
+    <spec container="ValidatorDepositRequest" fork="izar" hash="ec870e26">
+    class ValidatorDepositRequest(Container):
+        pubkey: XMSSPubkey
+        vrf_root: VRFRoot
+        execution_address: ExecutionAddress
+        max_effective_balance: Gwei
+        amount: Gwei
+    </spec>
+
+- name: ValidatorDepositRequests#izar
+  sources: []
+  spec: |
+    <spec container="ValidatorDepositRequests" fork="izar" hash="ff0c02a3">
+    class ValidatorDepositRequests(ProgressiveList[ValidatorDepositRequest]):
+        """
+        The validator deposit requests pertaining to a single execution payload.
+        """
+
+        LIMIT = MAX_VALIDATOR_DEPOSIT_REQUESTS_PER_PAYLOAD
     </spec>
 
 - name: ValidatorPQRegistration#heze

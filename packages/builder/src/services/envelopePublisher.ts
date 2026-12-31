@@ -1,5 +1,10 @@
 import {type ApiClient, routes} from "@lodestar/api";
-import {type BuilderIndex, type RootHex, type SignedExecutionPayloadEnvelope} from "@lodestar/types";
+import {
+  type BuilderIndex,
+  type RootHex,
+  type SignedExecutionPayloadEnvelope,
+  type SignedExecutionPayloadEnvelopeContents,
+} from "@lodestar/types";
 import {LodestarError, defer, toRootHex} from "@lodestar/utils";
 import type {BidIdentity, BidLedger} from "./bidLedger.js";
 import type {BuilderSigner} from "./builderSigner.js";
@@ -156,7 +161,7 @@ export class EnvelopePublisher {
           signedExecutionPayloadEnvelope: signedEnvelope,
           kzgProofs: contents.kzgProofs,
           blobs: contents.blobs,
-        },
+        } as SignedExecutionPayloadEnvelopeContents,
         broadcastValidation: routes.beacon.BroadcastValidation.gossip,
       },
       {signal, timeoutMs}

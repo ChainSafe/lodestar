@@ -102,6 +102,24 @@ test "getBalanceChurnLimit" {
     try std.testing.expectEqual(expected_small, small_result);
 }
 
+test "churn limits from Izar are shares of the stake of the core" {
+    const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
+    var epoch_cache: EpochCache = undefined;
+    epoch_cache.config = &@import("config").mainnet.config;
+    epoch_cache.total_core_balance_increments = 8_388_608;
+    epoch_cache.total_active_balance_increments = 16_777_216;
+    const increment = preset.EFFECTIVE_BALANCE_INCREMENT;
+
+    try std.testing.expectEqual(256 * increment, validator_mod.getExitChurnLimit(.izar, &epoch_cache));
+    // No fixed maximum
+    try std.testing.expectEqual(4096 * increment, validator_mod.getActivationBalanceChurnLimit(.izar, &epoch_cache));
+    try std.testing.expectEqual(128 * increment, validator_mod.getConsolidationChurnLimitForFork(.izar, &epoch_cache));
+
+    try std.testing.expectEqual(512 * increment, validator_mod.getExitChurnLimit(.gloas, &epoch_cache));
+    try std.testing.expectEqual(256 * increment, validator_mod.getActivationBalanceChurnLimit(.gloas, &epoch_cache));
+    try std.testing.expectEqual(256 * increment, validator_mod.getConsolidationChurnLimitForFork(.gloas, &epoch_cache));
+}
+
 test "getMaxEffectiveBalance" {
     // ETH1 withdrawal credentials → MIN_ACTIVATION_BALANCE
     var eth1_creds: WithdrawalCredentials = [_]u8{0x01} ++ @as([31]u8, @splat(0));

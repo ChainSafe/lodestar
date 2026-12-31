@@ -5,7 +5,6 @@ import {
   ForkName,
   ForkPostIzar,
   MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
-  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   MIN_SEED_LOOKAHEAD,
   isForkPostBellatrix,
   isForkPostDeneb,
@@ -144,8 +143,7 @@ export async function validateGossipBlock(
     });
   }
 
-  // [REJECT] Each attestation has one signature for each set aggregation bit, and each attester slashing has one
-  // signature for each attesting index
+  // [REJECT] Each attestation has one signature for each set aggregation bit
   if (isForkPostIzar(fork) && !hasOneSignaturePerAttester((block as BeaconBlock<ForkPostIzar>).body)) {
     throw new BlockGossipError(GossipAction.REJECT, {
       code: BlockErrorCode.WRONG_SIGNATURE_COUNT,
@@ -391,21 +389,14 @@ export async function validateGossipBlock(
 
 /**
  * `has_valid_signature_counts`: no SSZ type bounds the signatures of a block, so a block carries
- * no more attestation signatures, and no more attester slashing signatures, than a block can.
+ * no more attestation signatures than a block can.
  */
 export function hasValidSignatureCounts(body: BeaconBlockBody<ForkPostIzar>): boolean {
-  let attesterSlashingSignatureCount = 0;
-  for (const {attestation1, attestation2} of body.attesterSlashings) {
-    attesterSlashingSignatureCount += attestation1.attestingIndices.length + attestation2.attestingIndices.length;
-  }
-  let attestationSignatureCount = attesterSlashingSignatureCount;
+  let attestationSignatureCount = 0;
   for (const attestation of body.attestations) {
     attestationSignatureCount += attestation.aggregationBits.getTrueBitIndexes().length;
   }
-  return (
-    attestationSignatureCount <= MAX_ATTESTATION_SIGNATURES_PER_BLOCK &&
-    attesterSlashingSignatureCount <= MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK
-  );
+  return attestationSignatureCount <= MAX_ATTESTATION_SIGNATURES_PER_BLOCK;
 }
 
 /**
@@ -413,15 +404,8 @@ export function hasValidSignatureCounts(body: BeaconBlockBody<ForkPostIzar>): bo
  * number of signatures without this check.
  */
 export function hasOneSignaturePerAttester(body: BeaconBlockBody<ForkPostIzar>): boolean {
-  return (
-    body.attestations.every(
-      ({aggregationBits, signature}) => signature.length === aggregationBits.getTrueBitIndexes().length
-    ) &&
-    body.attesterSlashings.every(
-      ({attestation1, attestation2}) =>
-        attestation1.signature.length === attestation1.attestingIndices.length &&
-        attestation2.signature.length === attestation2.attestingIndices.length
-    )
+  return body.attestations.every(
+    ({aggregationBits, signature}) => signature.length === aggregationBits.getTrueBitIndexes().length
   );
 }
 

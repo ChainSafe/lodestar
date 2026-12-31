@@ -114,6 +114,9 @@ pub const EpochCache = struct {
 
     total_active_balance_increments: u64,
 
+    /// From Izar: the stake of the core of the current epoch, which the churn limits are shares of. 0 before
+    total_core_balance_increments: u64,
+
     churn_limit: u64,
 
     activation_churn_limit: u64,
@@ -254,6 +257,7 @@ pub const EpochCache = struct {
         const next_epoch = current_epoch + 1;
 
         var total_active_balance_increments: u64 = 0;
+        var total_core_balance_increments: u64 = 0;
         var exit_queue_epoch = computeActivationExitEpoch(current_epoch);
         var exit_queue_churn: u64 = 0;
 
@@ -341,6 +345,7 @@ pub const EpochCache = struct {
                 try list.appendSlice(allocator, indices);
             }
             for (current_active_indices_array_list.items) |index| total_active_balance_increments += effective_balance_increments.items[index];
+            total_core_balance_increments = try attesting_set.totalCoreBalanceIncrements(allocator, izar_state, current_epoch, effective_balance_increments.items);
         }
 
         // Spec: `EFFECTIVE_BALANCE_INCREMENT` Gwei minimum to avoid divisions by zero
@@ -552,6 +557,7 @@ pub const EpochCache = struct {
             .sync_proposer_reward = sync_proposer_reward,
             .base_reward_per_increment = base_reward_pre_increment,
             .total_active_balance_increments = total_active_balance_increments,
+            .total_core_balance_increments = total_core_balance_increments,
             .churn_limit = churn_limit,
             .activation_churn_limit = activation_churn_limit,
             .exit_queue_epoch = exit_queue_epoch,
@@ -613,6 +619,7 @@ pub const EpochCache = struct {
             .sync_proposer_reward = self.sync_proposer_reward,
             .base_reward_per_increment = self.base_reward_per_increment,
             .total_active_balance_increments = self.total_active_balance_increments,
+            .total_core_balance_increments = self.total_core_balance_increments,
             .churn_limit = self.churn_limit,
             .activation_churn_limit = self.activation_churn_limit,
             .exit_queue_epoch = self.exit_queue_epoch,
@@ -698,6 +705,7 @@ pub const EpochCache = struct {
         }
 
         self.total_active_balance_increments = @max(1, epoch_transition_cache.next_epoch_total_active_balance_by_increment);
+        self.total_core_balance_increments = epoch_transition_cache.next_epoch_total_core_balance_by_increment;
         if (upcoming_epoch >= self.config.chain.ALTAIR_FORK_EPOCH) {
             self.sync_participant_reward = computeSyncParticipantReward(self.total_active_balance_increments);
             const sync_participant_reward_f64: f64 = @floatFromInt(self.sync_participant_reward);
@@ -752,6 +760,7 @@ pub const EpochCache = struct {
                 try list.appendSlice(allocator, indices);
             }
             for (current_active_indices.items) |index| total_active_balance_increments += effective_balance_increments[index];
+            self.total_core_balance_increments = try attesting_set.totalCoreBalanceIncrements(allocator, state, self.epoch, effective_balance_increments[0..validators.len]);
         }
         const active_count = current_active_indices.items.len;
 

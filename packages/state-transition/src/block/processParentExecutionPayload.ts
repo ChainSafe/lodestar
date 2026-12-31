@@ -1,4 +1,4 @@
-import {ForkPostGloas, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {ForkPostGloas, ForkPostIzar, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconBlock, ExecutionRequests, isHezeExecutionRequests, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {CachedBeaconStateHeze, CachedBeaconStatePostGloas} from "../types.js";
@@ -12,6 +12,9 @@ import {processDepositRequest} from "./processDepositRequest.js";
 import {processValidatorPqRegistrationRequest} from "./processValidatorPqRegistrationRequest.js";
 import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
 
+/** The requests that this state transition processes, Izar runs on the native state transition only */
+type PreIzarExecutionRequests = ExecutionRequests<Exclude<ForkPostGloas, ForkPostIzar>>;
+
 /**
  * Process parent execution payload effects as the first step of processBlock.
  *
@@ -23,7 +26,7 @@ export function processParentExecutionPayload(
 ): void {
   const bid = block.body.signedExecutionPayloadBid.message;
   const parentBid = state.latestExecutionPayloadBid;
-  const requests = block.body.parentExecutionRequests;
+  const requests = block.body.parentExecutionRequests as PreIzarExecutionRequests;
 
   const isParentBlockFull = byteArrayEquals(bid.parentBlockHash, parentBid.blockHash);
   if (!isParentBlockFull) {
@@ -72,8 +75,9 @@ export function processParentExecutionPayload(
  */
 export function applyParentExecutionPayload(
   state: CachedBeaconStatePostGloas,
-  requests: ExecutionRequests<ForkPostGloas>
+  executionRequests: ExecutionRequests<ForkPostGloas>
 ): void {
+  const requests = executionRequests as PreIzarExecutionRequests;
   const fork = state.config.getForkSeq(state.slot);
   const parentBid = state.latestExecutionPayloadBid;
   const parentSlot = state.latestBlockHeader.slot;
@@ -154,7 +158,7 @@ function settleBuilderPayment(state: CachedBeaconStatePostGloas, paymentIndex: n
   state.builderPendingPayments.set(paymentIndex, ssz.gloas.BuilderPendingPayment.defaultViewDU());
 }
 
-function assertEmptyExecutionRequests(requests: ExecutionRequests<ForkPostGloas>): void {
+function assertEmptyExecutionRequests(requests: PreIzarExecutionRequests): void {
   if (
     requests.deposits.length !== 0 ||
     requests.withdrawals.length !== 0 ||
