@@ -79,10 +79,17 @@ export function hasValidatorPubkey(pubkeyCache: PubkeyCache, index: ValidatorInd
 /**
  * Whether validator `index` signs with an XMSS key at `fork` but the cache only has its BLS key. The Izar upgrade loads
  * the XMSS keys, and a node that is behind at the fork receives Izar blocks before it runs the upgrade. The upgrade can
- * also exit a validator on one branch only, so the cache has no key of it until the node runs the upgrade of the other
+ * also exit a validator on one branch only, so the cache has no key of it until the node runs the upgrade of the other.
+ * Once the Izar fork epoch is finalized, a validator without a key exited on all branches and cannot sign anymore
  */
-export function isXmssPubkeyNotLoaded(pubkeyCache: PubkeyCache, fork: ForkName, index: ValidatorIndex): boolean {
-  return isForkPostIzar(fork) && index < pubkeyCache.size && pubkeyCache.getXmssPubkey(index) === undefined;
+export function isXmssPubkeyNotLoaded(chain: IBeaconChain, fork: ForkName, index: ValidatorIndex): boolean {
+  const {pubkeyCache} = chain;
+  return (
+    isForkPostIzar(fork) &&
+    index < pubkeyCache.size &&
+    pubkeyCache.getXmssPubkey(index) === undefined &&
+    !isIzarForkEpochFinalized(chain)
+  );
 }
 
 /**

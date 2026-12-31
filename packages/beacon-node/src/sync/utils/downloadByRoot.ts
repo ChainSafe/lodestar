@@ -334,7 +334,7 @@ export async function fetchAndValidateBlock({
   }
   // Not marked as verified, the block has not passed proposer or ancestry checks yet
   if (!chain.seenBlockInputCache.isVerifiedProposerSignature(slot, blockRootHex, block.signature)) {
-    if (isXmssPubkeyNotLoaded(chain.pubkeyCache, fork, proposerIndex)) {
+    if (isXmssPubkeyNotLoaded(chain, fork, proposerIndex)) {
       throw new DownloadByRootError({
         code: DownloadByRootErrorCode.PROPOSER_PUBKEY_NOT_LOADED,
         peer: prettyPrintPeerIdStr(peerIdStr),

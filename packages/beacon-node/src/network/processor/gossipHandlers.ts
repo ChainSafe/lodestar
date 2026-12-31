@@ -295,7 +295,7 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
             });
           }
           // The signature can not be checked yet, which is not the fault of the peer
-          if (isXmssPubkeyNotLoaded(chain.pubkeyCache, fork, proposerIndex)) {
+          if (isXmssPubkeyNotLoaded(chain, fork, proposerIndex)) {
             throw e;
           }
           await verifyBlockProposerSignature(chain, signedBlock, blockRootHex);

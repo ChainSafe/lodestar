@@ -1385,6 +1385,7 @@ describe("UnknownBlockSync", () => {
           getBlockHexAndBlockHash: (root: string) => (root === parentRootHex ? ({slot: 0} as ProtoBlock) : null),
           hasPayloadHexUnsafe: () => false,
           getFinalizedBlock: () => ({slot: finalizedSlot}) as ProtoBlock,
+          getFinalizedCheckpoint: () => ({epoch: computeEpochAtSlot(finalizedSlot)}) as CheckpointWithHex,
         } as unknown as IForkChoice,
         custodyConfig,
         processBlock,
@@ -1556,17 +1557,17 @@ describe("UnknownBlockSync", () => {
 
     it("imports the ancestors of an izar block if the XMSS key of its proposer is not loaded", async () => {
       const izarConfig = createBeaconConfig(
-        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
+        {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 1},
         Buffer.alloc(32, 0x01)
       );
       const peer = await getRandPeerIdStr();
       const key = await XmssSecretKey.generate(new Uint8Array(32), 0, 0);
       const parent = ssz.izar.SignedBeaconBlock.defaultValue();
-      parent.message.slot = 1;
+      parent.message.slot = SLOTS_PER_EPOCH;
       parent.message.parentRoot = parentRoot;
       parent.signature = await key.sign(xmssMessage(getBlockProposerSignatureSet(izarConfig, parent).signingRoot), 0);
       const block = ssz.izar.SignedBeaconBlock.defaultValue();
-      block.message.slot = 2;
+      block.message.slot = SLOTS_PER_EPOCH + 1;
       block.message.proposerIndex = 1;
       block.message.parentRoot = ssz.izar.BeaconBlock.hashTreeRoot(parent.message);
       const {svc, connect, emitter, processBlock, reportPeer, sendBeaconBlocksByRoot} = setupSignatureTest(
