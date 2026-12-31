@@ -90,14 +90,4 @@ describe("XmssLeafStore", () => {
     expect(await store.nextLeaf(pubkeyA, 0, 10)).toBe(2);
     expect(await store.nextLeaf(pubkeyB, 0, 10)).toBe(1);
   });
-
-  it("skips to the minimum leaf but never back", async () => {
-    await store.initialize(pubkeyA);
-    await prepareXmssLeafRecords(store, [pubkeyA, pubkeyB], true, 50);
-    expect(await store.nextLeaf(pubkeyA, 0, 100)).toBe(50);
-    expect(await store.nextLeaf(pubkeyB, 0, 100)).toBe(50);
-
-    await prepareXmssLeafRecords(store, [pubkeyA], false, 20);
-    expect(await store.nextLeaf(pubkeyA, 0, 100)).toBe(51);
-  });
 });

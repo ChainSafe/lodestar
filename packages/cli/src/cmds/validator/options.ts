@@ -99,7 +99,6 @@ export type IValidatorCliArgs = AccountValidatorArgs &
     "pq.xmssCacheUrl"?: string;
     "pq.vrfStateUrl"?: string;
     "pq.initLeafRecords"?: boolean;
-    "pq.minLeaf"?: number;
     "pq.insecureInteropKeys"?: boolean;
 
     metrics?: boolean;
@@ -751,13 +750,6 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
     description:
       "Izar only. Create an XMSS leaf record for keys without one instead of refusing to start. Only for keys that never signed, a key that signed before would sign again at used leaves and expose them",
     type: "boolean",
-    group: "pq",
-  },
-
-  "pq.minLeaf": {
-    description:
-      "Izar only. First XMSS leaf the keys may sign at. For keys that signed on another network, set it above the last leaf used there. A leaf record that is further along is not changed",
-    type: "number",
     group: "pq",
   },
 

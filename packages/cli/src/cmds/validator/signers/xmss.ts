@@ -31,7 +31,7 @@ import {
 } from "@lodestar/validator";
 import {YargsError} from "../../../util/index.js";
 import {IValidatorCliArgs} from "../options.js";
-import {decryptErc8519Keystore, parseErc8519Keystore} from "./erc8519.js";
+import {decryptErc8519Keystore, logLifetimeToRange, parseErc8519Keystore} from "./erc8519.js";
 
 /** scrypt of the ERC-8519 parameters takes 256 MiB */
 const MAX_CONCURRENT_KEYSTORE_DECRYPTIONS = 4;
@@ -121,7 +121,7 @@ export async function getXmssSignersFromArgs(
   const sources =
     mnemonicFile !== undefined
       ? getMnemonicSources(mnemonicFile, args["pq.accounts"], config.DEPOSIT_CHAIN_ID)
-      : await getKeystoreSources(keystoresDir ?? "", args["pq.secretsDir"], config.DEPOSIT_CHAIN_ID);
+      : await getKeystoreSources(keystoresDir ?? "", args["pq.secretsDir"], config.DEPOSIT_CHAIN_ID, ranges);
   const files: XmssKeyFiles = {
     xmssCache: xmssCacheUrl !== undefined ? openPqKeyFile(xmssCacheUrl) : undefined,
     vrfState: vrfStateUrl !== undefined ? openPqKeyFile(vrfStateUrl) : undefined,
@@ -143,19 +143,20 @@ function getMnemonicSources(mnemonicFile: string, accounts: number[] | undefined
   }
   const seed = mnemonicToSeedSync(mnemonic);
   return Array.from(new Set(accounts)).map((account): XmssKeySource => {
-    const accountSeed = pqAccountSeed(seed, chainId, PQ_ROLE.validator, account);
+    const accountSeed = pqAccountSeed(seed, chainId, PQ_ROLE.validator, account, 0);
     return {name: `account ${account}`, xmssSeed: pqXmssSeed(accountSeed), vrfSeed: pqVrfSeed(accountSeed), account};
   });
 }
 
 /**
  * The ERC-8519 keystores `0x<xmss pubkey>.json` at the top level of `keystoresDir`, each with its password in
- * `0x<xmss pubkey>.txt` of `secretsDir`
+ * `0x<xmss pubkey>.txt` of `secretsDir`. Pruned keys must be over `ranges`, which the operator has to set.
  */
 async function getKeystoreSources(
   keystoresDir: string,
   secretsDir: string | undefined,
-  chainId: number
+  chainId: number,
+  ranges: XmssKeyRanges
 ): Promise<XmssKeySource[]> {
   if (secretsDir === undefined) {
     throw new YargsError("--pq.keystoresDir requires --pq.secretsDir");
@@ -169,19 +170,18 @@ async function getKeystoreSources(
     throw new YargsError(`No keystore in ${keystoresDir}`);
   }
 
-  const accountPathPrefix = `m/5326/3600/${chainId}/${PQ_ROLE.validator}/`;
   const keystores = files.map((file) => {
-    const {keystore, xmssPubkey} = parseErc8519Keystore(fs.readFileSync(path.join(keystoresDir, file), "utf8"));
-    const name = toHex(xmssPubkey);
+    const keystore = parseErc8519Keystore(fs.readFileSync(path.join(keystoresDir, file), "utf8"));
+    const name = toHex(keystore.xmssPubkey);
     if (file !== `${name}.json`) {
       throw new YargsError(`Keystore ${file} must be named ${name}.json`);
     }
-    // An empty path is a seed not derived with ERC-8517
-    const account = keystore.path.startsWith(accountPathPrefix) ? keystore.path.slice(accountPathPrefix.length) : null;
-    if (keystore.path !== "" && (account === null || !/^\d+$/.test(account) || Number(account) >= 2 ** 31)) {
-      throw new YargsError(`Keystore ${file} has path ${keystore.path}, not ${accountPathPrefix}<account>`);
+    if (keystore.chainId !== chainId) {
+      throw new YargsError(`Keystore ${file} is for chain ID ${keystore.chainId}, not ${chainId}`);
     }
-    return {name, keystore, xmssPubkey, account: account === null ? undefined : Number(account)};
+    assertKeyRange(file, "pq.xmssLeaves", logLifetimeToRange(keystore.xmssLogLifetime), ranges.xmssLeaves);
+    assertKeyRange(file, "pq.vrfSlots", logLifetimeToRange(keystore.vrfLogLifetime), ranges.vrfSlots);
+    return {name, keystore};
   });
 
   const sources: XmssKeySource[] = new Array(keystores.length);
@@ -189,16 +189,31 @@ async function getKeystoreSources(
   const worker = async (): Promise<void> => {
     while (next < keystores.length) {
       const index = next++;
-      const {name, keystore, xmssPubkey, account} = keystores[index];
+      const {name, keystore} = keystores[index];
       const password = fs.readFileSync(path.join(secretsDir, `${name}.txt`), "utf8").replace(/[\r\n]+$/, "");
       const accountSeed = await decryptErc8519Keystore(keystore, password).catch((e: Error) => {
         throw new YargsError(`Keystore ${name}.json: ${e.message}`);
       });
-      sources[index] = {name, xmssSeed: pqXmssSeed(accountSeed), vrfSeed: pqVrfSeed(accountSeed), xmssPubkey, account};
+      sources[index] = {
+        name,
+        xmssSeed: pqXmssSeed(accountSeed),
+        vrfSeed: pqVrfSeed(accountSeed),
+        xmssPubkey: keystore.xmssPubkey,
+        vrfRoot: keystore.vrfRoot,
+        account: keystore.account,
+      };
     }
   };
   await Promise.all(Array.from({length: Math.min(MAX_CONCURRENT_KEYSTORE_DECRYPTIONS, keystores.length)}, worker));
   return sources;
+}
+
+function assertKeyRange(file: string, flag: string, actual: XmssKeyRange, expected: XmssKeyRange): void {
+  if (actual.first !== expected.first || actual.last !== expected.last) {
+    throw new YargsError(
+      `Keystore ${file} is over ${actual.first}:${actual.last}, not --${flag} ${expected.first}:${expected.last}`
+    );
+  }
 }
 
 /**
@@ -209,23 +224,14 @@ export async function prepareXmssLeafRecordsFromArgs(
   signers: Signer[],
   {db, logger}: {db: LodestarValidatorDatabaseController; logger: Logger}
 ): Promise<void> {
-  const xmssKeys = signers.flatMap((signer) => (signer.type === SignerType.LocalXmss ? [signer.xmssKey] : []));
-  const minLeaf = args["pq.minLeaf"];
-  if (minLeaf !== undefined) {
-    if (!Number.isSafeInteger(minLeaf) || minLeaf < 1) {
-      throw new YargsError(`Invalid --pq.minLeaf ${minLeaf}, expected a positive integer`);
-    }
-    const lastLeaf = Math.min(...xmssKeys.map((xmssKey) => xmssKey.lastLeaf()));
-    if (minLeaf > lastLeaf) {
-      throw new YargsError(`--pq.minLeaf ${minLeaf} is above the last leaf ${lastLeaf} of the keys`);
-    }
-  }
+  const xmssPubkeys = signers.flatMap((signer) =>
+    signer.type === SignerType.LocalXmss ? [signer.xmssKey.publicKey()] : []
+  );
   try {
     const {initialized} = await prepareXmssLeafRecords(
       new XmssLeafStore(db),
-      xmssKeys.map((xmssKey) => xmssKey.publicKey()),
-      args["pq.initLeafRecords"] ?? false,
-      minLeaf
+      xmssPubkeys,
+      args["pq.initLeafRecords"] ?? false
     );
     if (initialized > 0) {
       logger.warn("Initialized XMSS leaf records, only safe for keys that never signed", {count: initialized});
