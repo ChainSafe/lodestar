@@ -2,7 +2,7 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {ChainForkConfig} from "@lodestar/config";
 import {Repository} from "@lodestar/db";
-import {ForkSeq, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkAll, ForkSeq, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
@@ -309,7 +309,7 @@ export function getLodestarApi({
     },
 
     async getAttesterSlashingsFromBlocks({signedBlocks}) {
-      const attestations = new Map<Epoch, Attestation[]>();
+      const attestations = new Map<Epoch, Attestation<ForkAll>[]>();
 
       for (const block of signedBlocks) {
         const attestationsOfABlock = block.message.body.attestations;
@@ -334,7 +334,7 @@ export function getLodestarApi({
         const stateView = state instanceof Uint8Array ? chain.getHeadState().loadOtherState(state) : state;
         const shuffling = stateView.getShufflingAtEpoch(epoch);
         for (const attestation of attestationsPerEpoch) {
-          indexedAttestations.push(getIndexedAttestation(shuffling, forkSeq, attestation));
+          indexedAttestations.push(getIndexedAttestation(shuffling, forkSeq, attestation as Attestation));
         }
       }
 

@@ -11,7 +11,7 @@ import {
   interopSecretKeys,
 } from "@lodestar/state-transition";
 import {StartedExternalSigner, getKeystoresStr, startExternalSigner} from "@lodestar/test-utils";
-import {ssz, sszTypesFor} from "@lodestar/types";
+import {BeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
 import {fromHex, toHex} from "@lodestar/utils";
 import {ISlashingProtection, Interchange, Signer, SignerType, ValidatorStore} from "../../src/index.js";
 import {IndicesService} from "../../src/services/indices.js";
@@ -89,7 +89,7 @@ describe("web3signer signature test", () => {
         throw Error(`block fork is ${blockSlotFork}`);
       }
 
-      await assertSameSignature("signBlock", pubkeyBytes, block, block.slot);
+      await assertSameSignature("signBlock", pubkeyBytes, block as BeaconBlock, block.slot);
     });
   }
 

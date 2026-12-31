@@ -84,7 +84,8 @@ export class EraReader {
   async readState(eraNumber?: number): Promise<BeaconState> {
     const serialized = await this.readSerializedState(eraNumber);
     const stateSlot = readSlotFromBeaconStateBytes(serialized);
-    return this.config.getForkTypes(stateSlot).BeaconState.deserialize(serialized);
+    // Era files hold no Izar states, whose JS types the readers do not take
+    return this.config.getForkTypes(stateSlot).BeaconState.deserialize(serialized) as BeaconState;
   }
 
   async readCompressedBlock(slot: Slot): Promise<Uint8Array | null> {
@@ -119,7 +120,7 @@ export class EraReader {
   async readBlock(slot: Slot): Promise<SignedBeaconBlock | null> {
     const serialized = await this.readSerializedBlock(slot);
     if (serialized === null) return null;
-    return this.config.getForkTypes(slot).SignedBeaconBlock.deserialize(serialized);
+    return this.config.getForkTypes(slot).SignedBeaconBlock.deserialize(serialized) as SignedBeaconBlock;
   }
 
   /**

@@ -1,6 +1,6 @@
 import {ChainForkConfig} from "@lodestar/config";
 import {IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
-import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkAll, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   ExecutionPayloadStatus,
@@ -56,7 +56,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
    * - reload state if needed in this flow
    */
   async getPreState(
-    block: BeaconBlock,
+    block: BeaconBlock<ForkAll>,
     opts: StateRegenerationOpts,
     regenCaller: RegenCaller
   ): Promise<IBeaconStateView> {
@@ -193,7 +193,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
     this.modules.metrics?.regenGetState.blockCount.observe({caller}, blockCount);
 
     const replaySlots = new Array<Slot>(blockCount);
-    const blockPromises = new Array<Promise<SignedBeaconBlock | null>>(blockCount);
+    const blockPromises = new Array<Promise<SignedBeaconBlock<ForkAll> | null>>(blockCount);
 
     const protoBlocksAsc = blocksToReplay.reverse();
     for (const [i, protoBlock] of protoBlocksAsc.entries()) {
@@ -211,7 +211,7 @@ export class StateRegenerator implements IStateRegeneratorInternal {
     const blockOrNulls = await Promise.all(blockPromises);
     loadBlocksTimer?.();
 
-    const blocksByRoot = new Map<RootHex, SignedBeaconBlock>();
+    const blocksByRoot = new Map<RootHex, SignedBeaconBlock<ForkAll>>();
     for (const [i, blockOrNull] of blockOrNulls.entries()) {
       // checking early here helps prevent unneccessary state transition below
       if (blockOrNull === null) {

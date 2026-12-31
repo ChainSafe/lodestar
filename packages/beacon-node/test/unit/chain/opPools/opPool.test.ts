@@ -6,6 +6,7 @@ import {SecretKey, aggregateSignatures} from "@lodestar/native/blst";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {BLS_WITHDRAWAL_PREFIX, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SIZE} from "@lodestar/params";
 import {
+  BeaconStateAllForks,
   BeaconStateView,
   ISignatureSet,
   assertValidAttesterSlashing,
@@ -14,7 +15,7 @@ import {
   getAttesterSlashingSignatureSets,
   getProposerSlashingSignatureSets,
 } from "@lodestar/state-transition";
-import {capella, phase0, ssz} from "@lodestar/types";
+import {SignedBeaconBlock, capella, phase0, ssz} from "@lodestar/types";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
 import {BlockType} from "../../../../src/chain/interface.js";
 import {OpPool} from "../../../../src/chain/opPools/opPool.js";
@@ -71,7 +72,7 @@ function makeState(
   beaconConfig = config,
   validatorOverrides: Partial<phase0.Validator> = {}
 ): BeaconStateView {
-  const state = beaconConfig.getForkTypes(slot).BeaconState.defaultViewDU();
+  const state = beaconConfig.getForkTypes(slot).BeaconState.defaultViewDU() as BeaconStateAllForks;
   state.slot = slot;
   const validators = generateState({}, config, true).validators.getAllReadonlyValues();
   validators[0] = {...validators[0], ...validatorOverrides};
@@ -725,7 +726,7 @@ describe("bls to execution changes on different branches", () => {
   }
 
   function pruneAll(pool: OpPool, headState: BeaconStateView): void {
-    const headBlock = beaconConfig.getForkTypes(headState.slot).SignedBeaconBlock.defaultValue();
+    const headBlock = beaconConfig.getForkTypes(headState.slot).SignedBeaconBlock.defaultValue() as SignedBeaconBlock;
     headBlock.message.slot = headState.slot;
     pool.pruneAll(headBlock, headState, null);
   }
@@ -761,7 +762,7 @@ describe("prune voluntary exits", () => {
   }
 
   function pruneAll(pool: OpPool, headState: BeaconStateView, finalizedState: BeaconStateView | Uint8Array): void {
-    const headBlock = beaconConfig.getForkTypes(headState.slot).SignedBeaconBlock.defaultValue();
+    const headBlock = beaconConfig.getForkTypes(headState.slot).SignedBeaconBlock.defaultValue() as SignedBeaconBlock;
     headBlock.message.slot = headState.slot;
     pool.pruneAll(headBlock, headState, finalizedState);
   }

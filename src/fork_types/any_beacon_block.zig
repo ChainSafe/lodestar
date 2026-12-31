@@ -348,8 +348,10 @@ pub const AnySignedBeaconBlock = union(enum) {
         };
     }
 
-    pub fn signature(self: *const AnySignedBeaconBlock) *const ct.primitive.BLSSignature.Type {
+    /// The BLS signature of the block. Izar blocks carry an XMSS signature instead.
+    pub fn signature(self: *const AnySignedBeaconBlock) !*const ct.primitive.BLSSignature.Type {
         return switch (self.*) {
+            .full_izar => error.InvalidAtFork,
             inline else => |block| &block.signature,
         };
     }
