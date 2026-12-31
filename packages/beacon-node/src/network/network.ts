@@ -69,6 +69,7 @@ import {
   collectMaxResponseTyped,
   collectMaxResponseTypedWithBytes,
 } from "./reqresp/utils/collect.js";
+import {collectExecutionPayloadEnvelopes} from "./reqresp/utils/collectExecutionPayloadEnvelopes.js";
 import {collectSequentialBlocksInRange} from "./reqresp/utils/collectSequentialBlocksInRange.js";
 import {CommitteeSubscription} from "./subnets/index.js";
 import {isPublishDuplicateError, prettyPrintPeerIdStr} from "./util.js";
@@ -670,10 +671,10 @@ export class Network implements INetwork {
     peerId: PeerIdStr,
     request: gloas.ExecutionPayloadEnvelopesByRangeRequest
   ): Promise<gloas.SignedExecutionPayloadEnvelope[]> {
-    return collectMaxResponseTyped(
+    return collectExecutionPayloadEnvelopes(
+      this.config,
       this.sendReqRespRequest(peerId, ReqRespMethod.ExecutionPayloadEnvelopesByRange, [Version.V1], request),
       request.count,
-      responseSszTypeByMethod[ReqRespMethod.ExecutionPayloadEnvelopesByRange],
       undefined,
       () => this.reportInvalidResponse(peerId)
     );
@@ -683,10 +684,10 @@ export class Network implements INetwork {
     peerId: PeerIdStr,
     request: ExecutionPayloadEnvelopesByRootRequest
   ): Promise<gloas.SignedExecutionPayloadEnvelope[]> {
-    return collectMaxResponseTyped(
+    return collectExecutionPayloadEnvelopes(
+      this.config,
       this.sendReqRespRequest(peerId, ReqRespMethod.ExecutionPayloadEnvelopesByRoot, [Version.V1], request),
       request.length,
-      responseSszTypeByMethod[ReqRespMethod.ExecutionPayloadEnvelopesByRoot],
       this.chain.serializedCache,
       () => this.reportInvalidResponse(peerId)
     );
