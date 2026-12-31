@@ -237,8 +237,8 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
   // Render final options
   const options = beaconNodeOptions.getWithDefaults();
 
-  if (!options.chain.nativeStateTransition && config.IZAR_FORK_EPOCH !== Infinity) {
-    throw Error("Izar is not supported by the JS state transition, remove --chain.nativeStateTransition=false");
+  if (config.IZAR_FORK_EPOCH !== Infinity) {
+    throw Error("Izar is not supported yet, unset IZAR_FORK_EPOCH");
   }
 
   // Bids received up to the deadline plus the lag buffer must still have a chance to win the block

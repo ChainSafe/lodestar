@@ -14,7 +14,8 @@ import {RegenErrorType} from "./types.js";
 
 export type HistoricalStateTransitionMetrics = BeaconStateTransitionMetrics;
 
-export type HistoricalStateRegenMetrics = HistoricalStateTransitionMetrics & {
+export type HistoricalStateRegenMetrics = {
+  stateTransition: HistoricalStateTransitionMetrics | null;
   regenTime: Histogram;
   loadStateTime: Histogram;
   stateTransitionTime: Histogram;
@@ -169,9 +170,14 @@ export function createHistoricalStateTransitionMetrics(
   };
 }
 
-export function createHistoricalStateRegenMetrics(metricsRegister: RegistryMetricCreator): HistoricalStateRegenMetrics {
+export function createHistoricalStateRegenMetrics(
+  metricsRegister: RegistryMetricCreator,
+  opts: {includeStateTransitionMetrics: boolean}
+): HistoricalStateRegenMetrics {
   return {
-    ...createHistoricalStateTransitionMetrics(metricsRegister),
+    stateTransition: opts.includeStateTransitionMetrics
+      ? createHistoricalStateTransitionMetrics(metricsRegister)
+      : null,
     // historical state regen metrics
     regenTime: metricsRegister.histogram({
       name: "lodestar_historical_state_regen_time_seconds",

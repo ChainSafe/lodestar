@@ -14,6 +14,7 @@ import {
   ForkPostFulu,
   ForkPostGloas,
   ForkPreGloas,
+  ForkPreIzar,
   ForkSeq,
   isForkPostAltair,
   isForkPostBellatrix,
@@ -243,7 +244,7 @@ export async function produceBlockBody<T extends BlockType>(
     executionPayloadValue = (BigInt(builderBid.message.value) + builderBid.message.executionPayment) * GWEI_TO_WEI;
 
     const commonBlockBody = await commonBlockBodyPromise;
-    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas>;
+    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas & ForkPreIzar>;
     gloasBody.signedExecutionPayloadBid = builderBid;
     gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
       parentBlock.blockRoot,
@@ -380,7 +381,7 @@ export async function produceBlockBody<T extends BlockType>(
     };
 
     const commonBlockBody = await commonBlockBodyPromise;
-    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas>;
+    const gloasBody = Object.assign({}, commonBlockBody) as BeaconBlockBody<ForkPostGloas & ForkPreIzar>;
     gloasBody.signedExecutionPayloadBid = signedBid;
     gloasBody.payloadAttestations = this.payloadAttestationPool.getPayloadAttestationsForBlock(
       parentBlock.blockRoot,
@@ -672,7 +673,7 @@ export async function produceBlockBody<T extends BlockType>(
   }
 
   if (ForkSeq[fork] >= ForkSeq.gloas) {
-    const {blsToExecutionChanges, payloadAttestations} = blockBody as BeaconBlockBody<ForkPostGloas>;
+    const {blsToExecutionChanges, payloadAttestations} = blockBody as BeaconBlockBody<ForkPostGloas & ForkPreIzar>;
     Object.assign(logMeta, {
       blsToExecutionChanges: blsToExecutionChanges.length,
       payloadAttestations: payloadAttestations.length,

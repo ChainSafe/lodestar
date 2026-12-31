@@ -1,3 +1,4 @@
+import {ForkAll} from "@lodestar/params";
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot, ValidatorIndex} from "@lodestar/types";
 import {LodestarError, toRootHex} from "@lodestar/utils";
@@ -79,6 +80,8 @@ export enum BlockErrorCode {
   TOO_MANY_KZG_COMMITMENTS = "BLOCK_ERROR_TOO_MANY_KZG_COMMITMENTS",
   /** Bid parent block root does not match block parent root */
   BID_PARENT_ROOT_MISMATCH = "BLOCK_ERROR_BID_PARENT_ROOT_MISMATCH",
+  /** Bid parent block hash is neither the parent block's payload nor the payload the parent block builds on */
+  BID_PARENT_BLOCK_HASH_MISMATCH = "BLOCK_ERROR_BID_PARENT_BLOCK_HASH_MISMATCH",
   /** The parent block's execution payload has been verified as invalid */
   PARENT_EXECUTION_INVALID = "BLOCK_ERROR_PARENT_EXECUTION_INVALID",
   /**
@@ -165,6 +168,7 @@ export type BlockErrorType =
       bidParentRoot: RootHex;
       blockParentRoot: RootHex;
     }
+  | {code: BlockErrorCode.BID_PARENT_BLOCK_HASH_MISMATCH; parentRoot: RootHex; parentBlockHash: RootHex}
   | {code: BlockErrorCode.PARENT_EXECUTION_INVALID; parentRoot: RootHex}
   | {code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN; parentRoot: RootHex; parentBlockHash: RootHex}
   | {code: BlockErrorCode.NON_LINEAR_PAYLOAD_ROOTS; parentBlockHash: RootHex; expectedBlockHash: RootHex};
@@ -173,7 +177,7 @@ export class BlockGossipError extends GossipActionError<BlockErrorType> {}
 
 export class BlockError extends LodestarError<BlockErrorType> {
   constructor(
-    readonly signedBlock: SignedBeaconBlock,
+    readonly signedBlock: SignedBeaconBlock<ForkAll>,
     type: BlockErrorType
   ) {
     super(type);

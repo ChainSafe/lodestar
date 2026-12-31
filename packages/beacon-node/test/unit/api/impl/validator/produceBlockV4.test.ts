@@ -744,6 +744,28 @@ describe("api/validator - produceBlockV4", () => {
     );
   });
 
+  it.each([
+    {parent: "full", buildOnFull: true, parentBlockHash: parentBlock.executionPayloadBlockHash},
+    {parent: "empty", buildOnFull: false, parentBlockHash: parentBlock.parentBlockHash},
+  ])("logs the hash the block builds on if the parent is $parent", async ({buildOnFull, parentBlockHash}) => {
+    modules.chain.forkChoice.shouldBuildOnFull.mockReturnValue(buildOnFull);
+    modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(null);
+
+    await api.produceBlockV4({
+      slot,
+      randaoReveal,
+      graffiti,
+      feeRecipient,
+      includePayload: false,
+      builderConfig: getBuilderConfig(),
+    });
+
+    expect(modules.chain.logger.info).toHaveBeenCalledWith(
+      expect.stringContaining("Selected local block"),
+      expect.objectContaining({parentBlockHash})
+    );
+  });
+
   it("ignores builder bids when the builder circuit breaker is active", async () => {
     modules.chain.builderCircuitBreaker.isActive.mockReturnValue(true);
     modules.chain.executionPayloadBidPool.getBestBid.mockReturnValue(toPooledBid(builderBid));

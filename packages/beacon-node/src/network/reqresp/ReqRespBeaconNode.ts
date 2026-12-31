@@ -1,7 +1,7 @@
 import {PeerId} from "@libp2p/interface";
 import {Libp2p} from "libp2p";
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
-import {ForkName, ForkSeq, GENESIS_EPOCH} from "@lodestar/params";
+import {ForkAll, ForkName, ForkSeq, GENESIS_EPOCH} from "@lodestar/params";
 import {
   Encoding,
   ProtocolDescriptor,
@@ -194,7 +194,7 @@ export class ReqRespBeaconNode extends ReqResp {
     );
   }
 
-  async sendMetadata(peerId: PeerId): Promise<Metadata> {
+  async sendMetadata(peerId: PeerId): Promise<Metadata<ForkAll>> {
     return collectExactOneTyped(
       this.sendReqRespRequest(
         peerId,

@@ -436,7 +436,7 @@
     - file: packages/state-transition/src/epoch/processPendingDeposits.ts
       search: function applyPendingDeposit(
   spec: |
-    <spec fn="apply_pending_deposit" fork="heze" hash="bdef283e">
+    <spec fn="apply_pending_deposit" fork="heze" hash="92a457b3">
     def apply_pending_deposit(state: BeaconState, deposit: PendingDeposit) -> None:
         """
         Applies ``deposit`` to the ``state`` without creating validators with BLS withdrawal credentials.
@@ -446,7 +446,8 @@
             # [New in Heze:EIP8365]
             # Do not create validators with BLS withdrawal credentials
             if deposit.withdrawal_credentials[:1] == BLS_WITHDRAWAL_PREFIX:
-                return
+                if compute_epoch_at_slot(deposit.slot) >= HEZE_FORK_EPOCH:
+                    return
             # Verify the deposit signature (proof of possession) which is not checked by the deposit contract
             if is_valid_deposit_signature(
                 deposit.pubkey, deposit.withdrawal_credentials, deposit.amount, deposit.signature
@@ -462,7 +463,7 @@
 - name: apply_pending_deposit#izar
   sources: []
   spec: |
-    <spec fn="apply_pending_deposit" fork="izar" hash="9dec0be5">
+    <spec fn="apply_pending_deposit" fork="izar" hash="e232b4b2">
     def apply_pending_deposit(state: BeaconState, deposit: PendingDeposit) -> None:
         """
         Applies ``deposit`` to the ``state`` without creating validators with BLS withdrawal credentials.
@@ -474,7 +475,8 @@
         if pubkey not in validator_pubkeys:
             # Do not create validators with BLS withdrawal credentials
             if deposit.withdrawal_credentials[:1] == BLS_WITHDRAWAL_PREFIX:
-                return
+                if compute_epoch_at_slot(deposit.slot) >= HEZE_FORK_EPOCH:
+                    return
             # [New in Izar:EIP8530]
             index = get_index_for_new_validator(state)
             add_validator_to_registry(
@@ -1209,7 +1211,7 @@
 - name: compute_core_indices_and_update_churn#izar
   sources: []
   spec: |
-    <spec fn="compute_core_indices_and_update_churn" fork="izar" hash="b2c18ad9">
+    <spec fn="compute_core_indices_and_update_churn" fork="izar" hash="f892bcb0">
     def compute_core_indices_and_update_churn(
         state: BeaconState,
         epoch: Epoch,
@@ -1222,7 +1224,7 @@
         core = {index for index in previous_core if is_active_validator(state.validators[index], epoch)}
         # During an inactivity leak no validator enters a non-empty core
         if is_in_inactivity_leak(state) and len(core) > 0:
-            return [index for index in previous_core if index in core]
+            return sorted(core)
         budget = state.core_entry_balance + get_core_entry_churn_limit(state)
 
         # The target core is the top of the core and the non-exiting candidates
@@ -1250,7 +1252,7 @@
             budget -= cost
         # The leftover budget is kept only while an entrant waits
         state.core_entry_balance = budget if len(admitted) < len(entrants) else Gwei(0)
-        return sorted(staying + admitted, key=lambda index: get_core_rank(state, epoch, index))
+        return sorted(staying + admitted)
     </spec>
 
 - name: compute_deposit_pubkey#izar
@@ -1274,13 +1276,13 @@
 - name: compute_deposit_vrf_root#izar
   sources: []
   spec: |
-    <spec fn="compute_deposit_vrf_root" fork="izar" hash="95ec1182">
+    <spec fn="compute_deposit_vrf_root" fork="izar" hash="abb7cd6c">
     def compute_deposit_vrf_root(deposit: PendingDeposit) -> VRFRoot:
         """
         Return the VRF root of the validator that ``deposit`` creates.
         """
         if is_legacy_pubkey(deposit.pubkey):
-            return compute_legacy_vrf_root(deposit.pubkey)
+            return VRFRoot()
         return VRFRoot(deposit.signature[:40])
     </spec>
 
@@ -1917,26 +1919,15 @@
         return min_honest_ffg_support + remaining_honest_ffg_weight
     </spec>
 
-- name: compute_legacy_vrf_root#izar
-  sources: []
-  spec: |
-    <spec fn="compute_legacy_vrf_root" fork="izar" hash="d73e337e">
-    def compute_legacy_vrf_root(pubkey: Bytes48) -> VRFRoot:
-        """
-        Return the VRF root derived from the BLS public key ``pubkey``.
-        """
-        return VRFRoot(keccak256(pubkey + LEGACY_VRF_ROOT_DOMAIN) + Bytes8())
-    </spec>
-
 - name: compute_legacy_xmss_pubkey#izar
   sources: []
   spec: |
-    <spec fn="compute_legacy_xmss_pubkey" fork="izar" hash="e32cbc7d">
+    <spec fn="compute_legacy_xmss_pubkey" fork="izar" hash="27e1c271">
     def compute_legacy_xmss_pubkey(pubkey: Bytes48) -> XMSSPubkey:
         """
         Return the XMSS public key derived from the BLS public key ``pubkey``.
         """
-        return XMSSPubkey(keccak256(pubkey + LEGACY_XMSS_PUBKEY_DOMAIN) + Bytes8())
+        return XMSSPubkey(pubkey[:40])
     </spec>
 
 - name: compute_matrix#fulu
@@ -8731,7 +8722,7 @@
 - name: initialize_attesting_sets#izar
   sources: []
   spec: |
-    <spec fn="initialize_attesting_sets" fork="izar" hash="bd1e3218">
+    <spec fn="initialize_attesting_sets" fork="izar" hash="e7d5fe6e">
     def initialize_attesting_sets(state: BeaconState) -> None:
         """
         Initialize ``state.attesting_sets`` for a state that has none yet.
@@ -8754,20 +8745,21 @@
 
         rank = lambda index: get_core_rank(state, epoch, index)
         ranked_core_candidates = sorted(core_candidates, key=rank)
-        core_indices = ranked_core_candidates[:CORE_SIZE]
+        core = sorted(ranked_core_candidates[:CORE_SIZE])
 
+        core_indices = set(core)
         for next_epoch in (epoch, epoch + 1):
             orbit_candidates: list[ValidatorIndex] = []
             for index in get_attesting_candidates(state, next_epoch):
                 if index not in core_indices:
                     orbit_candidates.append(index)
 
-            orbit_indices = compute_orbit_indices(state, next_epoch, orbit_candidates)
+            orbit = compute_orbit_indices(state, next_epoch, orbit_candidates)
             next_epoch_index = next_epoch % ATTESTING_SET_EPOCHS
             state.attesting_sets[next_epoch_index] = AttestingSet(
                 epoch=next_epoch,
-                core=AttestingSetIndices(data=core_indices),
-                orbit=AttestingSetIndices(data=orbit_indices),
+                core=AttestingSetIndices(data=core),
+                orbit=AttestingSetIndices(data=orbit),
                 orbit_candidate_count=Uint64(len(orbit_candidates)),
             )
     </spec>
@@ -13979,22 +13971,26 @@
 - name: process_legacy_deposits#izar
   sources: []
   spec: |
-    <spec fn="process_legacy_deposits" fork="izar" hash="f2d7ed03">
+    <spec fn="process_legacy_deposits" fork="izar" hash="a5852a78">
     def process_legacy_deposits(pre: heze.BeaconState, post: BeaconState) -> None:
+        bls_pubkey_to_index: dict[BLSPubkey, ValidatorIndex] = {}
+        for index, validator in enumerate(pre.validators):
+            bls_pubkey_to_index[validator.pubkey] = ValidatorIndex(index)
+
         pending_deposits = PendingDeposits()
-        validator_bls_pubkeys = [validator.pubkey for validator in pre.validators]
         for deposit in pre.pending_deposits:
-            if deposit.pubkey in validator_bls_pubkeys:
-                validator_index = ValidatorIndex(validator_bls_pubkeys.index(deposit.pubkey))
-                pubkey = Bytes48(XMSS_DEPOSIT_PREFIX + post.validators[validator_index].pubkey)
+            if deposit.pubkey in bls_pubkey_to_index:
+                validator_index = bls_pubkey_to_index[deposit.pubkey]
+                xmss_pubkey = post.validators[validator_index].pubkey
+                deposit_pubkey = Bytes48(XMSS_DEPOSIT_PREFIX + xmss_pubkey)
             elif is_legacy_pubkey(deposit.pubkey):
-                pubkey = deposit.pubkey
+                deposit_pubkey = deposit.pubkey
             else:
                 continue
 
             pending_deposits.append(
                 PendingDeposit(
-                    pubkey=pubkey,
+                    pubkey=deposit_pubkey,
                     withdrawal_credentials=deposit.withdrawal_credentials,
                     amount=deposit.amount,
                     signature=deposit.signature,
@@ -17792,11 +17788,12 @@
 - name: upgrade_validators_to_izar#izar
   sources: []
   spec: |
-    <spec fn="upgrade_validators_to_izar" fork="izar" hash="64aa4b3d">
+    <spec fn="upgrade_validators_to_izar" fork="izar" hash="74f7039e">
     def upgrade_validators_to_izar(pre: heze.BeaconState) -> Validators:
         """
         Return the validators with their XMSS public keys and VRF roots. An
-        unregistered validator gets keys derived from its BLS public key.
+        unregistered validator gets an XMSS public key derived from its BLS public
+        key and a zero VRF root.
         """
         validators = Validators()
         for validator in pre.validators:
@@ -17809,7 +17806,7 @@
                 Validator(
                     version=Uint8(0),
                     pubkey=compute_legacy_xmss_pubkey(validator.pubkey),
-                    vrf_root=compute_legacy_vrf_root(validator.pubkey),
+                    vrf_root=VRFRoot(),
                     execution_address=execution_address,
                     max_effective_balance=heze.get_max_effective_balance(validator),
                     effective_balance=validator.effective_balance,
@@ -18068,7 +18065,7 @@
     - file: packages/beacon-node/src/chain/validation/aggregateAndProof.ts
       search: "export async function validateGossipAggregateAndProof("
   spec: |
-    <spec fn="validate_beacon_aggregate_and_proof_gossip" fork="phase0" hash="1aed0ef3">
+    <spec fn="validate_beacon_aggregate_and_proof_gossip" fork="phase0" hash="d96b0954">
     def validate_beacon_aggregate_and_proof_gossip(
         seen: Seen,
         store: Store,
@@ -18108,13 +18105,6 @@
         if block_root not in store.block_states:
             raise GossipReject("block being voted for failed validation")
 
-        state = store.block_states[get_head(store).root]
-
-        # [REJECT] The committee index is within the expected range
-        committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
-        if index >= committee_count:
-            raise GossipReject("committee index out of range")
-
         # [IGNORE] The aggregate attestation's slot is within the propagation range
         # (MAY be queued for processing at the appropriate slot)
         if not is_within_slot_range(
@@ -18125,6 +18115,16 @@
         # [REJECT] The aggregate attestation's epoch matches its target
         if aggregate.data.target.epoch != compute_epoch_at_slot(aggregate.data.slot):
             raise GossipReject("attestation epoch does not match target epoch")
+
+        state = store.block_states[block_root]
+        if get_current_epoch(state) < target_epoch:
+            state = state.copy()
+            process_slots(state, compute_start_slot_at_epoch(target_epoch))
+
+        # [REJECT] The committee index is within the expected range
+        committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
+        if index >= committee_count:
+            raise GossipReject("committee index out of range")
 
         # [REJECT] The number of aggregation bits matches the committee size
         committee = get_beacon_committee(state, aggregate.data.slot, index)
@@ -18184,7 +18184,7 @@
     - file: packages/beacon-node/src/chain/validation/aggregateAndProof.ts
       search: "export async function validateGossipAggregateAndProof("
   spec: |
-    <spec fn="validate_beacon_aggregate_and_proof_gossip" fork="deneb" hash="170ee93b">
+    <spec fn="validate_beacon_aggregate_and_proof_gossip" fork="deneb" hash="bb0c4ac1">
     def validate_beacon_aggregate_and_proof_gossip(
         seen: Seen,
         store: Store,
@@ -18224,13 +18224,6 @@
         if block_root not in store.block_states:
             raise GossipReject("block being voted for failed validation")
 
-        state = store.block_states[get_head(store).root]
-
-        # [REJECT] The committee index is within the expected range
-        committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
-        if index >= committee_count:
-            raise GossipReject("committee index out of range")
-
         # [New in Deneb:EIP7045]
         # [IGNORE] The aggregate attestation's slot is not from a future slot
         # (MAY be queued for processing at the appropriate slot)
@@ -18246,6 +18239,16 @@
         # [REJECT] The aggregate attestation's epoch matches its target
         if aggregate.data.target.epoch != compute_epoch_at_slot(aggregate.data.slot):
             raise GossipReject("attestation epoch does not match target epoch")
+
+        state = store.block_states[block_root]
+        if get_current_epoch(state) < target_epoch:
+            state = state.copy()
+            process_slots(state, compute_start_slot_at_epoch(target_epoch))
+
+        # [REJECT] The committee index is within the expected range
+        committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
+        if index >= committee_count:
+            raise GossipReject("committee index out of range")
 
         # [REJECT] The number of aggregation bits matches the committee size
         committee = get_beacon_committee(state, aggregate.data.slot, index)
@@ -18305,7 +18308,7 @@
     - file: packages/beacon-node/src/chain/validation/aggregateAndProof.ts
       search: "export async function validateGossipAggregateAndProof("
   spec: |
-    <spec fn="validate_beacon_aggregate_and_proof_gossip" fork="electra" hash="05629860">
+    <spec fn="validate_beacon_aggregate_and_proof_gossip" fork="electra" hash="94e80493">
     def validate_beacon_aggregate_and_proof_gossip(
         seen: Seen,
         store: Store,
@@ -18358,13 +18361,6 @@
         if block_root not in store.block_states:
             raise GossipReject("block being voted for failed validation")
 
-        state = store.block_states[get_head(store).root]
-
-        # [REJECT] The committee index is within the expected range
-        committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
-        if index >= committee_count:
-            raise GossipReject("committee index out of range")
-
         # [IGNORE] The aggregate attestation's slot is not from a future slot
         # (MAY be queued for processing at the appropriate slot)
         if is_future_slot(store, aggregate.data.slot, current_time_ms):
@@ -18378,6 +18374,16 @@
         # [REJECT] The aggregate attestation's epoch matches its target
         if aggregate.data.target.epoch != compute_epoch_at_slot(aggregate.data.slot):
             raise GossipReject("attestation epoch does not match target epoch")
+
+        state = store.block_states[block_root]
+        if get_current_epoch(state) < target_epoch:
+            state = state.copy()
+            process_slots(state, compute_start_slot_at_epoch(target_epoch))
+
+        # [REJECT] The committee index is within the expected range
+        committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
+        if index >= committee_count:
+            raise GossipReject("committee index out of range")
 
         # [REJECT] The number of aggregation bits matches the committee size
         committee = get_beacon_committee(state, aggregate.data.slot, index)
@@ -18437,7 +18443,7 @@
     - file: packages/beacon-node/src/chain/validation/aggregateAndProof.ts
       search: "export async function validateGossipAggregateAndProof("
   spec: |
-    <spec fn="validate_beacon_aggregate_and_proof_gossip" fork="gloas" hash="c29383ae">
+    <spec fn="validate_beacon_aggregate_and_proof_gossip" fork="gloas" hash="bc5c6bcc">
     def validate_beacon_aggregate_and_proof_gossip(
         seen: Seen,
         store: Store,
@@ -18490,13 +18496,6 @@
         if block_root not in store.block_states:
             raise GossipReject("block being voted for failed validation")
 
-        state = store.block_states[get_head(store).root]
-
-        # [REJECT] The committee index is within the expected range
-        committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
-        if index >= committee_count:
-            raise GossipReject("committee index out of range")
-
         # [IGNORE] The aggregate attestation's slot is not from a future slot
         # (MAY be queued for processing at the appropriate slot)
         if is_future_slot(store, aggregate.data.slot, current_time_ms):
@@ -18510,6 +18509,16 @@
         # [REJECT] The aggregate attestation's epoch matches its target
         if aggregate.data.target.epoch != compute_epoch_at_slot(aggregate.data.slot):
             raise GossipReject("attestation epoch does not match target epoch")
+
+        state = store.block_states[block_root]
+        if get_current_epoch(state) < target_epoch:
+            state = state.copy()
+            process_slots(state, compute_start_slot_at_epoch(target_epoch))
+
+        # [REJECT] The committee index is within the expected range
+        committee_count = get_committee_count_per_slot(state, aggregate.data.target.epoch)
+        if index >= committee_count:
+            raise GossipReject("committee index out of range")
 
         # [REJECT] The number of aggregation bits matches the committee size
         committee = get_beacon_committee(state, aggregate.data.slot, index)
@@ -18573,7 +18582,7 @@
     - file: packages/beacon-node/src/chain/validation/attestation.ts
       search: "export async function validateGossipAttestationsSameAttData("
   spec: |
-    <spec fn="validate_beacon_attestation_gossip" fork="phase0" hash="0f87a5af">
+    <spec fn="validate_beacon_attestation_gossip" fork="phase0" hash="9703d6cd">
     def validate_beacon_attestation_gossip(
         seen: Seen,
         store: Store,
@@ -18600,7 +18609,21 @@
         if block_root not in store.block_states:
             raise GossipReject("block being voted for failed validation")
 
-        state = store.block_states[get_head(store).root]
+        # [IGNORE] The attestation slot is within the propagation range
+        # (MAY be queued for processing at the appropriate slot)
+        if not is_within_slot_range(
+            store, data.slot, ATTESTATION_PROPAGATION_SLOT_RANGE, current_time_ms
+        ):
+            raise GossipIgnore("attestation slot not within propagation range")
+
+        # [REJECT] The attestation's epoch matches its target
+        if target_epoch != compute_epoch_at_slot(data.slot):
+            raise GossipReject("attestation epoch does not match target epoch")
+
+        state = store.block_states[block_root]
+        if get_current_epoch(state) < target_epoch:
+            state = state.copy()
+            process_slots(state, compute_start_slot_at_epoch(target_epoch))
 
         # [REJECT] The committee index is within the expected range
         committees_per_slot = get_committee_count_per_slot(state, target_epoch)
@@ -18613,17 +18636,6 @@
         )
         if expected_subnet != subnet_id:
             raise GossipReject("attestation is for wrong subnet")
-
-        # [IGNORE] The attestation slot is within the propagation range
-        # (MAY be queued for processing at the appropriate slot)
-        if not is_within_slot_range(
-            store, data.slot, ATTESTATION_PROPAGATION_SLOT_RANGE, current_time_ms
-        ):
-            raise GossipIgnore("attestation slot not within propagation range")
-
-        # [REJECT] The attestation's epoch matches its target
-        if target_epoch != compute_epoch_at_slot(data.slot):
-            raise GossipReject("attestation epoch does not match target epoch")
 
         # [REJECT] The attestation is unaggregated (exactly one bit set)
         num_bits_set = get_set_bit_count(aggregation_bits)
@@ -18667,7 +18679,7 @@
     - file: packages/beacon-node/src/chain/validation/attestation.ts
       search: "export async function validateGossipAttestationsSameAttData("
   spec: |
-    <spec fn="validate_beacon_attestation_gossip" fork="deneb" hash="0253c57b">
+    <spec fn="validate_beacon_attestation_gossip" fork="deneb" hash="2d0aaca7">
     def validate_beacon_attestation_gossip(
         seen: Seen,
         store: Store,
@@ -18694,20 +18706,6 @@
         if block_root not in store.block_states:
             raise GossipReject("block being voted for failed validation")
 
-        state = store.block_states[get_head(store).root]
-
-        # [REJECT] The committee index is within the expected range
-        committees_per_slot = get_committee_count_per_slot(state, target_epoch)
-        if committee_index >= committees_per_slot:
-            raise GossipReject("committee index out of range")
-
-        # [REJECT] The attestation is for the correct subnet
-        expected_subnet = compute_subnet_for_attestation(
-            committees_per_slot, data.slot, committee_index
-        )
-        if expected_subnet != subnet_id:
-            raise GossipReject("attestation is for wrong subnet")
-
         # [Modified in Deneb:EIP7045]
         # [IGNORE] The attestation's slot is not from a future slot
         # (MAY be queued for processing at the appropriate slot)
@@ -18723,6 +18721,23 @@
         # [REJECT] The attestation's epoch matches its target
         if target_epoch != compute_epoch_at_slot(data.slot):
             raise GossipReject("attestation epoch does not match target epoch")
+
+        state = store.block_states[block_root]
+        if get_current_epoch(state) < target_epoch:
+            state = state.copy()
+            process_slots(state, compute_start_slot_at_epoch(target_epoch))
+
+        # [REJECT] The committee index is within the expected range
+        committees_per_slot = get_committee_count_per_slot(state, target_epoch)
+        if committee_index >= committees_per_slot:
+            raise GossipReject("committee index out of range")
+
+        # [REJECT] The attestation is for the correct subnet
+        expected_subnet = compute_subnet_for_attestation(
+            committees_per_slot, data.slot, committee_index
+        )
+        if expected_subnet != subnet_id:
+            raise GossipReject("attestation is for wrong subnet")
 
         # [REJECT] The attestation is unaggregated (exactly one bit set)
         num_bits_set = get_set_bit_count(aggregation_bits)
@@ -18766,7 +18781,7 @@
     - file: packages/beacon-node/src/chain/validation/attestation.ts
       search: "export async function validateGossipAttestationsSameAttData("
   spec: |
-    <spec fn="validate_beacon_attestation_gossip" fork="electra" hash="e39daa33">
+    <spec fn="validate_beacon_attestation_gossip" fork="electra" hash="4dda389d">
     def validate_beacon_attestation_gossip(
         seen: Seen,
         store: Store,
@@ -18806,20 +18821,6 @@
         if block_root not in store.block_states:
             raise GossipReject("block being voted for failed validation")
 
-        state = store.block_states[get_head(store).root]
-
-        # [REJECT] The committee index is within the expected range
-        committees_per_slot = get_committee_count_per_slot(state, target_epoch)
-        if committee_index >= committees_per_slot:
-            raise GossipReject("committee index out of range")
-
-        # [REJECT] The attestation is for the correct subnet
-        expected_subnet = compute_subnet_for_attestation(
-            committees_per_slot, data.slot, committee_index
-        )
-        if expected_subnet != subnet_id:
-            raise GossipReject("attestation is for wrong subnet")
-
         # [IGNORE] The attestation's slot is not from a future slot
         # (MAY be queued for processing at the appropriate slot)
         if is_future_slot(store, data.slot, current_time_ms):
@@ -18833,6 +18834,23 @@
         # [REJECT] The attestation's epoch matches its target
         if target_epoch != compute_epoch_at_slot(data.slot):
             raise GossipReject("attestation epoch does not match target epoch")
+
+        state = store.block_states[block_root]
+        if get_current_epoch(state) < target_epoch:
+            state = state.copy()
+            process_slots(state, compute_start_slot_at_epoch(target_epoch))
+
+        # [REJECT] The committee index is within the expected range
+        committees_per_slot = get_committee_count_per_slot(state, target_epoch)
+        if committee_index >= committees_per_slot:
+            raise GossipReject("committee index out of range")
+
+        # [REJECT] The attestation is for the correct subnet
+        expected_subnet = compute_subnet_for_attestation(
+            committees_per_slot, data.slot, committee_index
+        )
+        if expected_subnet != subnet_id:
+            raise GossipReject("attestation is for wrong subnet")
 
         # [New in Electra:EIP7549]
         # [REJECT] The attester is a member of the committee
@@ -18868,7 +18886,7 @@
     - file: packages/beacon-node/src/chain/validation/attestation.ts
       search: "export async function validateGossipAttestationsSameAttData("
   spec: |
-    <spec fn="validate_beacon_attestation_gossip" fork="gloas" hash="a81b862b">
+    <spec fn="validate_beacon_attestation_gossip" fork="gloas" hash="86d64ac4">
     def validate_beacon_attestation_gossip(
         seen: Seen,
         store: Store,
@@ -18907,20 +18925,6 @@
         if block_root not in store.block_states:
             raise GossipReject("block being voted for failed validation")
 
-        state = store.block_states[get_head(store).root]
-
-        # [REJECT] The committee index is within the expected range
-        committees_per_slot = get_committee_count_per_slot(state, target_epoch)
-        if committee_index >= committees_per_slot:
-            raise GossipReject("committee index out of range")
-
-        # [REJECT] The attestation is for the correct subnet
-        expected_subnet = compute_subnet_for_attestation(
-            committees_per_slot, data.slot, committee_index
-        )
-        if expected_subnet != subnet_id:
-            raise GossipReject("attestation is for wrong subnet")
-
         # [IGNORE] The attestation's slot is not from a future slot
         # (MAY be queued for processing at the appropriate slot)
         if is_future_slot(store, data.slot, current_time_ms):
@@ -18934,6 +18938,23 @@
         # [REJECT] The attestation's epoch matches its target
         if target_epoch != compute_epoch_at_slot(data.slot):
             raise GossipReject("attestation epoch does not match target epoch")
+
+        state = store.block_states[block_root]
+        if get_current_epoch(state) < target_epoch:
+            state = state.copy()
+            process_slots(state, compute_start_slot_at_epoch(target_epoch))
+
+        # [REJECT] The committee index is within the expected range
+        committees_per_slot = get_committee_count_per_slot(state, target_epoch)
+        if committee_index >= committees_per_slot:
+            raise GossipReject("committee index out of range")
+
+        # [REJECT] The attestation is for the correct subnet
+        expected_subnet = compute_subnet_for_attestation(
+            committees_per_slot, data.slot, committee_index
+        )
+        if expected_subnet != subnet_id:
+            raise GossipReject("attestation is for wrong subnet")
 
         # [REJECT] The attester is a member of the committee
         committee = get_beacon_committee(state, data.slot, committee_index)
@@ -18969,7 +18990,7 @@
 - name: validate_beacon_attestation_gossip#izar
   sources: []
   spec: |
-    <spec fn="validate_beacon_attestation_gossip" fork="izar" hash="1f071ec1">
+    <spec fn="validate_beacon_attestation_gossip" fork="izar" hash="778d3704">
     def validate_beacon_attestation_gossip(
         seen: Seen,
         store: Store,
@@ -19006,8 +19027,6 @@
         if block_root not in store.block_states:
             raise GossipReject("block being voted for failed validation")
 
-        # [Modified in Izar:EIP8558]
-        # The epoch checks come before any committee is read
         # [IGNORE] The attestation's slot is not from a future slot
         # (MAY be queued for processing at the appropriate slot)
         if is_future_slot(store, data.slot, current_time_ms):
@@ -19027,13 +19046,12 @@
         if target_epoch < IZAR_FORK_EPOCH:
             raise GossipIgnore("attestation epoch is before the izar upgrade")
 
-        # [Modified in Izar:EIP8530:EIP8558]
-        # The committees of the target epoch, from the head state processed to it
-        state = store.block_states[get_head(store).root]
-        # [IGNORE] The head state holds the attesting set of the target epoch: the
-        # clock disparity admits a target two epochs before the head state's
+        state = store.block_states[block_root]
+
+        # [New in Izar:EIP8558]
+        # [IGNORE] The attested block's state holds the attesting set of the target epoch
         if target_epoch + 1 < get_current_epoch(state):
-            raise GossipIgnore("attestation epoch is older than the head state's previous epoch")
+            raise GossipIgnore("attestation epoch is older than the attested block's previous epoch")
         if get_current_epoch(state) < target_epoch:
             state = state.copy()
             process_slots(state, compute_start_slot_at_epoch(target_epoch))
@@ -20325,7 +20343,7 @@
     - file: packages/beacon-node/src/chain/validation/executionPayloadBid.ts
       search: "export async function validateGossipExecutionPayloadBid("
   spec: |
-    <spec fn="validate_execution_payload_bid_gossip" fork="gloas" hash="c466743e">
+    <spec fn="validate_execution_payload_bid_gossip" fork="gloas" hash="58285dca">
     def validate_execution_payload_bid_gossip(
         seen: Seen,
         store: Store,
@@ -20400,12 +20418,16 @@
         if bid.fee_recipient != proposer_preferences.fee_recipient:
             raise GossipIgnore("bid's fee recipient does not match the proposer's preference")
 
-        # [IGNORE] The bid's parent block hash is the hash of a known execution payload
-        if bid.parent_block_hash not in seen.execution_payloads:
-            raise GossipIgnore("bid's parent block hash is not a known execution payload")
+        payloads: dict[Hash32, ExecutionPayload] = {}
+        for envelope in store.payloads.values():
+            payloads[envelope.payload.block_hash] = envelope.payload
+
+        # [IGNORE] The bid's parent block hash is the hash of a verified execution payload
+        if bid.parent_block_hash not in payloads:
+            raise GossipIgnore("bid's parent block hash is not a verified execution payload")
 
         # [IGNORE] The bid's gas limit is compatible with the proposer's target gas limit
-        parent_gas_limit = seen.execution_payloads[bid.parent_block_hash].gas_limit
+        parent_gas_limit = payloads[bid.parent_block_hash].gas_limit
         if not is_gas_limit_target_compatible(
             parent_gas_limit, bid.gas_limit, proposer_preferences.target_gas_limit
         ):
@@ -20466,7 +20488,7 @@
 - name: validate_execution_payload_bid_gossip#izar
   sources: []
   spec: |
-    <spec fn="validate_execution_payload_bid_gossip" fork="izar" hash="f13ab061">
+    <spec fn="validate_execution_payload_bid_gossip" fork="izar" hash="8df38a55">
     def validate_execution_payload_bid_gossip(
         seen: Seen,
         store: Store,
@@ -20541,12 +20563,16 @@
         if bid.fee_recipient != proposer_preferences.fee_recipient:
             raise GossipIgnore("bid's fee recipient does not match the proposer's preference")
 
-        # [IGNORE] The bid's parent block hash is the hash of a known execution payload
-        if bid.parent_block_hash not in seen.execution_payloads:
-            raise GossipIgnore("bid's parent block hash is not a known execution payload")
+        payloads: dict[Hash32, ExecutionPayload] = {}
+        for envelope in store.payloads.values():
+            payloads[envelope.payload.block_hash] = envelope.payload
+
+        # [IGNORE] The bid's parent block hash is the hash of a verified execution payload
+        if bid.parent_block_hash not in payloads:
+            raise GossipIgnore("bid's parent block hash is not a verified execution payload")
 
         # [IGNORE] The bid's gas limit is compatible with the proposer's target gas limit
-        parent_gas_limit = seen.execution_payloads[bid.parent_block_hash].gas_limit
+        parent_gas_limit = payloads[bid.parent_block_hash].gas_limit
         if not is_gas_limit_target_compatible(
             parent_gas_limit, bid.gas_limit, proposer_preferences.target_gas_limit
         ):
@@ -20610,7 +20636,7 @@
     - file: packages/beacon-node/src/chain/validation/executionPayloadEnvelope.ts
       search: "export async function validateGossipExecutionPayloadEnvelope("
   spec: |
-    <spec fn="validate_execution_payload_envelope_gossip" fork="gloas" hash="9b878db2">
+    <spec fn="validate_execution_payload_envelope_gossip" fork="gloas" hash="8cc2bc1c">
     def validate_execution_payload_envelope_gossip(
         seen: Seen,
         store: Store,
@@ -20711,9 +20737,8 @@
         if not verify_execution_payload_envelope_signature(state, signed_execution_payload_envelope):
             raise GossipReject("invalid envelope signature")
 
-        # Mark this envelope as seen and store its payload
+        # Mark this envelope as seen
         seen.execution_payload_envelopes.add(envelope_key)
-        seen.execution_payloads[payload.block_hash] = payload
     </spec>
 
 - name: validate_light_client_update#altair
@@ -21187,7 +21212,7 @@
     - file: packages/beacon-node/src/chain/validation/payloadAttestationMessage.ts
       search: "export async function validateGossipPayloadAttestationMessage("
   spec: |
-    <spec fn="validate_payload_attestation_message_gossip" fork="gloas" hash="80050a29">
+    <spec fn="validate_payload_attestation_message_gossip" fork="gloas" hash="c61750af">
     def validate_payload_attestation_message_gossip(
         seen: Seen,
         store: Store,
@@ -21227,7 +21252,7 @@
         if store.blocks[data.beacon_block_root].slot != data.slot:
             raise GossipIgnore("payload attestation's block is not at the assigned slot")
 
-        state = store.block_states[get_head(store).root]
+        state = store.block_states[data.beacon_block_root]
 
         # [REJECT] The validator index is valid
         if validator_index >= len(state.validators):
@@ -21251,7 +21276,7 @@
 - name: validate_payload_attestation_message_gossip#izar
   sources: []
   spec: |
-    <spec fn="validate_payload_attestation_message_gossip" fork="izar" hash="8bfabb8f">
+    <spec fn="validate_payload_attestation_message_gossip" fork="izar" hash="2abd19b8">
     def validate_payload_attestation_message_gossip(
         seen: Seen,
         store: Store,
@@ -21292,8 +21317,7 @@
         if store.blocks[data.beacon_block_root].slot != data.slot:
             raise GossipIgnore("payload attestation's block is not at the assigned slot")
 
-        # [Modified in Izar:EIP8530]
-        state = get_head_state(store)
+        state = store.block_states[data.beacon_block_root]
 
         # [REJECT] The validator index is valid
         if validator_index >= len(state.validators):
@@ -21770,7 +21794,7 @@
 - name: validate_target_epoch_against_current_time#phase0
   sources:
     - file: packages/fork-choice/src/forkChoice/forkChoice.ts
-      search: // Attestation must be from the current of previous epoch.
+      search: // Attestation must be from the current or previous epoch.
   spec: |
     <spec fn="validate_target_epoch_against_current_time" fork="phase0" hash="3d71a97e">
     def validate_target_epoch_against_current_time(store: Store, attestation: Attestation) -> None:

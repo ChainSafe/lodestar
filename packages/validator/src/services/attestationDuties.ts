@@ -1,17 +1,13 @@
 import {ApiClient, routes} from "@lodestar/api";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {
-  IClock,
-  computeEpochAtSlot,
-  isAggregatorFromCommitteeLength,
-  isStartSlotOfEpoch,
-} from "@lodestar/state-transition";
+import {IClock, computeEpochAtSlot, isAggregatorFromCommitteeLength} from "@lodestar/state-transition";
 import {BLSSignature, Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {sleep, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
 import {PubkeyHex} from "../types.js";
 import {LoggerVc, batchItems} from "../util/index.js";
 import {ChainHeaderTracker, HeadEventData} from "./chainHeaderTracker.js";
+import {scheduleDutiesTasks} from "./dutiesTasks.js";
 import {SyncingStatusTracker} from "./syncingStatusTracker.js";
 import {ValidatorStore} from "./validatorStore.js";
 
@@ -63,15 +59,9 @@ export class AttestationDutiesService {
   ) {
     // Running this task every epoch is safe since a re-org of two epochs is very unlikely
     // TODO: If the re-org event is reliable consider re-running then
-    clock.runEveryEpoch(this.runDutiesTasks);
+    scheduleDutiesTasks(clock, syncingStatusTracker, this.runDutiesTasks);
     clock.runEverySlot(this.prepareForNextEpoch);
     chainHeadTracker.runOnNewHead(this.onNewHead);
-    syncingStatusTracker.runOnResynced(async (slot) => {
-      // Skip on first slot of epoch since tasks are already scheduled
-      if (!isStartSlotOfEpoch(slot)) {
-        return this.runDutiesTasks(computeEpochAtSlot(slot));
-      }
-    });
 
     if (metrics) {
       metrics.attesterDutiesCount.addCollect(() => {
@@ -153,11 +143,12 @@ export class AttestationDutiesService {
     }
   };
 
-  private runDutiesTasks = async (epoch: Epoch): Promise<void> => {
-    await Promise.all([
+  private runDutiesTasks = async (epoch: Epoch): Promise<boolean> => {
+    const results = await Promise.all([
       // Run pollBeaconAttesters immediately for all known local indices
       this.pollBeaconAttesters(epoch, this.validatorStore.getAllLocalIndices()).catch((e: Error) => {
         this.logger.error("Error on poll attesters", {epoch}, e);
+        return false;
       }),
 
       // At the same time fetch any remaining unknown validator indices, then poll duties for those newIndices only
@@ -166,11 +157,14 @@ export class AttestationDutiesService {
         .then((newIndices) => this.pollBeaconAttesters(epoch, newIndices))
         .catch((e: Error) => {
           this.logger.error("Error on poll indices and attesters", {epoch}, e);
+          return false;
         }),
     ]);
 
     // After both, prune
     this.pruneOldDuties(epoch);
+
+    return !results.includes(false);
   };
 
   /**
@@ -182,19 +176,23 @@ export class AttestationDutiesService {
    * 2. As above, but for the next-epoch.
    * 3. Push out any attestation subnet subscriptions to the BN.
    * 4. Prune old entries from duties.
+   *
+   * Returns false if the duties of an epoch could not be downloaded.
    */
-  private async pollBeaconAttesters(currentEpoch: Epoch, indexArr: ValidatorIndex[]): Promise<void> {
+  private async pollBeaconAttesters(currentEpoch: Epoch, indexArr: ValidatorIndex[]): Promise<boolean> {
     const nextEpoch = currentEpoch + 1;
 
     // No need to bother the BN if we don't have any validators.
     if (indexArr.length === 0) {
-      return;
+      return true;
     }
 
+    let success = true;
     for (const epoch of [currentEpoch, nextEpoch]) {
       // Download the duties and update the duties for the current and next epoch.
       await this.pollBeaconAttestersForEpoch(epoch, indexArr).catch((e: Error) => {
         this.logger.error("Failed to download attester duties", {epoch}, e);
+        success = false;
       });
     }
 
@@ -235,7 +233,11 @@ export class AttestationDutiesService {
     }
 
     // If there are any subscriptions, push them out to the beacon node.
-    await this.subscribeToBeaconCommitteeSubnets(beaconCommitteeSubscriptions);
+    await this.subscribeToBeaconCommitteeSubnets(beaconCommitteeSubscriptions).catch((e: Error) => {
+      this.logger.error("Failed to subscribe to beacon committee subnets", {epoch: currentEpoch}, e);
+    });
+
+    return success;
   }
 
   /**
