@@ -238,7 +238,7 @@ pub const PubkeyCache = struct {
     fn replaceXmssPubkeyUnlocked(self: *PubkeyCache, index: usize, pubkey: *const PqPubkey) void {
         const entry = &self.xmss_pubkeys.items[index];
         if (std.mem.eql(u8, entry, pubkey)) return;
-        if (izar.isLegacyDigestShape(pubkey) and index < self.entries.count()) {
+        if (index < self.entries.count()) {
             const legacy = izar.computeLegacyXmssPubkey(&self.entries.keys()[index]);
             if (std.mem.eql(u8, &legacy, pubkey)) return;
         }

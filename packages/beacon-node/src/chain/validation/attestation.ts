@@ -397,22 +397,25 @@ async function validateAttestationNoSignatureCheck(
     // -- i.e. `compute_epoch_at_slot(attestation.data.slot) in (get_previous_epoch(state), get_current_epoch(state))`
     verifyPropagationSlotRange(fork, chain, attestationOrCache.attestation.data.slot);
 
-    // [IGNORE] The attestation is for the upgrade epoch or later
-    if (isForkPostIzar(fork) && targetEpoch < chain.config.IZAR_FORK_EPOCH) {
-      throw new AttestationError(GossipAction.IGNORE, {code: AttestationErrorCode.PRE_IZAR_TARGET_EPOCH, targetEpoch});
-    }
-  }
+    if (isForkPostIzar(fork)) {
+      // [IGNORE] The attestation is for the upgrade epoch or later
+      if (targetEpoch < chain.config.IZAR_FORK_EPOCH) {
+        throw new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.PRE_IZAR_TARGET_EPOCH,
+          targetEpoch,
+        });
+      }
 
-  if (isForkPostIzar(fork)) {
-    // [IGNORE] The head state holds the attesting set of the target epoch: the clock disparity admits a target two
-    // epochs before the head state's
-    const headEpoch = computeEpochAtSlot(chain.forkChoice.getHead().slot);
-    if (targetEpoch + 1 < headEpoch) {
-      throw new AttestationError(GossipAction.IGNORE, {
-        code: AttestationErrorCode.TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH,
-        targetEpoch,
-        headEpoch,
-      });
+      // [IGNORE] The attested block's state holds the attesting set of the target epoch
+      const block = chain.forkChoice.getBlockDefaultStatus(attData.beaconBlockRoot);
+      // block being null will be handled by `verifyHeadBlockAndTargetRoot`
+      if (block !== null && targetEpoch + 1 < computeEpochAtSlot(block.slot)) {
+        throw new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.TARGET_EPOCH_BEFORE_BLOCK_PREVIOUS_EPOCH,
+          targetEpoch,
+          blockEpoch: computeEpochAtSlot(block.slot),
+        });
+      }
     }
   }
 
