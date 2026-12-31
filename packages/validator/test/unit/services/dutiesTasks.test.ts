@@ -154,9 +154,9 @@ describe("Duties tasks", () => {
   async function getDutyCounts(slot: Slot): Promise<number[]> {
     return [
       blockDuties.getblockProposersAtSlot(slot).length,
-      attestationDuties.getDutiesAtSlot(slot).length,
-      ptcDuties.getDutiesAtSlot(slot).length,
-      (await syncCommitteeDuties.getDutiesAtSlot(slot)).length,
+      attestationDuties.getDutiesAtSlot(slot)?.length ?? 0,
+      ptcDuties.getDutiesAtSlot(slot)?.length ?? 0,
+      (await syncCommitteeDuties.getDutiesAtSlot(slot))?.length ?? 0,
     ];
   }
 
