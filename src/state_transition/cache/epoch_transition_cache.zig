@@ -51,8 +51,7 @@ const U64Array = std.ArrayList(u64);
 const max_effective_balance_electra_increments: u16 = preset.MAX_EFFECTIVE_BALANCE_ELECTRA / preset.EFFECTIVE_BALANCE_INCREMENT;
 const min_activation_balance_increments: u16 = preset.MIN_ACTIVATION_BALANCE / preset.EFFECTIVE_BALANCE_INCREMENT;
 
-/// Every validator added during an epoch transition comes from a pending deposit.
-const max_added_validators = @max(preset.MAX_PENDING_DEPOSITS_PER_EPOCH, preset.MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR);
+const max_added_validators = @import("preset").MAX_VALIDATORS_ADDED_PER_EPOCH;
 
 /// A tail buffer data structure which provides a view on a borrowed base slice
 /// and a fixed growable tail for validators added during epoch processing.
