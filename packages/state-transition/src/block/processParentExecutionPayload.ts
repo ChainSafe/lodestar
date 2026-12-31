@@ -1,4 +1,4 @@
-import {ForkPostGloas, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {ForkPostGloas, ForkPreIzar, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconBlock, ExecutionRequests, isHezeExecutionRequests, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {CachedBeaconStateHeze, CachedBeaconStatePostGloas} from "../types.js";
@@ -12,6 +12,9 @@ import {processDepositRequest} from "./processDepositRequest.js";
 import {processValidatorPqRegistrationRequest} from "./processValidatorPqRegistrationRequest.js";
 import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
 
+/** Izar has other builder deposits, only the native state transition supports it */
+type SupportedFork = ForkPostGloas & ForkPreIzar;
+
 /**
  * Process parent execution payload effects as the first step of processBlock.
  *
@@ -19,7 +22,7 @@ import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
  */
 export function processParentExecutionPayload(
   state: CachedBeaconStatePostGloas,
-  block: BeaconBlock<ForkPostGloas>
+  block: BeaconBlock<SupportedFork>
 ): void {
   const bid = block.body.signedExecutionPayloadBid.message;
   const parentBid = state.latestExecutionPayloadBid;
@@ -72,7 +75,7 @@ export function processParentExecutionPayload(
  */
 export function applyParentExecutionPayload(
   state: CachedBeaconStatePostGloas,
-  requests: ExecutionRequests<ForkPostGloas>
+  requests: ExecutionRequests<SupportedFork>
 ): void {
   const fork = state.config.getForkSeq(state.slot);
   const parentBid = state.latestExecutionPayloadBid;
@@ -154,7 +157,7 @@ function settleBuilderPayment(state: CachedBeaconStatePostGloas, paymentIndex: n
   state.builderPendingPayments.set(paymentIndex, ssz.gloas.BuilderPendingPayment.defaultViewDU());
 }
 
-function assertEmptyExecutionRequests(requests: ExecutionRequests<ForkPostGloas>): void {
+function assertEmptyExecutionRequests(requests: ExecutionRequests<SupportedFork>): void {
   if (
     requests.deposits.length !== 0 ||
     requests.withdrawals.length !== 0 ||

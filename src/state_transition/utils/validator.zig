@@ -54,17 +54,30 @@ pub fn getActivationExitChurnLimit(epoch_cache: *const EpochCache) u64 {
     return @min(epoch_cache.config.chain.MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT, getBalanceChurnLimitFromCache(epoch_cache));
 }
 
-pub fn getActivationBalanceChurnLimit(epoch_cache: *const EpochCache) u64 {
-    return @min(epoch_cache.config.chain.MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS, getExitChurnLimit(epoch_cache));
+/// The balance that the churn limits are a share of, in increments: the stake of the core from Izar
+fn getChurnBalanceIncrements(comptime fork: ForkSeq, epoch_cache: *const EpochCache) u64 {
+    return if (comptime fork.gte(.izar)) epoch_cache.total_core_balance_increments else epoch_cache.total_active_balance_increments;
 }
 
-pub fn getExitChurnLimit(epoch_cache: *const EpochCache) u64 {
-    return getBalanceChurnLimit(epoch_cache.total_active_balance_increments, epoch_cache.config.chain.CHURN_LIMIT_QUOTIENT_GLOAS, epoch_cache.config.chain.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA);
+pub fn getActivationBalanceChurnLimit(comptime fork: ForkSeq, epoch_cache: *const EpochCache) u64 {
+    const chain = &epoch_cache.config.chain;
+    if (comptime fork.gte(.izar)) {
+        return getBalanceChurnLimit(getChurnBalanceIncrements(fork, epoch_cache), chain.ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR, chain.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA);
+    }
+    return @min(chain.MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS, getExitChurnLimit(fork, epoch_cache));
+}
+
+pub fn getExitChurnLimit(comptime fork: ForkSeq, epoch_cache: *const EpochCache) u64 {
+    return getBalanceChurnLimit(getChurnBalanceIncrements(fork, epoch_cache), epoch_cache.config.chain.CHURN_LIMIT_QUOTIENT_GLOAS, epoch_cache.config.chain.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA);
 }
 
 pub fn getConsolidationChurnLimitForFork(comptime fork: ForkSeq, epoch_cache: *const EpochCache) u64 {
-    if (fork.gte(.gloas)) return getBalanceChurnLimit(epoch_cache.total_active_balance_increments, epoch_cache.config.chain.CONSOLIDATION_CHURN_LIMIT_QUOTIENT, 0);
+    if (fork.gte(.gloas)) return getBalanceChurnLimit(getChurnBalanceIncrements(fork, epoch_cache), epoch_cache.config.chain.CONSOLIDATION_CHURN_LIMIT_QUOTIENT, 0);
     return getConsolidationChurnLimit(epoch_cache);
+}
+
+pub fn getCoreEntryChurnLimit(config: *const BeaconConfig, total_core_balance_increments: u64) u64 {
+    return getBalanceChurnLimit(total_core_balance_increments, config.chain.CORE_ENTRY_CHURN_LIMIT_QUOTIENT, config.chain.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA);
 }
 
 pub fn getConsolidationChurnLimit(epoch_cache: *const EpochCache) u64 {
@@ -84,12 +97,6 @@ pub fn maxEffectiveBalanceAtFork(fork: ForkSeq) u64 {
     if (fork.gte(.izar)) return preset.MAX_EFFECTIVE_BALANCE_IZAR;
     if (fork.gte(.electra)) return preset.MAX_EFFECTIVE_BALANCE_ELECTRA;
     return preset.MAX_EFFECTIVE_BALANCE;
-}
-
-/// Sweep threshold requested by the withdrawal credentials of an Izar deposit, whatever their prefix. It can be out of
-/// range
-pub fn getRequestedSweepThreshold(withdrawal_credentials: *const WithdrawalCredentials) u64 {
-    return @as(u64, std.mem.readInt(u16, withdrawal_credentials[1..3], .little)) * preset.EFFECTIVE_BALANCE_INCREMENT;
 }
 
 pub fn isSweepThresholdInRange(threshold: u64) bool {

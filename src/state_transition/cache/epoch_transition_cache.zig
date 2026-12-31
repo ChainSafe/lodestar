@@ -51,6 +51,9 @@ const U64Array = std.ArrayList(u64);
 const max_effective_balance_electra_increments: u16 = preset.MAX_EFFECTIVE_BALANCE_ELECTRA / preset.EFFECTIVE_BALANCE_INCREMENT;
 const min_activation_balance_increments: u16 = preset.MIN_ACTIVATION_BALANCE / preset.EFFECTIVE_BALANCE_INCREMENT;
 
+/// Every validator added during an epoch transition comes from a pending deposit.
+const max_added_validators = @max(preset.MAX_PENDING_DEPOSITS_PER_EPOCH, preset.MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR);
+
 /// A tail buffer data structure which provides a view on a borrowed base slice
 /// and a fixed growable tail for validators added during epoch processing.
 ///
@@ -62,8 +65,7 @@ const min_activation_balance_increments: u16 = preset.MIN_ACTIVATION_BALANCE / p
 const EffectiveBalanceLimits = struct {
     /// An immutable view on the base array.
     base: []const u16,
-    /// Growth is bounded by `preset.MAX_PENDING_DEPOSITS_PER_EPOCH` = 16.
-    tail: [preset.MAX_PENDING_DEPOSITS_PER_EPOCH]u16 = undefined,
+    tail: [max_added_validators]u16 = undefined,
     tail_len: usize = 0,
 
     /// Appends the limit for a validator added during epoch processing.
@@ -347,7 +349,7 @@ const ReusedEpochTransitionCache = struct {
     validator_scratch: U64Array,
     penalties: U64Array,
     slashing_penalties: U64Array,
-    /// Spare MAX_PENDING_DEPOSITS_PER_EPOCH slots for the balances processPendingDeposits appends.
+    /// Spare `max_added_validators` slots for the balances processPendingDeposits appends.
     balances_buffer: U64Array,
 
     /// Holds a ref into the node pool. Teardown this struct before the pool.
@@ -370,12 +372,12 @@ const ReusedEpochTransitionCache = struct {
         errdefer self.next_epoch_shuffling_active_validator_indices.deinit(allocator);
         self.index_scratch = try std.ArrayList(u32).initCapacity(
             allocator,
-            validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH,
+            validator_count + max_added_validators,
         );
         errdefer self.index_scratch.deinit(allocator);
         self.chunk_counts = try UsizeArray.initCapacity(
             allocator,
-            validator_chunks.count(validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH),
+            validator_chunks.count(validator_count + max_added_validators),
         );
         errdefer self.chunk_counts.deinit(allocator);
         self.effective_balance_limit_arr = .empty;
@@ -388,7 +390,7 @@ const ReusedEpochTransitionCache = struct {
         self.slashing_penalties = .empty;
         self.balances_buffer = try U64Array.initCapacity(
             allocator,
-            validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH,
+            validator_count + max_added_validators,
         );
     }
 
@@ -400,17 +402,17 @@ const ReusedEpochTransitionCache = struct {
         try self.next_epoch_shuffling_active_validator_indices.resize(self.allocator, validator_count);
         try self.index_scratch.resize(
             self.allocator,
-            validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH,
+            validator_count + max_added_validators,
         );
         try self.chunk_counts.resize(
             self.allocator,
-            validator_chunks.count(validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH),
+            validator_chunks.count(validator_count + max_added_validators),
         );
         try self.validator_scratch.resize(self.allocator, validator_count);
         try self.penalties.resize(self.allocator, validator_count);
         try self.balances_buffer.resize(
             self.allocator,
-            validator_count + preset.MAX_PENDING_DEPOSITS_PER_EPOCH,
+            validator_count + max_added_validators,
         );
     }
 

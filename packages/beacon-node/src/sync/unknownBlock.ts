@@ -4,7 +4,7 @@ import {CheckpointWithHex} from "@lodestar/fork-choice";
 import {ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
-import {RootHex, Slot, gloas} from "@lodestar/types";
+import {RootHex, SignedExecutionPayloadEnvelope, Slot, gloas} from "@lodestar/types";
 import {Logger, fromHex, isErrorAborted, prettyPrintIndices, pruneSetToMax, sleep, toRootHex} from "@lodestar/utils";
 import {isBlockInputColumns} from "../chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource, IBlockInput} from "../chain/blocks/blockInput/types.js";
@@ -892,7 +892,7 @@ export class BlockInputSync {
   private toPendingPayloadInput(
     payloadInput: PayloadEnvelopeInput,
     previous?: PayloadSyncCacheItem,
-    envelope?: gloas.SignedExecutionPayloadEnvelope
+    envelope?: SignedExecutionPayloadEnvelope
   ): PendingPayloadInput {
     // Normalize every payload queueing path into the same cache shape while preserving first-seen
     // timing and peer provenance from any earlier by-root or envelope-only entry.
@@ -2014,7 +2014,7 @@ export class BlockInputSync {
     peerIdStr: PeerIdStr,
     blockRoot: Uint8Array,
     rootHex: RootHex
-  ): Promise<gloas.SignedExecutionPayloadEnvelope> {
+  ): Promise<SignedExecutionPayloadEnvelope> {
     const response = await this.network.sendExecutionPayloadEnvelopesByRoot(peerIdStr, [blockRoot]);
     const envelope = response.at(0);
     if (!envelope) {

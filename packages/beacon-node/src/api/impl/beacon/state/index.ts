@@ -429,7 +429,7 @@ export function getBeaconStateApi({
 
       return {
         data: context?.returnBytes
-          ? sszTypesFor(state.forkName).PendingDeposits.serialize(pendingDeposits)
+          ? routes.beacon.state.getPendingDepositsType(fork).serialize(pendingDeposits)
           : pendingDeposits,
         meta: {executionOptimistic, finalized, version: fork},
       };

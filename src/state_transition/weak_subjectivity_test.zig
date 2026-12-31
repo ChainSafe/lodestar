@@ -105,6 +105,32 @@ test "computeWeakSubjectivityPeriodCachedState - Gloas mainnet table" {
     }
 }
 
+test "computeWeakSubjectivityPeriodCachedState - Izar mainnet table" {
+    // v1.7.5/specs/izar/weak-subjectivity.md reference table.
+    var chain_config = @import("config").mainnet.config.chain;
+    chain_config.GLOAS_FORK_EPOCH = 0;
+    chain_config.HEZE_FORK_EPOCH = 0;
+    chain_config.IZAR_FORK_EPOCH = 0;
+    const config = BeaconConfig.init(chain_config, @splat(0));
+    var epoch_cache: EpochCache = undefined;
+    epoch_cache.config = &config;
+    epoch_cache.epoch = 0;
+    epoch_cache.total_active_balance_increments = 33_554_432;
+
+    const Case = struct { core_balance_increment: u64, ws_period: u64 };
+    const cases = [_]Case{
+        .{ .core_balance_increment = 1_048_576, .ws_period = 422 },
+        .{ .core_balance_increment = 2_097_152, .ws_period = 465 },
+        .{ .core_balance_increment = 4_194_304, .ws_period = 495 },
+        .{ .core_balance_increment = 8_388_608, .ws_period = 495 },
+        .{ .core_balance_increment = 16_777_216, .ws_period = 495 },
+    };
+    for (cases) |c| {
+        epoch_cache.total_core_balance_increments = c.core_balance_increment;
+        try std.testing.expectEqual(c.ws_period, computeWeakSubjectivityPeriodCachedState(&epoch_cache));
+    }
+}
+
 test "getLatestWeakSubjectivityCheckpointEpoch - Gloas fork and clamp" {
     var chain_config = @import("config").mainnet.config.chain;
     chain_config.FULU_FORK_EPOCH = 0;

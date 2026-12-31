@@ -55,7 +55,7 @@ describe("chain / opPools / IzarAttestationPool", () => {
     add(pool, getData(justified), 0);
     add(pool, getData(justified), 1);
 
-    const attestations = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, []);
+    const attestations = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state);
     expect(attestations).toHaveLength(1);
     expect(attestations[0].signature).toHaveLength(2);
   });
@@ -70,7 +70,7 @@ describe("chain / opPools / IzarAttestationPool", () => {
     add(pool, getData(otherSource), 2);
     add(pool, getData(justified), 3);
 
-    const attestations = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, []);
+    const attestations = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state);
     expect(attestations).toHaveLength(1);
     expect(ssz.phase0.Checkpoint.equals(attestations[0].data.source, justified)).toBe(true);
     expect(attestations[0].signature).toHaveLength(1);
@@ -97,7 +97,7 @@ describe("chain / opPools / IzarAttestationPool", () => {
     add(pool, lateVoteWrongTarget, 1);
     add(pool, timelyVoteWrongTarget, 2);
 
-    const attestations = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, lateState, []);
+    const attestations = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, lateState);
     expect(attestations.map(({data}) => data)).toEqual([timelyVoteWrongTarget, lateVote]);
   });
 });

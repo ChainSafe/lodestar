@@ -1,7 +1,6 @@
 import {BeaconConfig} from "@lodestar/config";
 import {
   MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
-  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
   XMSS_SIGNATURE_SIZE,
   isForkPostIzar,
@@ -189,7 +188,8 @@ export class OrbitContexts {
           signature_limits: {
             total: MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
             orbit: MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK,
-            attester_slashing: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
+            // The schema requires it, attester slashings take no signatures of the block's limit
+            attester_slashing: 0,
             xmss_signature_bytes: XMSS_SIGNATURE_SIZE,
           },
         },
@@ -312,7 +312,6 @@ export class OrbitTelemetry {
         startPacking() {
           const started = session.guard("orbit.packing.start", () => session.now()) ?? NOT_EXPOSED;
           const budget = {
-            slashingSignatures: 0,
             signatureBudget: 0,
             orbitBudget: 0,
             eligibleCore: 0,
@@ -322,9 +321,8 @@ export class OrbitTelemetry {
           const finish = (completed: boolean): void => {
             session.guard("orbit.packing.finish", () => {
               const finished = session.now();
-              const ordinaryLimit = Math.max(0, MAX_ATTESTATION_SIGNATURES_PER_BLOCK - budget.slashingSignatures);
               const orbit = MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK - budget.orbitBudget;
-              const core = ordinaryLimit - budget.signatureBudget - orbit;
+              const core = MAX_ATTESTATION_SIGNATURES_PER_BLOCK - budget.signatureBudget - orbit;
               packing = {
                 ...packing,
                 started,
@@ -339,8 +337,8 @@ export class OrbitTelemetry {
                     }
                   : {scope: "not_exposed", core: NOT_EXPOSED, orbit: NOT_EXPOSED},
                 selected: completed ? {core, orbit} : {core: NOT_REACHED, orbit: NOT_REACHED},
-                attester_slashing: {selected: budget.slashingSignatures, reserved: budget.slashingSignatures},
-                ordinary_limit: ordinaryLimit,
+                attester_slashing: {selected: 0, reserved: 0},
+                ordinary_limit: MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
               };
             });
           };

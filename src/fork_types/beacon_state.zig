@@ -412,6 +412,16 @@ pub fn BeaconState(comptime f: ForkSeq) type {
             try self.inner.set("pending_deposits", deposits);
         }
 
+        pub fn pendingValidatorDeposits(self: *Self) !*ForkTypes(.izar).PendingValidatorDeposits.TreeView {
+            if (comptime f.lt(.izar)) return error.InvalidAtFork;
+            return try self.inner.get("pending_validator_deposits");
+        }
+
+        pub fn setPendingValidatorDeposits(self: *Self, deposits: *ForkTypes(.izar).PendingValidatorDeposits.TreeView) !void {
+            if (comptime f.lt(.izar)) return error.InvalidAtFork;
+            try self.inner.set("pending_validator_deposits", deposits);
+        }
+
         pub fn pendingPartialWithdrawals(self: *Self) !*ForkTypes(f).PendingPartialWithdrawals.TreeView {
             return try self.inner.get("pending_partial_withdrawals");
         }
