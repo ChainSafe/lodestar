@@ -1,4 +1,5 @@
 const std = @import("std");
+const BoundedArray = @import("bounded_array").BoundedArray;
 const Writer = std.Io.Writer;
 
 pub const Kind = enum { counter, gauge, histogram };
@@ -34,17 +35,15 @@ pub fn Registry(comptime Context: type, comptime collectors: anytype) type {
 
 pub const Encoder = struct {
     writer: *Writer,
-    descriptors: [family_capacity]*const Descriptor = undefined,
-    count: usize = 0,
+    descriptors: BoundedArray(*const Descriptor, family_capacity) = .{},
 
     pub fn family(self: *Encoder, comptime descriptor: Descriptor) Error!Family(descriptor) {
         comptime validate(descriptor);
-        if (self.count == self.descriptors.len) return error.MetricCapacity;
-        for (self.descriptors[0..self.count]) |previous| {
+        if (self.descriptors.full()) return error.MetricCapacity;
+        for (self.descriptors.constSlice()) |previous| {
             if (conflicts(previous, &descriptor)) return error.DuplicateMetric;
         }
-        self.descriptors[self.count] = &descriptor;
-        self.count += 1;
+        self.descriptors.appendAssumeCapacity(&descriptor);
         try self.writer.writeAll("# HELP " ++ descriptor.name ++ " ");
         try escape(self.writer, descriptor.help, false);
         try self.writer.writeAll("\n# TYPE " ++ descriptor.name ++ " " ++
