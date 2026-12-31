@@ -194,7 +194,7 @@ pub const Discovery = struct {
     pub fn schedule(self: *const Discovery) types_mod.Schedule {
         if (self.stopped) return .{};
         var next = self.engine.nextDeadlineMs();
-        if (self.engine.lookup == null and self.demand.active()) next = @min(next, self.query_due_ms);
+        if (!self.engine.isLookupActive() and self.demand.active()) next = @min(next, self.query_due_ms);
         return .{ .deadline = time.optionalMilliseconds(next) };
     }
 
@@ -202,7 +202,7 @@ pub const Discovery = struct {
     pub fn advance(self: *Discovery, io: std.Io, now_ms: u64, ready: *[2]bool, out: []adapter.Candidate) Error!Result {
         if (self.stopped) return error.Stopped;
         var start_failure: ?Failure = null;
-        if (self.demand.active() and self.engine.lookup == null and now_ms >= self.query_due_ms) {
+        if (self.demand.active() and !self.engine.isLookupActive() and now_ms >= self.query_due_ms) {
             self.startLookup(io, now_ms) catch |err| {
                 start_failure = .{ .cause = err, .stage = .outbound };
                 self.query_due_ms = now_ms +| self.options.local_retry_ms;
