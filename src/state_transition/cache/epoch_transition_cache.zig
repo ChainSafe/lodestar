@@ -565,6 +565,7 @@ pub const EpochTransitionCache = struct {
         );
         const validator_flat_cache = &reused_cache.validator_flat_cache;
         switch (validators_view.inner) {
+            .izar => return error.UnsupportedFork,
             inline else => |view| {
                 const Validators = @TypeOf(view.*).SszType;
                 errdefer Diagnostics.fallback(

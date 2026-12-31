@@ -1,3 +1,4 @@
+import {ForkAll} from "@lodestar/params";
 import {DataAvailabilityStatus, EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
 import {AttesterSlashing, BeaconBlock, Epoch, IndexedAttestation, Root, RootHex, Slot} from "@lodestar/types";
 import {
@@ -162,7 +163,7 @@ export interface IForkChoice {
    * `executionStatus` is ignored for a gloas block, it inherits the status of the parent variant it builds on.
    */
   onBlock(
-    block: BeaconBlock,
+    block: BeaconBlock<ForkAll>,
     state: IBeaconStateView,
     receiveDelayMs: number,
     importDelayMs: number,
@@ -188,7 +189,7 @@ export interface IForkChoice {
    * The supplied `attestation` **must** pass the `in_valid_indexed_attestation` function as it
    * will not be run here.
    */
-  onAttestation(attestation: IndexedAttestation, attDataRoot: string, forceImport?: boolean): void;
+  onAttestation(attestation: IndexedAttestation<ForkAll>, attDataRoot: string, forceImport?: boolean): void;
   /**
    * Register attester slashing in order not to consider their votes in `getHead`
    *
@@ -196,7 +197,7 @@ export interface IForkChoice {
    *
    * https://github.com/ethereum/consensus-specs/blob/v1.2.0-rc.3/specs/phase0/fork-choice.md#on_attester_slashing
    */
-  onAttesterSlashing(slashing: AttesterSlashing): void;
+  onAttesterSlashing(slashing: AttesterSlashing<ForkAll>): void;
   /**
    * Process PTC (Payload Timeliness Committee) messages from a block
    * Updates the PTC votes for the attested beacon block
@@ -303,7 +304,7 @@ export interface IForkChoice {
     descendantPayloadStatus: PayloadStatus
   ): boolean;
   /**
-   * Prune items up to a finalized root.
+   * Prune items up to a finalized root: the finalized checkpoint block or one of its ancestors.
    */
   prune(finalizedRoot: RootHex): ProtoBlock[];
   setPruneThreshold(threshold: number): void;

@@ -130,6 +130,7 @@ pub fn applyParentExecutionPayload(
     requests: *const ForkTypes(fork).ExecutionRequests.Type,
     diag: ?*Diagnostics,
 ) !void {
+    if (comptime fork.gte(.izar)) return error.UnsupportedFork;
     errdefer Diagnostics.fallback(diag, "operation=apply_parent_execution_payload fork={s}", .{@tagName(fork)});
     const parent_bid = try state.inner.getReadonly("latest_execution_payload_bid");
     const parent_block_hash = (try parent_bid.getFieldRoot("block_hash")).*;

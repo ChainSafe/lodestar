@@ -45,6 +45,7 @@ pub fn loadState(
     const pool = seed_state.nodePool();
 
     return switch (fork) {
+        .izar => error.UnsupportedFork,
         inline else => |f| try loadStateForFork(allocator, pool, f, seed_state, ForkTypes(f).BeaconState, state_bytes, seed_validators_bytes, diag),
     };
 }

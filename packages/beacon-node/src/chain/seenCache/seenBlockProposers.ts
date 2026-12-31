@@ -1,5 +1,6 @@
+import {ForkAll} from "@lodestar/params";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {Epoch, RootHex, Slot, ValidatorIndex, phase0} from "@lodestar/types";
+import {Epoch, RootHex, SignedBeaconBlockHeader, Slot, ValidatorIndex} from "@lodestar/types";
 import {MapDef, byteArrayEquals} from "@lodestar/utils";
 
 /** Two distinct block roots signed by the same proposer for the same slot are sufficient to establish an equivocation */
@@ -24,8 +25,8 @@ export class SeenBlockProposers {
   );
   private readonly signedBlockHeadersBySlot = new MapDef<
     Slot,
-    MapDef<ValidatorIndex, Map<RootHex, phase0.SignedBeaconBlockHeader>>
-  >(() => new MapDef<ValidatorIndex, Map<RootHex, phase0.SignedBeaconBlockHeader>>(() => new Map()));
+    MapDef<ValidatorIndex, Map<RootHex, SignedBeaconBlockHeader<ForkAll>>>
+  >(() => new MapDef<ValidatorIndex, Map<RootHex, SignedBeaconBlockHeader<ForkAll>>>(() => new Map()));
   private finalizedSlot: Slot = 0;
 
   isKnown(blockSlot: Slot, proposerIndex: ValidatorIndex): boolean {
@@ -72,7 +73,7 @@ export class SeenBlockProposers {
   getEquivocationHeaders(
     blockSlot: Slot,
     proposerIndex: ValidatorIndex
-  ): [phase0.SignedBeaconBlockHeader, phase0.SignedBeaconBlockHeader] | null {
+  ): [SignedBeaconBlockHeader<ForkAll>, SignedBeaconBlockHeader<ForkAll>] | null {
     const signedBlockHeaderByRoot = this.signedBlockHeadersBySlot.get(blockSlot)?.get(proposerIndex);
     if (
       signedBlockHeaderByRoot === undefined ||
@@ -89,7 +90,7 @@ export class SeenBlockProposers {
     blockSlot: Slot,
     proposerIndex: ValidatorIndex,
     blockRoot: RootHex,
-    signedBlockHeader: phase0.SignedBeaconBlockHeader
+    signedBlockHeader: SignedBeaconBlockHeader<ForkAll>
   ): void {
     if (blockSlot < this.finalizedSlot) {
       throw Error(`blockSlot ${blockSlot} < finalizedSlot ${this.finalizedSlot}`);
