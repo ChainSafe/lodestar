@@ -313,9 +313,10 @@ from #2 and #2b.
   of #2 or #2b shortly before `ATTESTATION_DUE_BPS` or `PAYLOAD_DUE_BPS`. The hop takes 5 to
   40 ms on a local network: blocks and envelopes sent 10 to 25 ms before the deadline split
   the votes in some slots. Compare the arrival times in the debug logs.
-- `--adversarial.delay.firstPeersBps=0` with a late `otherPeersBps` is a late block or
-  envelope of which only the own node knows before that time, so its own validators already
-  vote for it.
+- `--adversarial.delay.firstPeersBps=0` with a late `otherPeersBps` sends the block or
+  envelope to no peer before that time, but its own validators already vote for it. This
+  does not hide a block: peers see its data columns and the attestations of the own
+  validators and request it by root. Use #2b for a block that has to be late.
 - Data columns still go to all peers at once. The blocks of an equivocation and a block held
   back by `--adversarial.delay.blockAfterEnvelope` do not use it.
 
