@@ -252,7 +252,7 @@ export async function produceBlockBody<T extends BlockType>(
     );
     // parentExecutionRequests fetched once by the entrypoint (isExtendingPayload aligns with the
     // build-on-full decision used to select this bid; default value when building on an empty parent)
-    gloasBody.parentExecutionRequests = parentExecutionRequests;
+    gloasBody.parentExecutionRequests = parentExecutionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>;
     blockBody = gloasBody as AssembledBodyType<T>;
 
     this.logger.verbose("Produced block with builder bid", {
@@ -388,7 +388,7 @@ export async function produceBlockBody<T extends BlockType>(
       blockSlot - 1
     );
     // parentExecutionRequests fetched once by the entrypoint (default value when building on an empty parent)
-    gloasBody.parentExecutionRequests = parentExecutionRequests;
+    gloasBody.parentExecutionRequests = parentExecutionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>;
     blockBody = gloasBody as AssembledBodyType<T>;
 
     // Store execution payload data required to construct execution payload envelope later

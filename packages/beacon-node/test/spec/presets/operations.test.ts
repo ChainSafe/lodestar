@@ -1,7 +1,7 @@
 import path from "node:path";
 import {createChainForkConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
-import {ACTIVE_PRESET, ForkName, ForkPostGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {ACTIVE_PRESET, ForkName, ForkPostGloas, ForkPreIzar, ForkSeq, isForkPostGloas} from "@lodestar/params";
 import {InputType} from "@lodestar/spec-test-util";
 import {
   BeaconStateAllForks,
@@ -141,7 +141,7 @@ const operationFns: Record<string, BlockProcessFn<CachedBeaconStateAllForks>> = 
   parent_execution_payload: (state, testCase: {block: BeaconBlock}) => {
     blockFns.processParentExecutionPayload(
       state as CachedBeaconStatePostGloas,
-      testCase.block as BeaconBlock<ForkPostGloas>
+      testCase.block as BeaconBlock<ForkPostGloas & ForkPreIzar>
     );
   },
 
