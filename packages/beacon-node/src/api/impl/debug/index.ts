@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
-import {ApplicationMethods} from "@lodestar/api/server";
-import {ExecutionStatus, PayloadStatus} from "@lodestar/fork-choice";
+import {ApiError, ApplicationMethods} from "@lodestar/api/server";
+import {ExecutionStatus, PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {ForkPostDeneb, ZERO_HASH_HEX, isForkPostDeneb, isForkPostFulu, isForkPostGloas} from "@lodestar/params";
 import {computeTimeAtSlot} from "@lodestar/state-transition";
 import {BeaconState, DataColumnSidecar, DataColumnSidecars, type SignedBeaconBlock, sszTypesFor} from "@lodestar/types";
@@ -8,7 +8,7 @@ import {fromHex, toRootHex} from "@lodestar/utils";
 import {getBlobKzgCommitments} from "../../../util/dataColumns.js";
 import {isOptimisticBlock} from "../../../util/forkChoice.js";
 import {getStateSlotFromBytes} from "../../../util/multifork.js";
-import {getBlockResponse} from "../beacon/blocks/utils.js";
+import {getBlockResponse, getRetainedCanonicalNode} from "../beacon/blocks/utils.js";
 import {getStateResponseWithRegen} from "../beacon/state/utils.js";
 import {ApiModules} from "../types.js";
 import {assertUniqueItems} from "../utils.js";
@@ -171,6 +171,20 @@ export function getDebugApi({
       const fork = config.getForkName(block.message.slot);
       const blockRootHex = toRootHex(sszTypesFor(fork).BeaconBlock.hashTreeRoot(block.message));
 
+      let payloadExecutionOptimistic = executionOptimistic;
+      let payloadFinalized = finalized;
+      let retained: ProtoBlock | null = null;
+      if (isForkPostGloas(fork)) {
+        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
+        retained = payloadFinalized
+          ? getRetainedCanonicalNode(chain.forkChoice, block.message.slot, blockRootHex)
+          : null;
+        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
+        payloadExecutionOptimistic = payloadFinalized
+          ? retained?.payloadStatus === PayloadStatus.FULL && isOptimisticBlock(retained)
+          : fullBlock === null || isOptimisticBlock(fullBlock);
+      }
+
       let dataColumnSidecars: DataColumnSidecar[];
 
       const blobCount = isForkPostDeneb(fork)
@@ -178,6 +192,9 @@ export function getDebugApi({
         : 0;
 
       if (isForkPostFulu(fork) && blobCount > 0) {
+        if (retained?.payloadStatus === PayloadStatus.EMPTY) {
+          throw new ApiError(404, `dataColumnSidecars not found for slot=${block.message.slot} root=${blockRootHex}`);
+        }
         dataColumnSidecars = await chain.getDataColumnSidecars(block.message.slot, blockRootHex);
 
         if (dataColumnSidecars.length === 0) {
@@ -187,14 +204,6 @@ export function getDebugApi({
         }
       } else {
         dataColumnSidecars = [];
-      }
-
-      let payloadExecutionOptimistic = executionOptimistic;
-      let payloadFinalized = finalized;
-      if (isForkPostGloas(fork)) {
-        payloadFinalized = finalized && blockRootHex !== chain.forkChoice.getFinalizedCheckpoint().rootHex;
-        const fullBlock = payloadFinalized ? null : chain.forkChoice.getBlockHex(blockRootHex, PayloadStatus.FULL);
-        payloadExecutionOptimistic = !payloadFinalized && (fullBlock === null || isOptimisticBlock(fullBlock));
       }
 
       return {
