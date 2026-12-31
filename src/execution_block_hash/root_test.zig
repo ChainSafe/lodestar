@@ -123,8 +123,9 @@ fn buildTransactions(arena: Allocator) ![]const []const u8 {
 /// SSZ `ExecutionRequests` of `fork`: two deposits, the first with an amount
 /// and index, then one default request of every other type.
 fn buildExecutionRequests(allocator: Allocator, fork: ForkSeq) ![]u8 {
-    const request_bytes = [_]usize{ 2 * 192, 76, 116, 184, 68, 150, 108 };
-    const list_count: usize = if (fork.gte(.heze)) 7 else if (fork.gte(.gloas)) 5 else 3;
+    // The validator and builder deposit lists that izar adds are empty, which leaves the requests hash of heze
+    const request_bytes = [_]usize{ 2 * 192, 76, 116, 184, 68, 150, 108, 0, 0 };
+    const list_count: usize = if (fork.gte(.izar)) 9 else if (fork.gte(.heze)) 7 else if (fork.gte(.gloas)) 5 else 3;
     const lists = request_bytes[0..list_count];
 
     var out: std.ArrayList(u8) = .empty;
