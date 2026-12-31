@@ -32,6 +32,26 @@ which SSZ type to test within the target. See source files for the mapping.
 
 BLS inputs are raw bytes interpreted directly as compressed point encodings.
 
+### leanXMSS
+
+| Target        | Binary             | Description                                                                                                                                                          |
+| ------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `xmss_verify` | `fuzz-xmss_verify` | `verify` and `verifyMany` must agree with the verifier that [ethereum/eth-xmss-vrf](https://github.com/ethereum/eth-xmss-vrf) proves equivalent to the specification |
+
+Each input is a batch of up to 64 items. An item picks an entry of a pool that
+`tools/write_xmss_pool.zig` makes at build time: keys whose chain values are all
+known, digests ground for them that verify, that miss the digit sum, or that pass
+under a root one bit off, signatures from this repository's signer, and the
+specification's vectors. The item can then open a chain at another step, change
+the message or randomizer and reopen the chains, take fields from the previous
+item, flip one bit, or repeat the previous item. See the source file for the
+layout. A disagreement prints the item, each verdict and the record in the format
+of `src/lean_xmss/testdata`, then aborts.
+
+Only the Keccak engine that the CPU prefers is exercised. The proven verifier is
+Linux assembly for x86_64 and aarch64, so the target is not built on other
+platforms.
+
 ## Prerequisites
 
 Install AFL++ so that `afl-cc` and `afl-fuzz` are on your `PATH`.
@@ -81,6 +101,10 @@ configured to pipe core dumps. If you cannot change sysctl as root, run with:
 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 zig build run-ssz_basic
 ```
 
+The handler then holds each crashing process for longer than AFL++ waits, so
+crashes are saved under `hangs/`, not `crashes/`. `xmss_verify` turns core dumps
+off for itself and is not affected.
+
 BLS targets work the same way:
 
 ```sh
@@ -99,7 +123,7 @@ with `afl-cmin` after each round, and repeats indefinitely:
 ./fuzz-loop.sh --help
 Usage: ./fuzz-loop.sh [targets...]
 
-Groups:  all, ssz, bls
+Groups:  all, ssz, bls, xmss
 Targets: ssz_basic ssz_bitlist ssz_bitvector ssz_bytelist ssz_containers ssz_lists bls_public_key bls_signature bls_aggregate_pk bls_aggregate_sig
 
 Examples:

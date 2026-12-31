@@ -18,6 +18,11 @@
             .url = "git+https://github.com/ChainSafe/hashtree-z.git#03081415880c8e74e1c47394ebd03d8b27527acf",
             .hash = "hashtree-0.1.0-sBOovoUYAADmT-zt6r5C1PTVh7lYMkfcfB82Wr60ggzG",
         },
+        .eth_xmss_vrf = .{
+            .url = "git+https://github.com/ethereum/eth-xmss-vrf#7d969841ae4fd7a1b54d6da5c31ef4faeaca556c",
+            .hash = "N-V-__8AAFqsRQD1ETK7D49yolMj57NtTPhQOJI-twB10NYZ",
+            .lazy = true,
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "tools" },
 }

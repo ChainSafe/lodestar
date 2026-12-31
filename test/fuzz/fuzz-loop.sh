@@ -9,12 +9,13 @@ LOGS_DIR="${FUZZ_DIR}/logs"
 
 SSZ_TARGETS=(ssz_basic ssz_bitlist ssz_bitvector ssz_bytelist ssz_containers ssz_signed_block ssz_lists ssz_chunked_leaf_set)
 BLS_TARGETS=(bls_public_key bls_signature bls_aggregate_pk bls_aggregate_sig)
-ALL_TARGETS=("${SSZ_TARGETS[@]}" "${BLS_TARGETS[@]}")
+XMSS_TARGETS=(xmss_verify)
+ALL_TARGETS=("${SSZ_TARGETS[@]}" "${BLS_TARGETS[@]}" "${XMSS_TARGETS[@]}")
 
 usage() {
     echo "Usage: $0 [targets...]"
     echo ""
-    echo "Groups:  all, ssz, bls"
+    echo "Groups:  all, ssz, bls, xmss"
     echo "Targets: ${ALL_TARGETS[*]}"
     echo ""
     echo "Examples:"
@@ -37,6 +38,7 @@ resolve_targets() {
             all)       resolved+=("${ALL_TARGETS[@]}") ;;
             ssz)       resolved+=("${SSZ_TARGETS[@]}") ;;
             bls)       resolved+=("${BLS_TARGETS[@]}") ;;
+            xmss)      resolved+=("${XMSS_TARGETS[@]}") ;;
             *)
                 # Validate that the target actually exists
                 local valid=false
@@ -49,7 +51,7 @@ resolve_targets() {
                 if ! $valid; then
                     echo "Error: unknown target '${arg}'" >&2
                     echo "Valid targets: ${ALL_TARGETS[*]}" >&2
-                    echo "Valid groups: all, ssz, bls" >&2
+                    echo "Valid groups: all, ssz, bls, xmss" >&2
                     exit 1
                 fi
                 resolved+=("$arg")
