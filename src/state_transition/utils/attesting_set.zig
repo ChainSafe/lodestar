@@ -17,9 +17,8 @@ const isActiveValidator = @import("validator.zig").isActiveValidator;
 
 pub const AttestingSet = struct {
     epoch: u64,
-    /// In core rank order, best first
+    /// Sorted by validator index, like the orbit
     core: []u64,
-    /// Sorted by validator index
     orbit: []u64,
     orbit_candidate_count: u64,
 
@@ -162,6 +161,7 @@ pub fn initializeAttestingSets(allocator: Allocator, config: *const BeaconConfig
         index.* = rank.index;
         in_core.set(@intCast(rank.index));
     }
+    std.mem.sortUnstable(u64, core, {}, std.sort.asc(u64));
 
     var orbit_candidates: std.ArrayList(u64) = .empty;
     defer orbit_candidates.deinit(allocator);

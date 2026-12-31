@@ -260,7 +260,7 @@ pub const PubkeyCache = struct {
     }
 
     fn isDerivedXmssPubkeyUnlocked(self: *const PubkeyCache, index: usize, pubkey: *const PqPubkey) bool {
-        if (!izar.isLegacyDigestShape(pubkey) or index >= self.entries.count()) return false;
+        if (index >= self.entries.count()) return false;
         return std.mem.eql(u8, &izar.computeLegacyXmssPubkey(&self.entries.keys()[index]), pubkey);
     }
 

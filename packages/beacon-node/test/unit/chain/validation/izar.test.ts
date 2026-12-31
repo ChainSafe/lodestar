@@ -166,15 +166,14 @@ describe("izar gossip validation", () => {
     const decisionRoot = toRootHex(Buffer.alloc(32, 0xd2));
     const committee = Uint32Array.from([12, 10, 11]);
 
-    function getChain(opts: {izarForkEpoch?: number; currentSlot?: Slot; headSlot?: Slot} = {}): IBeaconChain {
+    function getChain(opts: {izarForkEpoch?: number; currentSlot?: Slot; blockSlot?: Slot} = {}): IBeaconChain {
       const headBlock = generateProtoBlock({
-        slot: attSlot,
+        slot: opts.blockSlot ?? attSlot,
         blockRoot: toRootHex(blockRoot),
         targetRoot: toRootHex(targetRoot),
       });
       const forkChoice = {
         getBlockDefaultStatus: (root: Root) => (toRootHex(root) === headBlock.blockRoot ? headBlock : null),
-        getHead: () => ({...headBlock, slot: opts.headSlot ?? attSlot}),
         getDependentRoot: () => decisionRoot,
       } as Partial<IForkChoice> as IForkChoice;
       const shuffling: EpochShuffling = {
@@ -268,10 +267,10 @@ describe("izar gossip validation", () => {
       ]);
     });
 
-    it("ignores an attestation whose target epoch the head state no longer holds", async () => {
-      const chain = getChain({headSlot: computeStartSlotAtEpoch(attEpoch + 2)});
+    it("ignores an attestation whose target epoch the state of the attested block no longer holds", async () => {
+      const chain = getChain({blockSlot: computeStartSlotAtEpoch(attEpoch + 2)});
       expect(await validateGossip(chain, [toGossip(await getAttestation(chain, 10))])).toEqual([
-        AttestationErrorCode.TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH,
+        AttestationErrorCode.TARGET_EPOCH_BEFORE_BLOCK_PREVIOUS_EPOCH,
       ]);
     });
 
