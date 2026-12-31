@@ -307,7 +307,8 @@ export function getBeaconBlockApi(
     const msToBlockSlot = computeTimeAtSlot(config, slot, chain.genesisTime) * 1000 - Date.now();
     if (msToBlockSlot <= MAX_API_CLOCK_DISPARITY_MS && msToBlockSlot > 0) {
       // If block is a bit early, hold it in a promise. Equivalent to a pending queue.
-      await sleep(msToBlockSlot);
+      // Wait for the clock instead of a timer, a timer can fire early and the import would fail with FUTURE_SLOT.
+      await chain.clock.waitForSlot(slot);
     }
 
     if (broadcastValidation === routes.beacon.BroadcastValidation.consensusAndEquivocation) {
