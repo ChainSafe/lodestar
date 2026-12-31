@@ -9,7 +9,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://chainsafe.github.io/lodestar/images/favicon-512x512.png">
 <script src="https://plausible.io/js/script.js" defer="defer" data-domain="chainsafe.github.io/lodestar"></script><link rel="stylesheet" href="/lodestar/assets/css/styles.a0c064e1.css">
-<script src="/lodestar/assets/js/runtime~main.6a2a3666.js" defer="defer"></script>
+<script src="/lodestar/assets/js/runtime~main.17bce97d.js" defer="defer"></script>
 <script src="/lodestar/assets/js/main.a2637b78.js" defer="defer"></script>
 </head>
 <body class="navigation-with-keyboard">
@@ -48,7 +48,7 @@
 <p>Server url hosting Beacon Node APIs to fetch weak subjectivity state. Fetch latest finalized by default, else set --wssCheckpoint</p>
 <p>type: <code>string</code></p>
 <h4 class="anchor anchorWithStickyNavbar_d3C5" id="--checkpointstate"><code>--checkpointState</code><a href="#--checkpointstate" class="hash-link" aria-label="Direct link to --checkpointstate" title="Direct link to --checkpointstate">​</a></h4>
-<p>File path or url to finalized checkpoint state to start syncing from</p>
+<p>Path or URL to a finalized checkpoint state, which must be at the start slot of an epoch</p>
 <p>type: <code>string</code></p>
 <h4 class="anchor anchorWithStickyNavbar_d3C5" id="--wsscheckpoint"><code>--wssCheckpoint</code><a href="#--wsscheckpoint" class="hash-link" aria-label="Direct link to --wsscheckpoint" title="Direct link to --wsscheckpoint">​</a></h4>
 <p>Start beacon node off a state at the provided weak subjectivity checkpoint, to be supplied in &lt;blockRoot&gt;:&lt;epoch&gt; format. For example, 0x1234:100 will sync and start off from the weak subjectivity state at checkpoint of epoch 100 with block root 0x1234.</p>
