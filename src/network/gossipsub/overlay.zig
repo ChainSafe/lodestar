@@ -347,12 +347,14 @@ pub const Overlay = struct {
         var candidate_peers: [c.peers_cap]u16 = undefined;
         const n = self.candidates(context, topic, &candidate_peers, true, 0);
         self.shuffle(candidate_peers[0..n]);
+        // Read before the outbound grafts, which can lift a low mesh past this mark short of its target.
+        const below_low = members.count() < c.mesh_d_low;
         var out = outboundCount(context, members);
         for (candidate_peers[0..n]) |peer| {
             if (out >= c.mesh_d_out) break;
             if (outbound(context, peer) and self.graft(context, topic, peer, .fill_outbound)) out += 1;
         }
-        if (members.count() < c.mesh_d_low) {
+        if (below_low) {
             for (candidate_peers[0..n]) |peer| {
                 if (members.count() >= c.mesh_d) break;
                 _ = self.graft(context, topic, peer, .fill_mesh);

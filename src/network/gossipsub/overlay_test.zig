@@ -160,6 +160,20 @@ test "gossip policy outbound repair applies inside mesh degree limits" {
     try std.testing.expect(f.g.overlay.mesh(f.topic).isSet(9));
 }
 
+test "gossip policy outbound repair does not stop a low mesh from filling to its target" {
+    for ([_]usize{ c.mesh_d_low - 1, c.mesh_d_low }, [_]usize{ c.mesh_d, c.mesh_d_low + 1 }) |members, expected| {
+        var f = try Fixture.init(10);
+        defer f.g.deinit();
+        for (0..members) |peer| f.g.overlay.rows[f.topic].mesh.set(peer);
+        f.g.peers.rows[f.g.sessions.rows[9].logical.index].direction = .outbound;
+        const context = f.context(2);
+        f.g.cycle.takeSnapshot(context.sessions, context.peers, context.now);
+        f.g.overlay.maintain(&context, f.topic);
+        try std.testing.expect(f.g.overlay.mesh(f.topic).isSet(9));
+        try std.testing.expectEqual(expected, f.g.overlay.mesh(f.topic).count());
+    }
+}
+
 test "gossip policy mesh queue pressure preserves required action ownership" {
     var f = try Fixture.init(1);
     defer f.g.deinit();
