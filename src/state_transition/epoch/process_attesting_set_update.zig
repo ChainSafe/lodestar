@@ -85,7 +85,7 @@ pub fn processAttestingSetUpdate(
 }
 
 /// `compute_core_indices_and_update_churn`: updates `state.core_entry_balance` and returns the
-/// core of `epoch` in rank order. Caller owns the slice.
+/// core of `epoch`, sorted by validator index. Caller owns the slice.
 fn computeCoreIndicesAndUpdateChurn(
     allocator: Allocator,
     config: *const BeaconConfig,
@@ -101,25 +101,17 @@ fn computeCoreIndicesAndUpdateChurn(
     // Core validators stay while active, slashed ones until their exit epoch
     var in_core = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
     defer in_core.deinit(allocator);
-    var core_count: usize = 0;
     for (previous.core) |index| {
         if (index >= validators.len) return error.InvalidAttestingSetIndex;
-        if (isActiveValidator(&validators[@intCast(index)], epoch)) {
-            in_core.set(@intCast(index));
-            core_count += 1;
-        }
+        if (isActiveValidator(&validators[@intCast(index)], epoch)) in_core.set(@intCast(index));
     }
+    const core_count = in_core.count();
 
     // During an inactivity leak no validator enters a non-empty core
     if (isInInactivityLeak(current_epoch, try state.finalizedEpoch()) and core_count > 0) {
         const core = try allocator.alloc(u64, core_count);
-        var i: usize = 0;
-        for (previous.core) |index| {
-            if (in_core.isSet(@intCast(index))) {
-                core[i] = index;
-                i += 1;
-            }
-        }
+        var members = in_core.iterator(.{});
+        for (core) |*index| index.* = members.next().?;
         return core;
     }
 
@@ -168,13 +160,9 @@ fn computeCoreIndicesAndUpdateChurn(
     try state.inner.set("core_entry_balance", if (admitted.items.len < entrant_count) budget else 0);
 
     const core = try allocator.alloc(u64, staying.items.len + admitted.items.len);
-    errdefer allocator.free(core);
-    var ranks = try allocator.alloc(CoreRank, core.len);
-    defer allocator.free(ranks);
-    @memcpy(ranks[0..staying.items.len], staying.items);
-    @memcpy(ranks[staying.items.len..], admitted.items);
-    std.mem.sortUnstable(CoreRank, ranks, {}, CoreRank.lessThan);
-    for (ranks, core) |rank, *index| index.* = rank.index;
+    for (staying.items, core[0..staying.items.len]) |rank, *index| index.* = rank.index;
+    for (admitted.items, core[staying.items.len..]) |rank, *index| index.* = rank.index;
+    std.mem.sortUnstable(u64, core, {}, std.sort.asc(u64));
     return core;
 }
 
