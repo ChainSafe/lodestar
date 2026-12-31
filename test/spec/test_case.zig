@@ -123,9 +123,9 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
             errdefer pre_state_all_forks.deinit();
 
             var f = try pre_state_all_forks.fork();
-            const fork_epoch = try f.get("epoch");
             var fixture_config = try loadSpecTestConfig(allocator, dir);
             defer fixture_config.deinit();
+            const fork_epoch = @max(try f.get("epoch"), configuredForkEpoch(fork, fixture_config.overrides));
             return try TestCachedBeaconState.initFromStateWithConfig(allocator, pool, pre_state_all_forks, fork, fork_epoch, fixture_config.overrides);
         }
 
@@ -149,6 +149,19 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
             return post_state_all_forks;
         }
     };
+}
+
+/// The tested fork's epoch in the fixture config, 0 when unset. Some vectors move `state.fork.epoch`
+/// past a config pinned to 0, while consensus-specs#6107 schedules the fork after a state built at
+/// genesis, so callers take the later of the two.
+fn configuredForkEpoch(comptime fork: ForkSeq, overrides: ChainConfig.OptionalChainConfig) Epoch {
+    const field = comptime blk: {
+        var name: [fork.name().len]u8 = undefined;
+        _ = std.ascii.upperString(&name, fork.name());
+        break :blk name ++ "_FORK_EPOCH";
+    };
+    if (comptime !@hasField(ChainConfig.OptionalChainConfig, field)) return 0;
+    return @field(overrides, field) orelse 0;
 }
 
 const SpecTestConfig = struct {

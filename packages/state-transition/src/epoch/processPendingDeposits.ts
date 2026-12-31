@@ -10,7 +10,7 @@ import {addValidatorToRegistry, isValidDepositSignature} from "../block/processD
 import {CachedBeaconStateElectra, EpochTransitionCache} from "../types.js";
 import {increaseBalance} from "../util/balance.js";
 import {hasCompoundingWithdrawalCredential, isValidatorKnown} from "../util/electra.js";
-import {computeStartSlotAtEpoch} from "../util/epoch.js";
+import {computeEpochAtSlot, computeStartSlotAtEpoch} from "../util/epoch.js";
 import {getActivationChurnLimit, getActivationExitChurnLimit} from "../util/validator.js";
 
 /**
@@ -126,8 +126,13 @@ function applyPendingDeposit(
   const cachedBalances = cache.balances;
 
   if (!isValidatorKnown(state, validatorIndex)) {
-    // Do not create validators with BLS withdrawal credentials, the deposit is skipped without a refund
-    if (fork >= ForkSeq.heze && withdrawalCredentials[0] === BLS_WITHDRAWAL_PREFIX) {
+    // Do not create validators with BLS withdrawal credentials from deposits since Heze, the deposit is skipped
+    // without a refund
+    if (
+      fork >= ForkSeq.heze &&
+      withdrawalCredentials[0] === BLS_WITHDRAWAL_PREFIX &&
+      computeEpochAtSlot(deposit.slot) >= state.config.HEZE_FORK_EPOCH
+    ) {
       return;
     }
     // Verify the deposit signature (proof of possession) which is not checked by the deposit contract

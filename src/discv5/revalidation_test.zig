@@ -114,7 +114,7 @@ test "a PING the destination refuses counts as a miss but a local send fault doe
         try pair.transport_a.engine.routing.upsertVerified(&test_support.endpoint(&pair.record_b), &pair.record_b, 0);
         pair.transport_a.engine.revalidation = .{};
         var faults: fault_io = .{ .base = setup_io.io(), .send = .{}, .send_failure = send_failure };
-        const result = try pair.transport_a.advance(faults.io(), 0, null);
+        const result = pair.transport_a.advanceWith(faults.io(), 0, null);
         // A refused destination fails only the call; local resource pressure also fails the step.
         const failure: ?Transport.Failure = if (send_failure == error.SystemResources) .{ .stage = .outbound, .cause = error.SystemResources } else null;
         try std.testing.expectEqual(failure, result.failure);

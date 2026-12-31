@@ -102,6 +102,7 @@ pub const Error = error{
     FutureBlock,
     BlockBeforeFinalizedSlot,
     NotFinalizedDescendant,
+    NotFinalized,
     AttestationTargetEpochNotCurrentOrPrevious,
     AttestationTargetEpochSlotMismatch,
     UnknownAttestationTarget,
@@ -1242,7 +1243,9 @@ pub const Store = struct {
     fn indexPtcMessages(self: *const Store, block: AnyBeaconBlock, post_state: *CachedBeaconState, out: *PtcMessages) !void {
         if (try post_state.state.slot() == 0) return;
         switch (block.forkSeq()) {
-            inline .gloas, .heze, .izar => |fork| {
+            // Izar blocks carry no payload attestations
+            .izar => return,
+            inline .gloas, .heze => |fork| {
                 const typed = block.castToFork(.full, fork);
                 const state = post_state.state.castToFork(fork);
                 const payload_attestations = typed.body().inner.payload_attestations.items;
@@ -1537,6 +1540,8 @@ pub const Store = struct {
             } else if (self.root_base_status == .invalid) {
                 return error.PayloadInvalidToValid;
             }
+        } else {
+            _ = self.validWalk(parent_payload) catch return error.ParentPayloadInvalid;
         }
 
         const payload = delivered orelse self.appendPayloadAssumeCapacity(.{ .hash = hash, .parent = parent_payload, .status = execution_status });
@@ -1691,25 +1696,36 @@ pub const Store = struct {
     ///   the payload a Gloas root builds on. A zero hash reaches down through the merge block.
     /// - With a null or unknown `latest_valid_hash`, `.from_block` invalidates only the start
     ///   node's own payload and `.child_payload` changes nothing.
+    /// - It never marks a payload that the justified checkpoint builds on. If the walk meets one
+    ///   before `latest_valid_hash`, every payload between it and the start node is still marked.
+    /// - If the walk meets a payload the engine already resolved, `.from_block` marks only the
+    ///   start node's own payload and `.child_payload` changes nothing.
     pub fn onPayloadInvalid(self: *Store, from_root: Root, from_block_hash: Root, latest_valid_hash: ?Root, judged: InvalidJudged) Error!VerdictResult {
         const from = self.blockIndex(from_root) orelse return error.UnknownBlock;
         const start = self.nodeByPayloadHash(from, &from_block_hash) orelse return error.UnknownBlock;
         const own_payloads = self.blocks.items(.own_payload);
-        switch (self.payloadChainStatus(start)) {
-            .syncing => {},
-            .invalid => return .already_applied,
+        const start_status = self.payloadChainStatus(start);
+        switch (start_status) {
+            .syncing, .invalid => {},
             .valid, .pre_merge => return .contradiction,
         }
 
         var count: usize = 0;
+        var lvh_payload: PayloadIndex = NO_PAYLOAD;
         var chain = self.payloadChain(start);
         const lvh_found = if (latest_valid_hash) |lvh| while (chain.next()) |block| {
-            if (std.mem.eql(u8, &self.payloadHash(own_payloads[block]), &lvh)) break true;
+            if (std.mem.eql(u8, &self.payloadHash(own_payloads[block]), &lvh)) {
+                lvh_payload = own_payloads[block];
+                break true;
+            }
             count += 1;
         } else self.isRootBaseHash(&lvh) else false;
         if (!lvh_found) {
+            if (start_status == .invalid) return .already_applied;
             if (judged == .child_payload) return .unusable_lvh;
             count = 1;
+        } else if (start_status == .invalid) {
+            _ = self.validWalk(lvh_payload) catch return .contradiction;
         }
 
         // Payloads in the justified checkpoint's chain are never invalidated. Starting from the
@@ -1733,25 +1749,33 @@ pub const Store = struct {
                 break;
             };
             const payload = own_payloads[block];
-            const conflict = self.payloadStatus(payload) != .syncing;
+            const status = self.payloadStatus(payload);
+            if (status == .invalid) continue;
+            const conflict = status != .syncing;
             const shares_justified_payload = payload < PRE_MERGE_PAYLOAD and justified_payloads.isSet(payload);
             // A justified anchor ancestor has no known payloads, so protect the anchor and its ancestors directly.
             const protected = (self.anchor_ancestor_count > 0 and block <= self.anchor_ancestor_count) or
                 if (justified) |j| block < j or shares_justified_payload else false;
             if (!conflict and !protected) continue;
             if (judged == .child_payload and conflict) return .contradiction;
-            count = if (judged == .from_block) @min(i, 1) else i;
+            count = if (conflict) @min(i, 1) else i;
             break;
         }
         if (count == 0) return .nothing_to_invalidate;
 
         const statuses = self.payloads.items(.status);
         const parents = self.payloads.items(.parent);
+        var lowest = self.nearestPayload(start);
+        for (1..count) |_| lowest = parents[lowest];
+        // An invalid payload at or below `lowest` already makes the whole range invalid.
+        _ = self.validWalk(lowest) catch return .already_applied;
+
         var previous: PayloadIndex = NO_PAYLOAD;
         chain = self.payloadChain(start);
         for (0..count) |_| {
             const payload = own_payloads[chain.next().?];
             std.debug.assert(previous == NO_PAYLOAD or parents[previous] == payload);
+            std.debug.assert(statuses[payload] != .valid);
             statuses[payload] = .invalid;
             previous = payload;
         }
@@ -1852,13 +1876,16 @@ pub const Store = struct {
 
     // --- prune ------------------------------------------------------------------------
 
-    /// Drops every block other than the finalized block and its descendants and returns how many
-    /// it dropped. Block indices held by callers are invalid afterwards. Latest messages for
-    /// dropped blocks keep their slot but lose their block. Unlike the spec, which never drops
-    /// blocks, a later vote for a dropped block is refused, so the validator's previous vote keeps
-    /// its weight until its next accepted vote or until a prune drops that block.
-    pub fn prune(self: *Store) !usize {
-        const finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
+    /// Drops every block other than `finalized_root` and its descendants and returns how many it
+    /// dropped. `finalized_root` is the current finalized block or an ancestor of it. Block indices
+    /// held by callers are invalid afterwards. Latest messages for dropped blocks keep their slot
+    /// but lose their block. Unlike the spec, which never drops blocks, a later vote for a dropped
+    /// block is refused, so the validator's previous vote keeps its weight until its next accepted
+    /// vote or until a prune drops that block.
+    pub fn prune(self: *Store, finalized_root: Root) !usize {
+        const finalized = self.blockIndex(finalized_root) orelse return error.UnknownBlock;
+        const latest_finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
+        if (!self.isAncestor(pendingNode(latest_finalized), pendingNode(finalized))) return error.NotFinalized;
         if (finalized == 0) return 0;
         try head_mod.ensureComputed(self);
         const n = self.blocks.len;

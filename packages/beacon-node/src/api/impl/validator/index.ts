@@ -1243,7 +1243,7 @@ export function getValidatorApi(
         slot,
         parentSlot,
         parentBlockRoot: parentBlockRootHex,
-        parentBlockHash: parentBlock.executionPayloadBlockHash,
+        parentBlockHash: bidParentBlockHash,
         fork,
         builderBoostFactor,
         strictFeeRecipientCheck,

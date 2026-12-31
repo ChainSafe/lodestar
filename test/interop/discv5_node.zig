@@ -30,9 +30,9 @@ const enr_text_size_max = enr_text_prefix.len +
     std.base64.url_safe_no_pad.Encoder.calcSize(discv5.wire.constants.enr_size_max) + 1;
 
 const Node = struct {
+    engine: Engine,
     transport: Transport,
     lookup_active: bool,
-    bootnode: ?enr.Record,
     /// Null without a bootnode: the node then only answers and maintains.
     lookup_due_ms: ?u64,
     peers_logged: usize,
@@ -63,7 +63,7 @@ const Node = struct {
                 finished.queries_started,
                 finished.candidate_count,
                 finished.succeeded_count,
-                self.transport.engine.routing.count(),
+                self.engine.routing.count(),
             });
             self.lookup_active = false;
             self.lookup_due_ms = result.now_ms +| lookup_interval_ms;
@@ -76,10 +76,10 @@ const Node = struct {
 
     fn logRouting(self: *Node, now_ms: u64) void {
         var cursor: usize = 0;
-        var entries = self.transport.engine.routing.iterator(&cursor);
+        var entries = self.engine.routing.iterator(&cursor);
         var verified: usize = 0;
         while (entries.next()) |entry| verified += @intFromBool(entry.last_verified_ms != null);
-        const peers = self.transport.engine.routing.count();
+        const peers = self.engine.routing.count();
         if (peers == self.peers_logged and verified == self.verified_logged) return;
         self.peers_logged = peers;
         self.verified_logged = verified;
@@ -115,20 +115,13 @@ const Node = struct {
         });
     }
 
-    fn addBootnode(self: *Node) !void {
-        const bootnode = if (self.bootnode) |*record| record else return;
-        const address = bootnode.endpointFor(self.transport.sockets.mode()) orelse return error.BootnodeUnreachable;
-        _ = try self.transport.engine.routing.addKnown(&.{ .node_id = bootnode.node_id, .address = address }, bootnode);
-    }
-
     fn maybeStartLookup(self: *Node, io: std.Io, now_ms: u64) !void {
         if (self.lookup_active) return;
         if (now_ms < (self.lookup_due_ms orelse return)) return;
         self.lookup_due_ms = now_ms +| lookup_interval_ms;
         var target: types.NodeId = undefined;
         try io.randomSecure(&target);
-        if (self.transport.engine.routing.count() == 0) try self.addBootnode();
-        const seeds = try self.transport.startLookup(target, null, null);
+        const seeds = try self.engine.startLookup(target, null, null);
         if (seeds == 0) return;
         self.lookup_active = true;
         log.info("lookup_started now_ms={d} target={x} seeds={d}", .{ now_ms, target[0..8], seeds });
@@ -181,24 +174,31 @@ pub fn main(init: std.process.Init) !void {
     else
         try enr.Record.initTrusted(&key, 1, sockets.localAddress());
 
+    const bootnode: ?enr.Record = if (bootnode_text) |text| try enr.Record.initText(text) else null;
+    if (bootnode) |*value| {
+        if (value.endpointFor(sockets.mode()) == null) return error.BootnodeUnreachable;
+    }
+
     const node = try init.arena.allocator().create(Node);
-    try node.transport.init(init.gpa, io, sockets, key, record, .{
-        .address_votes = .{ .{ .enabled = true }, .{ .enabled = true } },
-    });
+    {
+        var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
+        defer std.crypto.secureZero(u8, &seed);
+        try io.randomSecure(&seed);
+        try node.engine.init(init.gpa, key, record, .{
+            .address_votes = .{ .{ .enabled = true }, .{ .enabled = true } },
+            .bootnodes = if (bootnode) |*value| value[0..1] else &.{},
+            .ip_mode = sockets.mode(),
+        }, &seed);
+    }
+    defer node.engine.deinit(init.gpa);
+    node.transport.init(&node.engine, sockets);
     sockets_owned = false;
-    defer node.transport.deinit(init.gpa, io);
+    defer node.transport.deinit(io);
     const now_ms = discv5.driver.monotonicMilliseconds(io);
     node.lookup_active = false;
-    node.bootnode = null;
-    node.lookup_due_ms = null;
+    node.lookup_due_ms = if (bootnode != null) now_ms +| lookup_interval_ms else null;
     node.peers_logged = 0;
     node.verified_logged = 0;
-
-    if (bootnode_text) |text| {
-        node.bootnode = try enr.Record.initText(text);
-        try node.addBootnode();
-        node.lookup_due_ms = now_ms +| lookup_interval_ms;
-    }
 
     var text: [enr_text_size_max]u8 = undefined;
     @memcpy(text[0..enr_text_prefix.len], enr_text_prefix);

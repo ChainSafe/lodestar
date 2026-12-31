@@ -149,8 +149,7 @@ pub fn failed(self: *RoutingTable, node_id: *const types.NodeId, random: std.Ran
 }
 
 /// Adds an operator-supplied contact for lookups. Existing nodes retain their state and record.
-/// A contact that has never responded is evicted on its first missed PING, so the host must keep
-/// its bootnodes and add them again when the table is empty.
+/// A contact that has never responded is evicted on its first missed PING.
 pub fn addKnown(self: *RoutingTable, peer: *const types.Endpoint, record: *const enr.Record) Error!bool {
     try validateNode(&self.local_id, peer, record);
     const index = bucketIndex(types.logDistance(&self.local_id, &peer.node_id));

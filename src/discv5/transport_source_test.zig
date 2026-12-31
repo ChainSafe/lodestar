@@ -1,5 +1,6 @@
 const std = @import("std");
 const net = std.Io.net;
+const Engine = @import("Engine.zig");
 const Transport = @import("Transport.zig");
 const driver = @import("driver.zig");
 const enr = @import("identity/enr.zig");
@@ -14,6 +15,7 @@ const io = std.testing.io;
 /// Two transports without sessions. Each record advertises `advertised` with its socket's port.
 const Nodes = struct {
     records: [2]enr.Record,
+    engines: [2]Engine,
     transports: [2]Transport,
 
     fn init(self: *Nodes, bindings: [2]net.Ip4Address, advertised: [2]u8) !void {
@@ -24,24 +26,27 @@ const Nodes = struct {
             bound += 1;
         }
         var started: usize = 0;
-        errdefer for (self.transports[0..started]) |*transport| transport.engine.deinit(std.testing.allocator);
-        for (&self.transports, &self.records, advertised, [2]u8{ 0x11, 0x22 }) |*transport, *record, last, seed| {
+        errdefer for (self.engines[0..started]) |*engine| engine.deinit(std.testing.allocator);
+        for (&self.engines, &self.transports, &self.records, advertised, [2]u8{ 0x11, 0x22 }) |*engine, *transport, *record, last, seed| {
             const key = try test_support.keyPair(seed);
             record.* = try enr.Record.initTrusted(&key, 1, loopback(last, transport.sockets.localAddress().port()));
-            try transport.init(std.testing.allocator, io, transport.sockets, key, record.*, .{
+            try engine.init(std.testing.allocator, key, record.*, .{
                 .session_capacity = 4,
                 .call_capacity = 4,
                 .call_timeout_ms = 1_000,
                 .challenge_timeout_ms = 1_000,
                 .session_idle_timeout_ms = std.math.maxInt(u64),
-            });
-            test_support.pauseRevalidation(&transport.engine);
+                .ip_mode = transport.sockets.mode(),
+            }, &test_support.seed(seed));
+            transport.init(engine, transport.sockets);
+            test_support.pauseRevalidation(engine);
             started += 1;
         }
     }
 
     fn deinit(self: *Nodes) void {
-        for (&self.transports) |*transport| transport.deinit(std.testing.allocator, io);
+        for (&self.transports) |*transport| transport.deinit(io);
+        for (&self.engines) |*engine| engine.deinit(std.testing.allocator);
     }
 
     /// Advances `node` over its next datagram and returns that datagram.
@@ -49,9 +54,9 @@ const Nodes = struct {
         const transport = &self.transports[node];
         try waitForDatagram(transport.sockets.primary());
         var ready: [2]bool = @splat(true);
-        const input = transport.receive(through, &ready);
+        const input = transport.sockets.receiveReadyDatagram(through, &transport.receive_buffer, &ready);
         const datagram = (try input).?;
-        result.* = try transport.advance(through, driver.monotonicMilliseconds(io), input);
+        result.* = transport.advanceWith(through, driver.monotonicMilliseconds(io), input);
         try std.testing.expectEqual(@as(?Transport.Failure, null), result.failure);
         try std.testing.expect(result.datagram == .accepted);
         return datagram;

@@ -6,7 +6,7 @@ import {
   computeEpochAtSlot,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
-import {IndexedAttestation, Slot, deneb} from "@lodestar/types";
+import {IndexedAttestation, SignedBeaconBlock, Slot, deneb} from "@lodestar/types";
 import {getBlobKzgCommitments} from "../../util/dataColumns.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
@@ -172,7 +172,7 @@ export async function verifyBlocksInEpoch(
     // All signatures at once. Must be called before verifyBlocksStateTransitionOnly()
     // so we hand the BLS job to the worker pool before the main thread
     // is busy with the state transition.
-    const signaturesPromise = verifyBlocksSignatures(this, preState0, blocks, opts);
+    const signaturesPromise = verifyBlocksSignatures(this, preState0, blocks as SignedBeaconBlock[], opts);
 
     // Run state transition only
     const stateTransitionPromise = verifyBlocksStateTransitionOnly(

@@ -643,6 +643,37 @@ test "engine construction releases all allocations on partial failure" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Construction.run, .{ &key, &record });
 }
 
+test "engine seeds its own bootnodes at init and again when a lookup starts on an empty table" {
+    const key = try keyPair(0x11);
+    const record = try enr.Record.initTrusted(&key, 1, loopback(1, 9_001));
+    const bootnode = try enr.Record.initTrusted(&(try keyPair(0x22)), 1, loopback(2, 9_002));
+    const ip6_only = try enr.Record.initTrusted(&(try keyPair(0x33)), 1, test_support.address6(.{ 0x20, 1, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ .{1}, 9_003));
+    var bootnodes = [_]enr.Record{ bootnode, record, ip6_only };
+    var config = engineConfig();
+    config.ip_mode = .ip4;
+    config.bootnodes = &bootnodes;
+    var engine: Engine = undefined;
+    try engine.init(std.testing.allocator, key, record, config, &test_support.seed(1));
+    defer engine.deinit(std.testing.allocator);
+    test_support.pauseRevalidation(&engine);
+    bootnodes = @splat(record);
+
+    try std.testing.expectEqual(@as(usize, 1), engine.routing.count());
+    const seeded = engine.routing.get(&bootnode.node_id).?;
+    try std.testing.expect(seeded.last_verified_ms == null);
+    try std.testing.expectEqual(RoutingTable.Direction.outgoing, seeded.direction);
+
+    var random = std.Random.DefaultPrng.init(1);
+    engine.routing.failed(&bootnode.node_id, random.random());
+    try std.testing.expectEqual(@as(usize, 0), engine.routing.count());
+    try std.testing.expectEqual(@as(usize, 1), try engine.startLookup(record.node_id, null, null));
+    try std.testing.expect(engine.routing.get(&bootnode.node_id).?.last_verified_ms == null);
+
+    engine.routing.failed(&bootnode.node_id, random.random());
+    try std.testing.expectError(error.LookupActive, engine.startLookup(record.node_id, null, null));
+    try std.testing.expectEqual(@as(usize, 0), engine.routing.count());
+}
+
 test "a cold packet during a pending challenge receives the same WHOAREYOU" {
     var pair: Pair = undefined;
     try pair.init();

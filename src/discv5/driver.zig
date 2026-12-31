@@ -1,5 +1,5 @@
 //! Standalone `std.Io` runner for `Transport`. Handles monotonic clock reads and waiting up to
-//! the next engine deadline before calling `Transport.advance`, for callers that do not drive
+//! the next engine deadline before calling `Transport.advanceWith`, for callers that do not drive
 //! `Transport` from their own event loop.
 const std = @import("std");
 const Transport = @import("Transport.zig");
@@ -29,12 +29,12 @@ pub fn step(transport: *Transport, io: std.Io, options: Options) Transport.Error
     const wait_ms: u64 = @intCast(@divCeil(wait_ns, std.time.ns_per_ms));
     var ready: [2]bool = @splat(true);
     const input: Transport.Input = if (wait_ms == 0)
-        transport.receive(io, &ready)
+        transport.sockets.receiveReadyDatagram(io, &transport.receive_buffer, &ready)
     else if (transport.sockets.receiveDatagram(io, &transport.receive_buffer, .{ .duration = .{
         .raw = .fromMilliseconds(@intCast(wait_ms)),
         .clock = .awake,
     } })) |packet| packet else |err| err;
-    return transport.advance(io, @max(before, monotonicMilliseconds(io)), input);
+    return transport.advanceWith(io, @max(before, monotonicMilliseconds(io)), input);
 }
 
 pub fn monotonicMilliseconds(io: std.Io) u64 {

@@ -1,7 +1,7 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {CheckpointWithHex} from "@lodestar/fork-choice";
-import {ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {ForkAll, ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
 import {computeTimeAtSlot, getBlockProposerSignatureSet} from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot, gloas} from "@lodestar/types";
@@ -1512,7 +1512,7 @@ export class BlockInputSync {
   }
 
   /** Returns false if the signature could not be verified */
-  private async isValidProposerSignature(block: SignedBeaconBlock): Promise<boolean> {
+  private async isValidProposerSignature(block: SignedBeaconBlock<ForkAll>): Promise<boolean> {
     const signatureSet = getBlockProposerSignatureSet(this.chain.config, block);
     const res = await wrapError(this.chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: false}));
     return res.err === null && res.result;

@@ -211,6 +211,7 @@ pub const EpochCache = struct {
             "operation=initialize_epoch_cache epoch={d} fork={s}",
             .{ current_epoch, @tagName(state.forkSeq()) },
         );
+        if (state.forkSeq().gte(.izar)) return error.UnsupportedFork;
         const is_genesis = current_epoch == GENESIS_EPOCH;
         const previous_epoch = if (is_genesis) GENESIS_EPOCH else current_epoch - 1;
         const next_epoch = current_epoch + 1;
