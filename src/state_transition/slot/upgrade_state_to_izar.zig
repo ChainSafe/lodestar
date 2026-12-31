@@ -387,7 +387,7 @@ fn eligibleRegistrations(
         if (registration.slot > finalized_slot) continue;
         if (registration.target_index != registration.validator_index) continue;
         const index: usize = @intCast(registration.validator_index);
-        if (registration_of[index] != no_registration) return error.PqRegistrationDuplicate;
+        // Heze keeps one registration for a validator. The upgrade applies them in order, so of several the last counts
         registration_of[index] = @intCast(position);
     }
     return registration_of;
@@ -419,7 +419,6 @@ fn upgradeBuilders(
             // A registration outlives the exit of its builder, whose index another builder can then take
             const index = indexed.find(&registration.builder_pubkey) orelse continue;
             if (pre_builders[index].withdrawable_epoch != c.FAR_FUTURE_EPOCH) continue;
-            if (xmss_pubkey_of[index] != null) return error.PqRegistrationDuplicate;
             xmss_pubkey_of[index] = registration.pq_data;
         }
     }
