@@ -12,7 +12,8 @@ export type NetworkFork =
   | "electra"
   | "fulu"
   | "gloas"
-  | "heze";
+  | "heze"
+  | "izar";
 
 /** IPv4 uses four address bytes; IPv6 uses sixteen and excludes IPv4-mapped addresses. */
 export type IpEndpoint =
