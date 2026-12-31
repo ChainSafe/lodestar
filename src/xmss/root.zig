@@ -106,7 +106,7 @@ pub const LeafRange = struct {
 };
 
 /// A key expanded from its seed for signing: the upper levels of the Merkle tree over its
-/// leaves. `sign` recomputes the lower ones, a subtree of 1024 leaves, for every signature.
+/// leaves. `sign` recomputes the lower ones, a subtree of `2^13` leaves, and keeps those of the last two subtrees.
 ///
 /// The methods may run on several threads at once. `deinit` must not overlap any of them.
 pub const SecretKey = struct {

@@ -8,7 +8,7 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-eth-xmss-vrf = { version = "0.3.0", default-features = false, features = ["std"] }
+eth-xmss-vrf = { version = "0.7.0", default-features = false, features = ["std"] }
 
 # eth-xmss-vrf's own release profile, which a dependency does not bring with it.
 [profile.release]

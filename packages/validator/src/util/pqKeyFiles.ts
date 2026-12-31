@@ -1,39 +1,70 @@
 import fs from "node:fs";
 import {fileURLToPath} from "node:url";
 import {VRF_VALUE_SIZE} from "@lodestar/native/vrf";
-import {fetch, sleep, toPrintableUrl} from "@lodestar/utils";
+import {fetch, sleep, toHex, toPrintableUrl} from "@lodestar/utils";
 import {XmssKeyRange} from "./xmss.js";
 
-/** eth-xmss-vrf's cache of an XMSS key or a VRF tree starts with the first and the last index of its range */
-const CACHE_HEADER_SIZE = 8;
-/** eth-xmss-vrf caches an XMSS key by the nodes of its tree at this height */
-const XMSS_CACHE_HEIGHT = 10;
+/** An ERC-8519 cache starts with its version, the level of its nodes, and the first and the last index of its range */
+const ERC8519_CACHE_VERSION = 1;
+const ERC8519_CACHE_HEADER_SIZE = 10;
+/** The level every client shares XMSS caches at (ERC-8519), and the one eth-xmss-vrf loads */
+const XMSS_CACHE_LEVEL = 13;
 const XMSS_CACHE_NODE_SIZE = 20;
+/** eth-xmss-vrf's own cache format has the range and the nodes of an ERC-8519 cache, without version and level */
+const CACHE_HEADER_SIZE = 8;
 const FETCH_ATTEMPTS = 3;
 const FETCH_TIMEOUT_MS = 60_000;
 
-/** Bytes of a record of the XMSS key cache file of the genesis tool: eth-xmss-vrf's cache of a key over `leaves` */
-export function xmssCacheRecordSize({first, last}: XmssKeyRange): number {
-  return CACHE_HEADER_SIZE + XMSS_CACHE_NODE_SIZE * nodesAtHeight({first, last}, XMSS_CACHE_HEIGHT);
+/** Bytes of the ERC-8519 cache of an XMSS key over `leaves` */
+export function xmssCacheSize(leaves: XmssKeyRange): number {
+  return ERC8519_CACHE_HEADER_SIZE + XMSS_CACHE_NODE_SIZE * nodesAtHeight(leaves, XMSS_CACHE_LEVEL);
+}
+
+/** Bytes of the ERC-8519 cache of a VRF tree over `slots` */
+export function vrfCacheSize(slots: XmssKeyRange): number {
+  return ERC8519_CACHE_HEADER_SIZE + VRF_VALUE_SIZE * nodesAtHeight(slots, vrfCacheLevel(slots));
 }
 
 /**
- * Bytes of a record of the VRF state file of the genesis tool: the root of the tree over `slots`, then leanVRF's cache
- * of it, whose nodes are at half the height of the smallest tree with as many leaves, rounded up
+ * Bytes of a record of the VRF state file of the genesis tool: the root of the tree over `slots`, then eth-xmss-vrf's
+ * cache of it
  */
-export function vrfStateRecordSize({first, last}: XmssKeyRange): number {
-  const height = Math.ceil((last === first ? 0 : (last - first).toString(2).length) / 2);
-  return VRF_VALUE_SIZE + CACHE_HEADER_SIZE + VRF_VALUE_SIZE * nodesAtHeight({first, last}, height);
+export function vrfStateRecordSize(slots: XmssKeyRange): number {
+  return VRF_VALUE_SIZE + CACHE_HEADER_SIZE + VRF_VALUE_SIZE * nodesAtHeight(slots, vrfCacheLevel(slots));
+}
+
+/** The bytes eth-xmss-vrf loads an XMSS key over `leaves` from, given its ERC-8519 cache */
+export function decodeXmssCache(cache: Uint8Array, leaves: XmssKeyRange): Uint8Array {
+  return decodeErc8519Cache(cache, XMSS_CACHE_LEVEL, xmssCacheSize(leaves));
+}
+
+/** The bytes a VRF tree over `slots` is loaded from, given its ERC-8519 cache */
+export function decodeVrfCache(cache: Uint8Array, slots: XmssKeyRange): Uint8Array {
+  return decodeErc8519Cache(cache, vrfCacheLevel(slots), vrfCacheSize(slots));
+}
+
+function decodeErc8519Cache(cache: Uint8Array, level: number, size: number): Uint8Array {
+  if (cache[0] !== ERC8519_CACHE_VERSION || cache[1] !== level) {
+    throw Error(
+      `not a version ${ERC8519_CACHE_VERSION} cache of level ${level}: starts with ${toHex(cache.subarray(0, 2))}`
+    );
+  }
+  if (cache.length !== size) {
+    throw Error(`the cache has ${cache.length} bytes, not ${size}`);
+  }
+  return cache.subarray(ERC8519_CACHE_HEADER_SIZE - CACHE_HEADER_SIZE);
+}
+
+/** Half the height of the smallest tree with as many leaves, rounded up: ERC-8519's default level */
+function vrfCacheLevel({first, last}: XmssKeyRange): number {
+  return Math.ceil((last === first ? 0 : (last - first).toString(2).length) / 2);
 }
 
 function nodesAtHeight({first, last}: XmssKeyRange, height: number): number {
   return Math.floor(last / 2 ** height) - Math.floor(first / 2 ** height) + 1;
 }
 
-/**
- * A key file of the genesis tool (`eth2-val-tools pq-keys`): one record of a fixed size per ERC-8517 account, the
- * record of account `i` at byte `i * size`
- */
+/** A file with the keys of a network: one record of a fixed size per ERC-8517 account, that of account `i` at `i * size` */
 export interface PqKeyFile {
   /** The record of `account`, or null if the file ends before it */
   read(account: number, size: number, signal?: AbortSignal): Promise<Uint8Array | null>;

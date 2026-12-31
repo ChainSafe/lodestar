@@ -49,9 +49,9 @@ dependencies = [
 
 [[package]]
 name = "eth-xmss-vrf"
-version = "0.3.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0726c0ce633de882d1c11e6c746b44e644609057a7ab9663187dc26110e816c2"
+checksum = "c23a2e895e209793b9bba8b17fd49d3237b2d781bd16d7a6a26ea22dc71a143d"
 dependencies = [
  "keccak",
  "sha3",
