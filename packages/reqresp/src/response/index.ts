@@ -1,11 +1,11 @@
 import {PeerId, Stream} from "@libp2p/interface";
-import {Logger, TimeoutError, withTimeout} from "@lodestar/utils";
+import {StreamClosedError} from "@libp2p/utils";
+import {Logger, TimeoutError, sleep, withTimeout} from "@lodestar/utils";
 import {requestDecode} from "../encoders/requestDecode.js";
 import {responseEncodeError, responseEncodeSuccess} from "../encoders/responseEncode.js";
 import {RespStatus} from "../interface.js";
 import {Metrics} from "../metrics.js";
 import {ReqRespRateLimiter} from "../rate_limiter/ReqRespRateLimiter.js";
-import {RequestError, RequestErrorCode} from "../request/errors.js";
 import {Protocol, ReqRespRequest} from "../types.js";
 import {STREAM_DRAIN_TIMEOUT_MS, prettyPrintPeerId, sendChunks} from "../utils/index.js";
 import {ResponseError} from "./errors.js";
@@ -92,8 +92,19 @@ export async function handleRequest({
           // Max count by request for byRange and byRoot
           const requestCount = protocol?.inboundRateLimits?.getRequestCount?.(requestBody) ?? 1;
 
-          if (!rateLimiter.allows(peerId, protocolID, requestCount)) {
-            throw new RequestError({code: RequestErrorCode.REQUEST_RATE_LIMITED});
+          // Spec: the responder MAY withhold the response and MUST NOT respond with an error when rate limiting
+          // https://github.com/ethereum/consensus-specs/blob/v1.7.4/specs/phase0/p2p-interface.md#responding-side
+          const rateLimitDelayMs = rateLimiter.reserve(peerId, protocolID, requestCount);
+          if (rateLimitDelayMs === null) {
+            throw new ResponseError(RespStatus.RATE_LIMITED, "Rate limited");
+          }
+          if (rateLimitDelayMs > 0) {
+            logger.debug("Req  delayed by rate limit", {...logCtx, delayMs: rateLimitDelayMs});
+            await sleep(rateLimitDelayMs, signal);
+            metrics?.incomingRequestRateLimitDelay.observe({method: protocol.method}, rateLimitDelayMs / 1000);
+            if (stream.status !== "open") {
+              throw new StreamClosedError();
+            }
           }
 
           const requestChunk: ReqRespRequest = {

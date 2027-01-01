@@ -8,6 +8,12 @@ const CHECK_DISCONNECTED_PEERS_INTERVAL_MS = 10 * 60 * 1000;
 /** Peers don't request us for 5 mins are considered disconnected */
 const DISCONNECTED_TIMEOUT_MS = 5 * 60 * 1000;
 
+/**
+ * Longest time a request over quota is held before it is served. A request that would wait longer is refused.
+ * Kept below the 5 seconds that requesters still enforcing the deprecated TTFB_TIMEOUT wait for the first byte.
+ */
+export const MAX_RATE_LIMIT_DELAY_MS = 4_000;
+
 type ProtocolID = string;
 
 export class ReqRespRateLimiter {
@@ -54,9 +60,13 @@ export class ReqRespRateLimiter {
     }
   }
 
-  allows(peerId: PeerId, protocolID: string, requestCount: number): boolean {
+  /**
+   * Charges the request to the quotas and returns how long it must be held before it is served, 0 if not at all.
+   * Returns null without charging if the request cannot be served within `MAX_RATE_LIMIT_DELAY_MS`.
+   */
+  reserve(peerId: PeerId, protocolID: string, requestCount: number): number | null {
     if (!this.enabled) {
-      return true;
+      return 0;
     }
 
     const peerIdStr = peerId.toString();
@@ -65,12 +75,20 @@ export class ReqRespRateLimiter {
     const byPeer = this.rateLimitersPerPeer.get(protocolID);
     const total = this.rateLimitersTotal.get(protocolID);
 
-    if ((byPeer && !byPeer.allows(peerIdStr, requestCount)) || (total && !total.allows(null, requestCount))) {
+    const delayMs = Math.max(
+      byPeer?.msUntilAllowed(peerIdStr, requestCount) ?? 0,
+      total?.msUntilAllowed(null, requestCount) ?? 0
+    );
+
+    if (delayMs > MAX_RATE_LIMIT_DELAY_MS) {
       this.opts?.onRateLimit?.(peerId, protocolID);
-      return false;
+      return null;
     }
 
-    return true;
+    byPeer?.consume(peerIdStr, requestCount);
+    total?.consume(null, requestCount);
+
+    return delayMs;
   }
 
   prune(peerId: PeerId): void {
