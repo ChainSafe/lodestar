@@ -67,6 +67,12 @@ export function createEth2GossipsubMetrics(register: RegistryMetricCreator) {
         labelNames: ["subnet", "boundary"],
       }),
     },
+    blockFirstCopy: register.histogram<{status: "sent" | "too_slow"}>({
+      name: "lodestar_gossip_block_first_copy_seconds",
+      help: "Time the other copies of an own block waited for the first one to leave the node",
+      labelNames: ["status"],
+      buckets: [0.05, 0.1, 0.2, 0.4, 0.8],
+    }),
     dataTransform: {
       inbound: register.counter<{type: GossipType}>({
         name: "lodestar_gossip_data_transform_inbound_total",

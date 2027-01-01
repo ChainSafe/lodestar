@@ -6,16 +6,22 @@ import {
   type TopicValidatorResult,
   gossipsub,
 } from "@libp2p/gossipsub";
+import type {RPC} from "@libp2p/gossipsub/message";
 import type {MetricsRegister, TopicLabel, TopicStrToLabel} from "@libp2p/gossipsub/metrics";
 import type {PeerScoreParams, PeerScoreStatsDump} from "@libp2p/gossipsub/score";
 import type {AddrInfo, PublishOpts, TopicStr} from "@libp2p/gossipsub/types";
-import type {PeerId} from "@libp2p/interface";
+import type {PeerId, Stream} from "@libp2p/interface";
 import {peerIdFromString} from "@libp2p/peer-id";
 import {type Multiaddr, multiaddr} from "@multiformats/multiaddr";
 import {ENR} from "@chainsafe/enr";
 import {routes} from "@lodestar/api";
 import {BeaconConfig, ChainConfig, ForkBoundary} from "@lodestar/config";
-import {ATTESTATION_SUBNET_COUNT, SLOTS_PER_EPOCH, SYNC_COMMITTEE_SUBNET_COUNT} from "@lodestar/params";
+import {
+  ATTESTATION_SUBNET_COUNT,
+  SLOTS_PER_EPOCH,
+  SYNC_COMMITTEE_SUBNET_COUNT,
+  isForkPostGloas,
+} from "@lodestar/params";
 import {getSlotDurations} from "@lodestar/state-transition";
 import {SubnetID} from "@lodestar/types";
 import {Logger, Map2d, Map2dArr} from "@lodestar/utils";
@@ -27,6 +33,7 @@ import {Libp2p} from "../interface.js";
 import {NetworkConfig} from "../networkConfig.js";
 import {ClientKind} from "../peers/client.js";
 import {PeersData} from "../peers/peersData.js";
+import {BlockFirstCopy} from "./blockFirstCopy.js";
 import {DataTransformSnappy, fastMsgIdFn, msgIdFn, msgIdToStrFn} from "./encoding.js";
 import {GossipTopic, GossipType} from "./interface.js";
 import {Eth2GossipsubMetrics, createEth2GossipsubMetrics} from "./metrics.js";
@@ -106,16 +113,18 @@ export type ForkBoundaryLabel = string;
 // Many of the internal properties we need are not available on the public interface,
 // so we create an extended type here to avoid excessive type assertions throughout the codebase.
 // Mind that any updates to the gossipsub package may require updates to this type.
-type GossipSubInternal = GossipSub & {
+export type GossipSubInternal = GossipSub & {
   mesh: Map<string, Set<string>>;
   peers: Map<string, PeerId>;
   score: {score: (peerIdStr: string) => number};
   direct: Set<string>;
   topics: Map<string, Set<string>>;
-  streamsOutbound: ReadonlyMap<string, unknown>;
+  streamsOutbound: ReadonlyMap<string, {rawStream: Stream}>;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   publish: (topic: TopicStr, data: Uint8Array, opts?: PublishOpts) => Promise<PublishResult>;
+  /** Removes the peers it could not send to from `tosend` */
+  sendRpcInBatch?: (tosend: Set<string>, rpc: RPC) => void;
   getMeshPeers: (topic: TopicStr) => string[];
   dumpPeerScoreStats: () => PeerScoreStatsDump;
   getScore: (peerIdStr: string) => number;
@@ -143,6 +152,7 @@ export class Eth2Gossipsub {
   private readonly events: NetworkEventBus;
   private readonly libp2p: Libp2p;
   private readonly gossipsub: GossipSubInternal;
+  private readonly blockFirstCopy: BlockFirstCopy;
 
   // Internal caches
   private readonly gossipTopicCache: GossipTopicCache;
@@ -231,6 +241,13 @@ export class Eth2Gossipsub {
     this.libp2p = modules.libp2p;
     this.gossipTopicCache = gossipTopicCache;
     this.telemetryReceiptTopics = new Set(opts.telemetryReceiptTopics);
+    this.blockFirstCopy = new BlockFirstCopy(
+      gossipsubInstance,
+      modules.libp2p,
+      this.isPostGloasBlockTopic.bind(this),
+      metrics,
+      logger
+    );
 
     this.gossipsub.addEventListener("gossipsub:message", this.onGossipsubMessage.bind(this));
     this.events.on(NetworkEvent.gossipMessageValidationResult, this.onValidationResult.bind(this));
@@ -272,8 +289,10 @@ export class Eth2Gossipsub {
     return peers;
   }
 
-  publish(topic: TopicStr, data: Uint8Array, opts?: PublishOpts): Promise<PublishResult> {
-    return this.gossipsub.publish(topic, data, opts);
+  async publish(topic: TopicStr, data: Uint8Array, opts?: PublishOpts): Promise<PublishResult> {
+    const published = await this.gossipsub.publish(topic, data, opts);
+    await this.waitForAllCopies(topic);
+    return published;
   }
 
   /**
@@ -296,6 +315,7 @@ export class Eth2Gossipsub {
       }
       const returned = {unixMs: Date.now(), hrtimeNs: process.hrtime.bigint()};
       const msgId = this.observedPublishes.get(data) ?? null;
+      await this.waitForAllCopies(topic);
       return {
         recipients: published.recipients.length,
         observation: {msgId: msgId === null ? null : msgIdToStrFn(msgId), invoked, returned},
@@ -332,6 +352,17 @@ export class Eth2Gossipsub {
     const topicStr = stringifyGossipTopic(this.config, topic);
     this.logger.verbose("Unsubscribe to gossipsub topic", {topic: topicStr});
     this.gossipsub.unsubscribe(topicStr);
+  }
+
+  /** Before gloas the columns are published together with the block, they would slow down its first copy */
+  private isPostGloasBlockTopic(topic: TopicStr): boolean {
+    const known = this.gossipTopicCache.getKnownTopic(topic);
+    return known?.type === GossipType.beacon_block && isForkPostGloas(known.boundary.fork);
+  }
+
+  /** The caller publishes the payload and the columns next, they must not get ahead of copies of the block */
+  private async waitForAllCopies(topic: TopicStr): Promise<void> {
+    if (this.isPostGloasBlockTopic(topic)) await this.blockFirstCopy.allSent;
   }
 
   private onScrapeLodestarMetrics(metrics: Eth2GossipsubMetrics, networkConfig: NetworkConfig): void {
