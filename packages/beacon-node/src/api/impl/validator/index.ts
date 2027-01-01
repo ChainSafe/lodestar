@@ -1172,7 +1172,7 @@ export function getValidatorApi(
         const parentExecutionRequests =
           isBuildingOnFull && isStatePostGloas(parentState)
             ? await getParentExecutionRequests()
-            : config.getPostGloasForkTypes(slot).ExecutionRequests.defaultValue();
+            : config.getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(slot).ExecutionRequests.defaultValue();
         // When building on EMPTY there is nothing to apply, so it stays the same view as parentState
         // (the availability bit for parentSlot stays false, which is correct).
         const parentStateWithPayload =

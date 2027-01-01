@@ -7,6 +7,7 @@ import {
   ForkPreBellatrix,
   ForkPreDeneb,
   ForkPreGloas,
+  ForkPreIzar,
   isForkPostBellatrix,
   isForkPostDeneb,
   isForkPostGloas,
@@ -203,7 +204,9 @@ export type Endpoints = {
   publishExecutionPayloadEnvelope: Endpoint<
     "POST",
     {
-      signedEnvelopeOrContents: SignedExecutionPayloadEnvelopeContents | SignedExecutionPayloadEnvelope;
+      signedEnvelopeOrContents:
+        | SignedExecutionPayloadEnvelopeContents<ForkPostGloas & ForkPreIzar>
+        | SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
       broadcastValidation?: BroadcastValidation;
     },
     {
@@ -239,7 +242,7 @@ export type Endpoints = {
     "GET",
     BlockArgs,
     {params: {block_id: string}},
-    SignedExecutionPayloadEnvelope,
+    SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>,
     ExecutionOptimisticFinalizedAndVersionMeta
   >;
 
@@ -504,8 +507,10 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
           const blobDataIncluded = toBoolean(fromHeaders(headers, MetaHeader.BlobDataIncluded));
           return {
             signedEnvelopeOrContents: blobDataIncluded
-              ? getPostGloasForkTypes(fork).SignedExecutionPayloadEnvelopeContents.fromJson(body)
-              : getPostGloasForkTypes(fork).SignedExecutionPayloadEnvelope.fromJson(body),
+              ? getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(
+                  fork
+                ).SignedExecutionPayloadEnvelopeContents.fromJson(body)
+              : getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(fork).SignedExecutionPayloadEnvelope.fromJson(body),
             broadcastValidation: query.broadcast_validation as BroadcastValidation,
           };
         },
@@ -531,8 +536,12 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
           const blobDataIncluded = toBoolean(fromHeaders(headers, MetaHeader.BlobDataIncluded));
           return {
             signedEnvelopeOrContents: blobDataIncluded
-              ? getPostGloasForkTypes(fork).SignedExecutionPayloadEnvelopeContents.deserialize(body)
-              : getPostGloasForkTypes(fork).SignedExecutionPayloadEnvelope.deserialize(body),
+              ? getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(
+                  fork
+                ).SignedExecutionPayloadEnvelopeContents.deserialize(body)
+              : getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(fork).SignedExecutionPayloadEnvelope.deserialize(
+                  body
+                ),
             broadcastValidation: query.broadcast_validation as BroadcastValidation,
           };
         },
@@ -596,7 +605,9 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
       method: "GET",
       req: blockIdOnlyReq,
       resp: {
-        data: WithVersion((fork) => getPostGloasForkTypes(fork).SignedExecutionPayloadEnvelope),
+        data: WithVersion(
+          (fork) => getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(fork).SignedExecutionPayloadEnvelope
+        ),
         meta: ExecutionOptimisticFinalizedAndVersionCodec,
       },
     },

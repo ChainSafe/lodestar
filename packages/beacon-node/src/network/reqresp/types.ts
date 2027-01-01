@@ -91,8 +91,8 @@ type ResponseBodyByMethod = {
   [ReqRespMethod.BeaconBlocksByHead]: SignedBeaconBlock<ForkAll>;
   [ReqRespMethod.DataColumnSidecarsByRange]: DataColumnSidecar;
   [ReqRespMethod.DataColumnSidecarsByRoot]: DataColumnSidecar;
-  [ReqRespMethod.ExecutionPayloadEnvelopesByRoot]: SignedExecutionPayloadEnvelope;
-  [ReqRespMethod.ExecutionPayloadEnvelopesByRange]: SignedExecutionPayloadEnvelope;
+  [ReqRespMethod.ExecutionPayloadEnvelopesByRoot]: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
+  [ReqRespMethod.ExecutionPayloadEnvelopesByRange]: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
 
   [ReqRespMethod.LightClientBootstrap]: LightClientBootstrap;
   [ReqRespMethod.LightClientUpdatesByRange]: LightClientUpdate;

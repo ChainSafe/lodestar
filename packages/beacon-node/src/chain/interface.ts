@@ -250,7 +250,10 @@ export interface IBeaconChain {
     requests: {blockSlot: Slot; blockRootHex: RootHex}[],
     onMiss?: ReconstructMissPolicy
   ): Promise<(Uint8Array | null)[]>;
-  getExecutionPayloadEnvelope(blockSlot: Slot, blockRootHex: string): Promise<SignedExecutionPayloadEnvelope | null>;
+  getExecutionPayloadEnvelope(
+    blockSlot: Slot,
+    blockRootHex: string
+  ): Promise<SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar> | null>;
   getParentExecutionRequests(
     parentBlockSlot: Slot,
     parentBlockRootHex: RootHex,

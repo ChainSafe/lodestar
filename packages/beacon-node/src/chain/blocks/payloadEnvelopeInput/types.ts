@@ -1,4 +1,4 @@
-import {ForkName, ForkPostGloas} from "@lodestar/params";
+import {ForkName, ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {ColumnIndex, RootHex, SignedBeaconBlock, SignedExecutionPayloadEnvelope, gloas} from "@lodestar/types";
 
 export enum PayloadEnvelopeInputSource {
@@ -69,5 +69,5 @@ export type CreateFromBidProps = SourceMeta & {
 };
 
 export type AddPayloadEnvelopeProps = SourceMeta & {
-  envelope: SignedExecutionPayloadEnvelope;
+  envelope: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
 };

@@ -8,6 +8,7 @@ import {
   ForkPostGloas,
   ForkPreBellatrix,
   ForkPreGloas,
+  ForkPreIzar,
   NUMBER_OF_COLUMNS,
   SLOTS_PER_HISTORICAL_ROOT,
   isForkPostBellatrix,
@@ -721,7 +722,7 @@ export function getBeaconBlockApi(
       const seenTimestampSec = Date.now() / 1000;
 
       const blobDataIncluded = isSignedExecutionPayloadEnvelopeContents(signedEnvelopeOrContents);
-      let signedExecutionPayloadEnvelope: SignedExecutionPayloadEnvelope;
+      let signedExecutionPayloadEnvelope: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
       // Blobs and KZG proofs submitted alongside the envelope in the stateless flow
       let submittedContents: {kzgProofs: deneb.KZGProofs; blobs: deneb.Blobs} | null = null;
 
@@ -1110,7 +1111,7 @@ export function getBeaconBlockApi(
         throw new ApiError(404, `Execution payload envelope not found for slot=${slot}, blockRoot=${blockRootHex}`);
       }
 
-      let data: Uint8Array | SignedExecutionPayloadEnvelope | null;
+      let data: Uint8Array | SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar> | null;
       try {
         data = context?.returnBytes
           ? await chain.getSerializedExecutionPayloadEnvelope(slot, blockRootHex)

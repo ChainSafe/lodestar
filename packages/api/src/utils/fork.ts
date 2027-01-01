@@ -5,7 +5,6 @@ import {
   ForkPostDeneb,
   ForkPostElectra,
   ForkPostGloas,
-  ForkPreIzar,
   isForkPostAltair,
   isForkPostBellatrix,
   isForkPostDeneb,
@@ -56,9 +55,7 @@ export function getPostElectraForkTypes(fork: ForkName): SSZTypesFor<ForkPostEle
   return sszTypesFor(fork);
 }
 
-export function getPostGloasForkTypes<F extends ForkPostGloas = ForkPostGloas & ForkPreIzar>(
-  fork: ForkName
-): SSZTypesFor<F> {
+export function getPostGloasForkTypes<F extends ForkPostGloas = ForkPostGloas>(fork: ForkName): SSZTypesFor<F> {
   if (!isForkPostGloas(fork)) {
     throw Error(`Invalid fork=${fork} for post-gloas fork types`);
   }

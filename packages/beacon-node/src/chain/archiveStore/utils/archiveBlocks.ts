@@ -8,7 +8,7 @@ import {
   ProtoBlock,
   isGloasBlock,
 } from "@lodestar/fork-choice";
-import {ForkSeq, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkPostGloas, ForkPreIzar, ForkSeq, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch, getBlobDataRetentionStartEpoch} from "@lodestar/state-transition";
 import {Epoch, Slot} from "@lodestar/types";
 import {Logger, fromHex, prettyPrintIndices, toRootHex} from "@lodestar/utils";
@@ -394,7 +394,8 @@ export async function migrateExecutionPayloadEnvelopesFromHotToColdDb(
             ? null
             : encodeArchivedHeaderEnvelope(
                 toSignedHeaderEnvelope(envelope),
-                config.getPostGloasForkTypes(block.slot).SignedExecutionPayloadHeaderEnvelope
+                config.getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(block.slot)
+                  .SignedExecutionPayloadHeaderEnvelope
               );
         }
         return db.executionPayloadEnvelope.getBinary(root);

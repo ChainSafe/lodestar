@@ -469,8 +469,7 @@ export type ExecutionPayload<F extends ForkPostBellatrix = ForkPostBellatrix> = 
 export type NewPayloadRequest<F extends ForkPostBellatrix = ForkPostBellatrix> = TypesByFork[F]["NewPayloadRequest"];
 export type ExecutionPayloadHeader<F extends ForkPostBellatrix = ForkPostBellatrix> =
   TypesByFork[F]["ExecutionPayloadHeader"];
-export type ExecutionRequests<F extends ForkPostElectra = ForkPostElectra & ForkPreIzar> =
-  TypesByFork[F]["ExecutionRequests"];
+export type ExecutionRequests<F extends ForkPostElectra = ForkPostElectra> = TypesByFork[F]["ExecutionRequests"];
 
 export type ExecutionPayloadAndBlobsBundle<F extends ForkPostDeneb = ForkPostDeneb> =
   TypesByFork[F]["ExecutionPayloadAndBlobsBundle"];
@@ -508,13 +507,13 @@ export type AttesterSlashing<F extends ForkName = ForkPreIzar> = TypesByFork[F][
 export type AggregateAndProof<F extends ForkName = ForkPreIzar> = TypesByFork[F]["AggregateAndProof"];
 export type SignedAggregateAndProof<F extends ForkName = ForkPreIzar> = TypesByFork[F]["SignedAggregateAndProof"];
 export type ExecutionPayloadBid<F extends ForkPostGloas = ForkPostGloas> = TypesByFork[F]["ExecutionPayloadBid"];
-export type ExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas & ForkPreIzar> =
+export type ExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas> =
   TypesByFork[F]["ExecutionPayloadEnvelope"];
-export type SignedExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas & ForkPreIzar> =
+export type SignedExecutionPayloadEnvelope<F extends ForkPostGloas = ForkPostGloas> =
   TypesByFork[F]["SignedExecutionPayloadEnvelope"];
-export type SignedExecutionPayloadEnvelopeContents<F extends ForkPostGloas = ForkPostGloas & ForkPreIzar> =
+export type SignedExecutionPayloadEnvelopeContents<F extends ForkPostGloas = ForkPostGloas> =
   TypesByFork[F]["SignedExecutionPayloadEnvelopeContents"];
-export type ExecutionPayloadHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas & ForkPreIzar> =
+export type ExecutionPayloadHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas> =
   TypesByFork[F]["ExecutionPayloadHeaderEnvelope"];
-export type SignedExecutionPayloadHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas & ForkPreIzar> =
+export type SignedExecutionPayloadHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas> =
   TypesByFork[F]["SignedExecutionPayloadHeaderEnvelope"];
