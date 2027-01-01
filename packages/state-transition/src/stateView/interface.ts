@@ -12,6 +12,7 @@ import {
   ForkPostGloas,
   ForkPostHeze,
   ForkPostIzar,
+  ForkPreIzar,
   ForkSeq,
   isForkPostAltair,
   isForkPostBellatrix,
@@ -307,7 +308,7 @@ export interface IBeaconStateViewGloas extends IBeaconStateViewFulu {
    * operation selection (e.g. voluntary exits) see the same post-apply state that the block
    * processor will see at import.
    */
-  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas>): IBeaconStateViewGloas;
+  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas & ForkPreIzar>): IBeaconStateViewGloas;
 }
 
 /** Heze+ state fields — use isStatePostHeze() guard */

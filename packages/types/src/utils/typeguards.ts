@@ -123,9 +123,9 @@ export function isGloasBeaconBlock(block: BeaconBlock<ForkAll>): block is Beacon
 }
 
 export function isHezeExecutionRequests(
-  requests: ExecutionRequests<ForkPostGloas>
-): requests is ExecutionRequests<ForkPostHeze> {
-  return (requests as ExecutionRequests<ForkPostHeze>).validatorPqRegistrations !== undefined;
+  requests: ExecutionRequests<ForkPostGloas & ForkPreIzar>
+): requests is ExecutionRequests<ForkPostHeze & ForkPreIzar> {
+  return (requests as ExecutionRequests<ForkPostHeze & ForkPreIzar>).validatorPqRegistrations !== undefined;
 }
 
 export function isGloasDataColumnSidecar(sidecar: DataColumnSidecar): sidecar is DataColumnSidecar<ForkPostGloas> {

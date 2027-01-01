@@ -4,7 +4,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {SecretKey} from "@lodestar/native/blst";
 import {BUILDER_INDEX_SELF_BUILD, ForkName} from "@lodestar/params";
-import {gloas, ssz} from "@lodestar/types";
+import {ssz} from "@lodestar/types";
 import {ErrorAborted, FetchError, TimeoutError, toRootHex} from "@lodestar/utils";
 import {BidLedger, BidLedgerError, BidLedgerErrorCode, BidLedgerErrorType} from "../../../src/services/bidLedger.js";
 import {ObservedBlock} from "../../../src/services/blockObserver.js";
@@ -75,9 +75,7 @@ describe("Revealer", () => {
     signedBid.message.parentBlockRoot = Buffer.alloc(32, 4);
     signedBid.message.blockHash = payload.executionPayload.blockHash;
     signedBid.message.value = value;
-    signedBid.message.executionRequestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(
-      payload.executionRequests as gloas.ExecutionRequests
-    );
+    signedBid.message.executionRequestsRoot = ssz.gloas.ExecutionRequests.hashTreeRoot(payload.executionRequests);
     const blockHash = toRootHex(signedBid.message.blockHash);
 
     if (recordBid) {

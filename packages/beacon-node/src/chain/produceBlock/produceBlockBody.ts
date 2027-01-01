@@ -118,7 +118,7 @@ export type BlockAttributes = {
   // parentStateWithPayload is the same as parentState for pre-gloas or if building on EMPTY
   parentStateWithPayload: IBeaconStateView;
   // Parent's execution requests, undefined pre-gloas.
-  parentExecutionRequests?: ExecutionRequests<ForkPostGloas>;
+  parentExecutionRequests?: ExecutionRequests<ForkPostGloas & ForkPreIzar>;
   feeRecipient?: string;
   /** Verify that a locally produced execution payload uses `feeRecipient`. */
   strictFeeRecipientCheck?: boolean;
@@ -139,7 +139,7 @@ export type ProduceFullGloas = {
   type: BlockType.Full;
   fork: ForkPostGloas;
   executionPayload: ExecutionPayload<ForkPostGloas>;
-  executionRequests: ExecutionRequests<ForkPostGloas>;
+  executionRequests: ExecutionRequests<ForkPostGloas & ForkPreIzar>;
   blobsBundle: BlobsBundle<ForkPostGloas>;
   cells: fulu.Cell[][];
   parentBlockRoot: Root;
@@ -252,7 +252,7 @@ export async function produceBlockBody<T extends BlockType>(
     );
     // parentExecutionRequests fetched once by the entrypoint (isExtendingPayload aligns with the
     // build-on-full decision used to select this bid; default value when building on an empty parent)
-    gloasBody.parentExecutionRequests = parentExecutionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>;
+    gloasBody.parentExecutionRequests = parentExecutionRequests;
     blockBody = gloasBody as AssembledBodyType<T>;
 
     this.logger.verbose("Produced block with builder bid", {
@@ -372,7 +372,7 @@ export async function produceBlockBody<T extends BlockType>(
       executionPayment: 0n,
       blobKzgCommitments: blobsBundle.commitments,
       executionRequestsRoot: sszTypesFor(fork).ExecutionRequests.hashTreeRoot(
-        executionRequests as ExecutionRequests<ForkPostGloas>
+        executionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>
       ),
     };
     const signedBid: gloas.SignedExecutionPayloadBid = {
@@ -388,13 +388,13 @@ export async function produceBlockBody<T extends BlockType>(
       blockSlot - 1
     );
     // parentExecutionRequests fetched once by the entrypoint (default value when building on an empty parent)
-    gloasBody.parentExecutionRequests = parentExecutionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>;
+    gloasBody.parentExecutionRequests = parentExecutionRequests;
     blockBody = gloasBody as AssembledBodyType<T>;
 
     // Store execution payload data required to construct execution payload envelope later
     const gloasResult = produceResult as ProduceFullGloas;
     gloasResult.executionPayload = executionPayload as ExecutionPayload<ForkPostGloas>;
-    gloasResult.executionRequests = executionRequests as ExecutionRequests<ForkPostGloas>;
+    gloasResult.executionRequests = executionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>;
     gloasResult.blobsBundle = blobsBundle;
     gloasResult.cells = cells;
     gloasResult.parentBlockRoot = fromHex(parentBlock.blockRoot);

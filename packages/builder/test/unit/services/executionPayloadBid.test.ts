@@ -1,6 +1,6 @@
 import {describe, expect, it} from "vitest";
 import {ForkName, type ForkPostGloas} from "@lodestar/params";
-import {gloas, ssz} from "@lodestar/types";
+import {ssz} from "@lodestar/types";
 import {
   ExecutionPayloadBidError,
   ExecutionPayloadBidErrorCode,
@@ -43,9 +43,7 @@ describe("createExecutionPayloadBid", () => {
       value: 123,
       executionPayment: 0n,
       blobKzgCommitments: payload.blobsBundle.commitments,
-      executionRequestsRoot: ssz.gloas.ExecutionRequests.hashTreeRoot(
-        payload.executionRequests as gloas.ExecutionRequests
-      ),
+      executionRequestsRoot: ssz.gloas.ExecutionRequests.hashTreeRoot(payload.executionRequests),
     });
   });
 

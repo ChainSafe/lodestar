@@ -6,6 +6,7 @@ import {
   ForkPostAltair,
   ForkPostFulu,
   ForkPostGloas,
+  ForkPreIzar,
   isForkPostAltair,
   isForkPostFulu,
   isForkPostGloas,
@@ -173,9 +174,9 @@ function onlyPostFuluFork(fork: ForkName): ForkPostFulu {
   throw Error(`Not a post-fulu fork ${fork}`);
 }
 
-function onlyPostGloasFork(fork: ForkName): ForkPostGloas {
+function onlyPostGloasFork(fork: ForkName): ForkPostGloas & ForkPreIzar {
   if (isForkPostGloas(fork)) {
-    return fork;
+    return fork as ForkPostGloas & ForkPreIzar;
   }
   throw Error(`Not a post-gloas fork ${fork}`);
 }

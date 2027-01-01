@@ -152,7 +152,7 @@ export function createExecutionPayloadEnvelopeContents({
       builderIndex,
       beaconBlockRoot: fromHex(blockRoot),
       parentBeaconBlockRoot: selectedBid.parentBlockRoot,
-    } as ExecutionPayloadEnvelope,
+    },
     kzgProofs: payload.blobsBundle.proofs,
     blobs: payload.blobsBundle.blobs,
   };

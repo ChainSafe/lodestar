@@ -2,7 +2,7 @@ import {Type} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
 import {CheckpointWithHex, IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkAll, ForkPostGloas} from "@lodestar/params";
+import {ForkAll, ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
 import {
   BeaconBlock,
@@ -255,7 +255,7 @@ export interface IBeaconChain {
     parentBlockSlot: Slot,
     parentBlockRootHex: RootHex,
     childSlot: Slot
-  ): Promise<ExecutionRequests<ForkPostGloas>>;
+  ): Promise<ExecutionRequests<ForkPostGloas & ForkPreIzar>>;
 
   produceCommonBlockBody(blockAttributes: BlockAttributes): Promise<CommonBlockBody>;
   produceBlock(blockAttributes: BlockAttributes & {commonBlockBodyPromise: Promise<CommonBlockBody>}): Promise<{

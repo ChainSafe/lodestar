@@ -361,7 +361,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         writeReqJson: ({signedBlock}) => {
           const fork = config.getForkName(signedBlock.data.message.slot);
           return {
-            body: getPostGloasForkTypes(fork).SignedBeaconBlock.toJson(signedBlock.data),
+            body: getPostGloasForkTypes<ForkPostGloas>(fork).SignedBeaconBlock.toJson(signedBlock.data),
             headers: {
               [MetaHeader.Version]: fork,
             },
@@ -370,13 +370,15 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         parseReqJson: ({body, headers}) => {
           const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
           return {
-            signedBlock: {data: getPostGloasForkTypes(fork).SignedBeaconBlock.fromJson(body)},
+            signedBlock: {data: getPostGloasForkTypes<ForkPostGloas>(fork).SignedBeaconBlock.fromJson(body)},
           };
         },
         writeReqSsz: ({signedBlock}) => {
           const fork = config.getForkName(signedBlock.data.message.slot);
           return {
-            body: signedBlock.bytes ?? getPostGloasForkTypes(fork).SignedBeaconBlock.serialize(signedBlock.data),
+            body:
+              signedBlock.bytes ??
+              getPostGloasForkTypes<ForkPostGloas>(fork).SignedBeaconBlock.serialize(signedBlock.data),
             headers: {
               [MetaHeader.Version]: fork,
             },
@@ -385,7 +387,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         parseReqSsz: ({body, headers}) => {
           const fork = toForkName(fromHeaders(headers, MetaHeader.Version));
           return {
-            signedBlock: {data: getPostGloasForkTypes(fork).SignedBeaconBlock.deserialize(body)},
+            signedBlock: {data: getPostGloasForkTypes<ForkPostGloas>(fork).SignedBeaconBlock.deserialize(body)},
           };
         },
         schema: {

@@ -15,7 +15,6 @@ import {
   DataColumnSidecar,
   RootHex,
   SignedBeaconBlock,
-  SignedExecutionPayloadEnvelope,
   Slot,
   ValidatorIndex,
   fulu,
@@ -75,7 +74,7 @@ export type DownloadByRangeResponses = {
   blocks?: SignedBeaconBlock<ForkAll>[];
   columnSidecars?: DataColumnSidecar[];
   parentColumnSidecars?: DataColumnSidecar[];
-  payloadEnvelopes?: SignedExecutionPayloadEnvelope[];
+  payloadEnvelopes?: gloas.SignedExecutionPayloadEnvelope[];
 };
 
 export type DownloadAndCacheByRangeProps = DownloadByRangeRequests & {
@@ -97,7 +96,7 @@ export type CacheByRangeResponsesProps = {
   responses: ValidatedResponses;
   batchBlocks: IBlockInput[];
   /** Raw envelopes downloaded in this batch, keyed by slot (from downloadByRange return) */
-  downloadedPayloadEnvelopes: Map<Slot, SignedExecutionPayloadEnvelope> | null;
+  downloadedPayloadEnvelopes: Map<Slot, gloas.SignedExecutionPayloadEnvelope> | null;
   /** Envelopes already wrapped from previous partial downloads on this batch */
   existingPayloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null;
   /** Set when `downloadedPayloadEnvelopes` may contain the dangling parent envelope */
@@ -328,7 +327,7 @@ export async function downloadByRange({
   peerDasMetrics,
 }: DownloadAndCacheByRangeProps): Promise<
   WarnResult<
-    {responses: ValidatedResponses; payloadEnvelopes: Map<Slot, SignedExecutionPayloadEnvelope> | null},
+    {responses: ValidatedResponses; payloadEnvelopes: Map<Slot, gloas.SignedExecutionPayloadEnvelope> | null},
     DownloadByRangeError
   >
 > {
@@ -383,7 +382,7 @@ export async function requestByRange({
   let blocks: undefined | SignedBeaconBlock<ForkAll>[];
   const columnSidecars: DataColumnSidecar[] = [];
   const parentColumnSidecars: DataColumnSidecar[] = [];
-  const payloadEnvelopes: SignedExecutionPayloadEnvelope[] = [];
+  const payloadEnvelopes: gloas.SignedExecutionPayloadEnvelope[] = [];
 
   const requests: Promise<unknown>[] = [];
 
@@ -470,7 +469,7 @@ export async function validateResponses({
     peerDasMetrics?: BeaconMetrics["peerDas"] | null;
   }): Promise<
   WarnResult<
-    {responses: ValidatedResponses; payloadEnvelopes: Map<Slot, SignedExecutionPayloadEnvelope> | null},
+    {responses: ValidatedResponses; payloadEnvelopes: Map<Slot, gloas.SignedExecutionPayloadEnvelope> | null},
     DownloadByRangeError
   >
 > {
@@ -604,7 +603,7 @@ export async function validateResponses({
     }
   }
 
-  let validatedPayloadEnvelopes: Map<Slot, SignedExecutionPayloadEnvelope> | null = null;
+  let validatedPayloadEnvelopes: Map<Slot, gloas.SignedExecutionPayloadEnvelope> | null = null;
   if (needsEnvelopeValidation) {
     validatedPayloadEnvelopes = validateEnvelopesByRangeResponse(
       validatedResponses.validatedBlocks ?? [],
@@ -1230,9 +1229,9 @@ export class DownloadByRangeError extends LodestarError<DownloadByRangeErrorType
 export function validateEnvelopesByRangeResponse(
   validatedBlocks: ValidatedBlock[],
   batchBlocks: IBlockInput[] | undefined,
-  payloadEnvelopes: SignedExecutionPayloadEnvelope[],
+  payloadEnvelopes: gloas.SignedExecutionPayloadEnvelope[],
   parentPayload?: ParentPayload
-): Map<Slot, SignedExecutionPayloadEnvelope> {
+): Map<Slot, gloas.SignedExecutionPayloadEnvelope> {
   // Build a map of slot -> block root and bid block hash for all blocks in the batch
   const batchBlocksBySlot = new Map<Slot, {blockRoot: Uint8Array; block: SignedBeaconBlock<ForkAll> | null}>();
   if (batchBlocks) {
@@ -1247,7 +1246,7 @@ export function validateEnvelopesByRangeResponse(
     batchBlocksBySlot.set(block.message.slot, {blockRoot, block});
   }
 
-  const payloadEnvelopeMap = new Map<Slot, SignedExecutionPayloadEnvelope>();
+  const payloadEnvelopeMap = new Map<Slot, gloas.SignedExecutionPayloadEnvelope>();
 
   for (const payloadEnvelope of payloadEnvelopes) {
     const slot = payloadEnvelope.message.payload.slotNumber;
@@ -1300,7 +1299,10 @@ export function validateEnvelopesByRangeResponse(
  * Rejected before it is cached. In-batch, `assertLinearChainSegment` fails on a wrong hash without evicting the
  * envelope. For the dangling parent, the mismatch would only be caught at import.
  */
-function assertEnvelopeBlockHash(payloadEnvelope: SignedExecutionPayloadEnvelope, bidBlockHash: Uint8Array): void {
+function assertEnvelopeBlockHash(
+  payloadEnvelope: gloas.SignedExecutionPayloadEnvelope,
+  bidBlockHash: Uint8Array
+): void {
   if (!byteArrayEquals(payloadEnvelope.message.payload.blockHash, bidBlockHash)) {
     throw new DownloadByRangeError({
       code: DownloadByRangeErrorCode.INVALID_ENVELOPE_BLOCK_HASH,

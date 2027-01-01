@@ -9,6 +9,7 @@ import {
   ForkPostGloas,
   ForkPreDeneb,
   ForkPreGloas,
+  ForkPreIzar,
   ForkSeq,
   GENESIS_EPOCH,
   GENESIS_SLOT,
@@ -55,7 +56,6 @@ import {
   gloas,
   phase0,
   ssz,
-  sszTypesFor,
 } from "@lodestar/types";
 import {
   GWEI_TO_WEI,
@@ -1044,8 +1044,8 @@ export function getValidatorApi(
         ? Promise.resolve()
         : sleep(Math.min(chain.builderApiClient.bidDeadline, msToCutoff()));
 
-      let parentExecutionRequestsPromise: Promise<ExecutionRequests<ForkPostGloas>> | null = null;
-      const getParentExecutionRequests = (): Promise<ExecutionRequests<ForkPostGloas>> => {
+      let parentExecutionRequestsPromise: Promise<ExecutionRequests<ForkPostGloas & ForkPreIzar>> | null = null;
+      const getParentExecutionRequests = (): Promise<ExecutionRequests<ForkPostGloas & ForkPreIzar>> => {
         parentExecutionRequestsPromise ??= chain.getParentExecutionRequests(parentSlot, parentBlockRootHex, slot);
         return parentExecutionRequestsPromise;
       };
@@ -1172,7 +1172,7 @@ export function getValidatorApi(
         const parentExecutionRequests =
           isBuildingOnFull && isStatePostGloas(parentState)
             ? await getParentExecutionRequests()
-            : sszTypesFor(fork).ExecutionRequests.defaultValue();
+            : config.getPostGloasForkTypes(slot).ExecutionRequests.defaultValue();
         // When building on EMPTY there is nothing to apply, so it stays the same view as parentState
         // (the availability bit for parentSlot stays false, which is correct).
         const parentStateWithPayload =
@@ -1404,7 +1404,7 @@ export function getValidatorApi(
           },
           kzgProofs: blobsBundle.proofs,
           blobs: blobsBundle.blobs,
-        } as BlockContents<ForkPostGloas>;
+        } as BlockContents<ForkPostGloas & ForkPreIzar>;
 
         if (chain.opts.persistProducedPayloadEnvelopes) {
           chain.persistExecutionPayloadEnvelope(blockContents.executionPayloadEnvelope);
@@ -2353,13 +2353,13 @@ export function getValidatorApi(
         );
       }
 
-      const envelope = {
+      const envelope: ExecutionPayloadEnvelope = {
         payload: executionPayload,
         executionRequests: executionRequests,
         builderIndex: BUILDER_INDEX_SELF_BUILD,
         beaconBlockRoot,
         parentBeaconBlockRoot: parentBlockRoot,
-      } as ExecutionPayloadEnvelope;
+      };
 
       logger.info("Produced execution payload envelope", {
         slot,

@@ -928,13 +928,13 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
   /**
    * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.5/specs/gloas/validator.md#executionpayload
    */
-  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas>): IBeaconStateViewGloas {
+  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas & ForkPreIzar>): IBeaconStateViewGloas {
     if (this.config.getForkSeq(this.cachedState.slot) < ForkSeq.gloas) {
       throw new Error("withParentPayloadApplied is not available before Gloas");
     }
     const stateCopy = this.cachedState.clone(true) as CachedBeaconStatePostGloas;
 
-    applyParentExecutionPayload(stateCopy, executionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>);
+    applyParentExecutionPayload(stateCopy, executionRequests);
     // Getters such as executionPayloadAvailability read committed nodes
     stateCopy.commit();
 

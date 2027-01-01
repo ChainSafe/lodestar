@@ -4,6 +4,7 @@ import {
   BUILDER_INDEX_SELF_BUILD,
   ForkPostGloas,
   ForkPreGloas,
+  ForkPreIzar,
   isForkPostBellatrix,
   isForkPostGloas,
 } from "@lodestar/params";
@@ -18,7 +19,6 @@ import {
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
   SignedBlockContents,
-  SignedExecutionPayloadEnvelopeContents,
   Slot,
   bellatrix,
   isBlindedSignedBeaconBlock,
@@ -351,7 +351,9 @@ export class BlockProposingService {
       const flow = executionPayloadIncluded ? "stateless" : "stateful";
       if (executionPayloadIncluded) {
         // Stateless flow: envelope and blobs are already available from block production
-        const {executionPayloadEnvelope, kzgProofs, blobs} = blockOrContents as BlockContents<ForkPostGloas>;
+        const {executionPayloadEnvelope, kzgProofs, blobs} = blockOrContents as BlockContents<
+          ForkPostGloas & ForkPreIzar
+        >;
 
         // Step 3: Sign and publish the envelope with blobs and KZG proofs
         if (checkFeeRecipient) {
@@ -368,11 +370,7 @@ export class BlockProposingService {
         (
           await this.api.beacon
             .publishExecutionPayloadEnvelope({
-              signedEnvelopeOrContents: {
-                signedExecutionPayloadEnvelope: signedEnvelope,
-                kzgProofs,
-                blobs,
-              } as SignedExecutionPayloadEnvelopeContents,
+              signedEnvelopeOrContents: {signedExecutionPayloadEnvelope: signedEnvelope, kzgProofs, blobs},
               broadcastValidation,
             })
             .catch((e: Error) => {

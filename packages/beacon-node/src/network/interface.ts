@@ -98,11 +98,11 @@ export interface INetwork extends INetworkCorePublic {
   sendExecutionPayloadEnvelopesByRange(
     peerId: PeerIdStr,
     request: gloas.ExecutionPayloadEnvelopesByRangeRequest
-  ): Promise<SignedExecutionPayloadEnvelope[]>;
+  ): Promise<gloas.SignedExecutionPayloadEnvelope[]>;
   sendExecutionPayloadEnvelopesByRoot(
     peerId: PeerIdStr,
     request: ExecutionPayloadEnvelopesByRootRequest
-  ): Promise<SignedExecutionPayloadEnvelope[]>;
+  ): Promise<gloas.SignedExecutionPayloadEnvelope[]>;
 
   // Gossip
   publishBeaconBlock(signedBlock: SignedBeaconBlock<ForkAll>): Promise<number>;

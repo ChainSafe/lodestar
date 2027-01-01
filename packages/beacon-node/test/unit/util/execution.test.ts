@@ -305,9 +305,7 @@ describe("reconstructExecutionPayloadEnvelopesByRange", () => {
     ]);
     for (const [i, result] of rebuilt.entries()) {
       if (isRebuildMiss(result)) throw Error(`unexpected miss at slot ${slots[i]}`);
-      expect(
-        ssz.gloas.SignedExecutionPayloadEnvelope.equals(result as gloas.SignedExecutionPayloadEnvelope, fulls[i])
-      ).toBe(true);
+      expect(ssz.gloas.SignedExecutionPayloadEnvelope.equals(result, fulls[i])).toBe(true);
     }
   });
 });

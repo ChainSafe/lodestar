@@ -134,7 +134,9 @@ export type GossipFnByType = {
   [GossipType.bls_to_execution_change]: (
     blsToExecutionChange: capella.SignedBLSToExecutionChange
   ) => Promise<void> | void;
-  [GossipType.execution_payload]: (executionPayloadEnvelope: SignedExecutionPayloadEnvelope) => Promise<void> | void;
+  [GossipType.execution_payload]: (
+    executionPayloadEnvelope: gloas.SignedExecutionPayloadEnvelope
+  ) => Promise<void> | void;
   [GossipType.payload_attestation_message]: (
     payloadAttestationMessage: gloas.PayloadAttestationMessage
   ) => Promise<void> | void;

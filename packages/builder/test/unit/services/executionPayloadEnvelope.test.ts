@@ -164,7 +164,7 @@ describe("createExecutionPayloadEnvelopeContents", () => {
   it("verifies Heze executionRequestsRoot with PQ registration requests", () => {
     const base = createBuiltPayload();
     const hezeRequests: heze.ExecutionRequests = {
-      ...(base.executionRequests as gloas.ExecutionRequests),
+      ...base.executionRequests,
       validatorPqRegistrations: [ssz.heze.ValidatorPQRegistrationRequest.defaultValue()],
       builderPqRegistrations: [ssz.heze.BuilderPQRegistrationRequest.defaultValue()],
     };
@@ -234,9 +234,7 @@ function bidIdentity(payload: BuiltPayload): gloas.ExecutionPayloadBid {
     blockHash: Uint8Array.from(payload.executionPayload.blockHash),
     builderIndex,
     blobKzgCommitments: payload.blobsBundle.commitments.map((commitment) => Uint8Array.from(commitment)),
-    executionRequestsRoot: ssz.gloas.ExecutionRequests.hashTreeRoot(
-      payload.executionRequests as gloas.ExecutionRequests
-    ),
+    executionRequestsRoot: ssz.gloas.ExecutionRequests.hashTreeRoot(payload.executionRequests),
   };
 }
 
