@@ -7,7 +7,6 @@ import {testLogger} from "@lodestar/logger/test-utils";
 import {toHex} from "@lodestar/utils";
 import {ForkChoicePersister, PersistForkChoiceReason} from "../../../../src/chain/forkChoice/persistForkChoice.js";
 import {ForkChoiceSnapshotStore} from "../../../../src/chain/forkChoice/snapshotStore.js";
-import {CheckpointStateCache} from "../../../../src/chain/stateCache/types.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
 
 describe("ForkChoicePersister", () => {
@@ -46,9 +45,7 @@ describe("ForkChoicePersister", () => {
     captures = 0;
     persister = new ForkChoicePersister({
       store,
-      checkpointStateCache: {} as CheckpointStateCache,
       genesisValidatorsRoot: Buffer.alloc(32, 1),
-      bufferPool: null,
       logger: testLogger(),
       metrics: null,
     });
@@ -78,9 +75,7 @@ describe("ForkChoicePersister", () => {
     await persister.persist(forkChoice, PersistForkChoiceReason.finalized, durable);
     const restarted = new ForkChoicePersister({
       store,
-      checkpointStateCache: {} as CheckpointStateCache,
       genesisValidatorsRoot: Buffer.alloc(32, 1),
-      bufferPool: null,
       logger: testLogger(),
       metrics: null,
     });

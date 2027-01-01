@@ -1,5 +1,5 @@
 import {generateKeyPair} from "@libp2p/crypto/keys";
-import {afterEach, beforeEach, describe, expect, it} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {testLogger} from "@lodestar/logger/test-utils";
@@ -10,6 +10,8 @@ import {
   DataAvailabilityStatus,
   ExecutionPayloadStatus,
   IBeaconStateView,
+  computeEpochAtSlot,
+  computeStartSlotAtEpoch,
   createBeaconStateView,
   getBlockProposerSignatureSet,
   getRandaoRevealSignatureSet,
@@ -22,6 +24,10 @@ import {ForkChoiceSnapshotStore} from "../../../../src/chain/forkChoice/snapshot
 import {BeaconChain} from "../../../../src/chain/index.js";
 import {defaultChainOptions} from "../../../../src/chain/options.js";
 import {RegenCaller} from "../../../../src/chain/regen/interface.js";
+import {MAX_EPOCH_TO_PROCESS} from "../../../../src/chain/regen/regen.js";
+import {FileCPStateDatastore} from "../../../../src/chain/stateCache/datastore/file.js";
+import {datastoreKeyToCheckpoint} from "../../../../src/chain/stateCache/datastore/index.js";
+import {DEFAULT_MAX_CP_STATE_EPOCHS_IN_MEMORY} from "../../../../src/chain/stateCache/persistentCheckpointsCache.js";
 import {BeaconDb} from "../../../../src/db/index.js";
 import {ExecutionEngineDisabled} from "../../../../src/execution/index.js";
 import {ClockEvent} from "../../../../src/util/clock.js";
@@ -57,7 +63,6 @@ describe("chain restored from a persisted fork choice", () => {
         disableLightClientServer: true,
         disableOnBlockError: true,
         disablePrepareNextSlot: true,
-        nHistoricalStatesFileDataStore: false,
       },
       {
         privateKey: await generateKeyPair("secp256k1"),
@@ -81,85 +86,139 @@ describe("chain restored from a persisted fork choice", () => {
   }
 
   const checkpointSlot = 2 * SLOTS_PER_EPOCH;
-  for (const {id, reorgedParentSlot} of [
-    {id: "in the epoch of the next finalized checkpoint", reorgedParentSlot: checkpointSlot + 1},
-    // Far enough from finality for the snapshot to come with a seed state newer than the next finalized checkpoint
-    {id: "past the seed state distance", reorgedParentSlot: checkpointSlot + SLOTS_PER_EPOCH + 1},
-  ]) {
-    it(`keeps the states to replay from once finality prunes their ancestors, head ${id}`, async () => {
-      const genesisState = generateState({slot: 0}, chainConfig, true);
-      genesisState.genesisTime = 0;
-      const config = createBeaconConfig(chainConfig, genesisState.genesisValidatorsRoot);
-      const anchorState = createBeaconStateView({
-        nativeStateTransition: true,
-        config,
-        stateBytes: genesisState.serialize(),
-      });
-      const clock = new ClockStopped(0);
-      const headSlot = reorgedParentSlot + 1;
+  const checkpointEpoch = 2;
 
-      const roots = new Map<number, string>();
-      const chain = await createChain(config, anchorState, clock);
-      try {
-        for (const slot of [SLOTS_PER_EPOCH - 1, checkpointSlot, reorgedParentSlot, headSlot]) {
-          const block = buildSignedBlock(config, chain.getHeadState(), slot);
-          const blockRootHex = toRootHex(ssz.phase0.BeaconBlock.hashTreeRoot(block.message));
-          roots.set(slot, blockRootHex);
-          clock.setSlot(slot);
-          clock.emit(ClockEvent.slot, slot);
-          await chain.processBlock(
-            BlockInputPreData.createFromBlock({
-              block,
-              blockRootHex,
-              forkName: ForkName.phase0,
-              source: BlockInputSource.gossip,
-              seenTimestampSec: 0,
-              daOutOfRange: false,
-            })
+  /** Import a block at each slot, shut down, and restore the chain from disk */
+  async function restartAfter(slots: number[]): Promise<{chain: BeaconChain; roots: Map<number, string>}> {
+    const genesisState = generateState({slot: 0}, chainConfig, true);
+    genesisState.genesisTime = 0;
+    const config = createBeaconConfig(chainConfig, genesisState.genesisValidatorsRoot);
+    const anchorState = createBeaconStateView({
+      nativeStateTransition: true,
+      config,
+      stateBytes: genesisState.serialize(),
+    });
+    const clock = new ClockStopped(0);
+    // Late enough in each slot to persist checkpoint states right away
+    clock.setMsIntoSlot(config.SLOT_DURATION_MS);
+    const headSlot = slots.at(-1) ?? 0;
+
+    const cpStateDatastore = new FileCPStateDatastore(dataDir);
+    const roots = new Map<number, string>();
+    const chain = await createChain(config, anchorState, clock);
+    try {
+      for (const slot of slots) {
+        const headState = chain.getHeadState();
+        for (let epoch = computeEpochAtSlot(headState.slot) + 1; computeStartSlotAtEpoch(epoch) <= slot; epoch++) {
+          // As done ahead of each epoch by the next slot preparation
+          await chain.regen.getBlockSlotState(
+            chain.forkChoice.getHead(),
+            computeStartSlotAtEpoch(epoch),
+            {dontTransferCache: true},
+            RegenCaller.precomputeEpoch
           );
         }
-        await chain.persistToDisk();
+        const block = buildSignedBlock(config, headState, slot);
+        const blockRootHex = toRootHex(ssz.phase0.BeaconBlock.hashTreeRoot(block.message));
+        roots.set(slot, blockRootHex);
+        clock.setSlot(slot);
+        clock.emit(ClockEvent.slot, slot);
+        await chain.processBlock(
+          BlockInputPreData.createFromBlock({
+            block,
+            blockRootHex,
+            forkName: ForkName.phase0,
+            source: BlockInputSource.gossip,
+            seenTimestampSec: 0,
+            daOutOfRange: false,
+          })
+        );
+      }
+      const lastPersistedEpoch = computeEpochAtSlot(headSlot) - DEFAULT_MAX_CP_STATE_EPOCHS_IN_MEMORY;
+      if (lastPersistedEpoch >= 0) {
+        await vi.waitFor(async () => {
+          const epochs = (await cpStateDatastore.readKeys()).map((key) => datastoreKeyToCheckpoint(key).epoch);
+          expect(epochs).toContain(lastPersistedEpoch);
+        });
+      }
+      await chain.persistToDisk();
+    } finally {
+      await chain.close();
+    }
+
+    const restored = await loadPersistedForkChoice({
+      config,
+      forkChoiceOpts: {},
+      store: new ForkChoiceSnapshotStore(dataDir),
+      cpStateDatastore,
+      db,
+      anchorState,
+      currentSlot: headSlot,
+      logger: testLogger(),
+      metrics: null,
+    });
+    expect(restored?.head.blockRoot).toBe(roots.get(headSlot));
+
+    const restarted = await createChain(config, anchorState, clock, restored);
+    await restarted.init();
+    return {chain: restarted, roots};
+  }
+
+  /** Pre-state of a block that forks off the restored chain after the block at `parentSlot` */
+  async function getForkPreState(
+    chain: BeaconChain,
+    roots: Map<number, string>,
+    parentSlot: number
+  ): Promise<IBeaconStateView> {
+    const block = ssz.phase0.BeaconBlock.defaultValue();
+    block.slot = parentSlot + 1;
+    block.parentRoot = fromHex(roots.get(parentSlot) ?? "");
+    return chain.regen.getPreState(block, {dontTransferCache: true}, RegenCaller.processBlocksInEpoch);
+  }
+
+  for (const reorgedParentSlot of [checkpointSlot + 1, checkpointSlot + SLOTS_PER_EPOCH + 1]) {
+    it(`keeps the states to replay from once finality prunes their ancestors, head slot ${reorgedParentSlot + 1}`, async () => {
+      const {chain, roots} = await restartAfter([
+        SLOTS_PER_EPOCH - 1,
+        checkpointSlot,
+        reorgedParentSlot,
+        reorgedParentSlot + 1,
+      ]);
+      try {
+        const rootHex = roots.get(checkpointSlot) ?? "";
+        chain.forkChoice.prune(rootHex);
+
+        const preState = await getForkPreState(chain, roots, reorgedParentSlot);
+        expect(preState.latestBlockHeader.slot).toBe(reorgedParentSlot);
+
+        const checkpoint = {epoch: checkpointEpoch, root: fromHex(rootHex), rootHex};
+        const checkpointState = (await chain.getStateOrBytesByCheckpoint(checkpoint))?.state;
+        expect(checkpointState).toMatchObject({slot: checkpointSlot});
       } finally {
         await chain.close();
       }
-
-      const restored = await loadPersistedForkChoice({
-        config,
-        forkChoiceOpts: {},
-        store: new ForkChoiceSnapshotStore(dataDir),
-        db,
-        anchorState,
-        currentSlot: headSlot,
-        logger: testLogger(),
-        metrics: null,
-      });
-      expect(restored?.head.blockRoot).toBe(roots.get(headSlot));
-
-      const restarted = await createChain(config, anchorState, clock, restored);
-      try {
-        await restarted.init();
-        const rootHex = roots.get(checkpointSlot) ?? "";
-        const checkpoint = {epoch: checkpointSlot / SLOTS_PER_EPOCH, root: fromHex(rootHex), rootHex};
-        restarted.forkChoice.prune(rootHex);
-
-        // A block that reorgs the restored head
-        const block = ssz.phase0.BeaconBlock.defaultValue();
-        block.slot = headSlot + 1;
-        block.parentRoot = fromHex(roots.get(reorgedParentSlot) ?? "");
-        const preState = await restarted.regen.getPreState(
-          block,
-          {dontTransferCache: true},
-          RegenCaller.processBlocksInEpoch
-        );
-        expect(preState.latestBlockHeader.slot).toBe(reorgedParentSlot);
-
-        const checkpointState = (await restarted.getStateOrBytesByCheckpoint(checkpoint))?.state;
-        expect(checkpointState).toMatchObject({slot: checkpointSlot});
-      } finally {
-        await restarted.close();
-      }
     });
   }
+
+  it("keeps the checkpoint states between finality and a head too far from it to replay", async () => {
+    const headEpoch = MAX_EPOCH_TO_PROCESS + 5;
+    const slots = Array.from({length: headEpoch}, (_, i) => computeStartSlotAtEpoch(i + 1));
+    const {chain, roots} = await restartAfter([...slots, computeStartSlotAtEpoch(headEpoch) + 1]);
+    try {
+      for (const [i, slot] of slots.entries()) {
+        const rootHex = roots.get(slot) ?? "";
+        const state = (await chain.getStateOrBytesByCheckpoint({epoch: i + 1, root: fromHex(rootHex), rootHex}))?.state;
+        expect(state, `no state of epoch ${i + 1}`).toBeDefined();
+      }
+
+      // More than MAX_EPOCH_TO_PROCESS epochs before the head and after the finalized state
+      const forkParentSlot = slots[MAX_EPOCH_TO_PROCESS];
+      const preState = await getForkPreState(chain, roots, forkParentSlot);
+      expect(preState.latestBlockHeader.slot).toBe(forkParentSlot);
+    } finally {
+      await chain.close();
+    }
+  });
 });
 
 function buildSignedBlock(config: BeaconConfig, parentState: IBeaconStateView, slot: number): phase0.SignedBeaconBlock {

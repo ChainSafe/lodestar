@@ -58,9 +58,14 @@ export class QueuedStateRegenerator implements IStateRegenerator {
     this.logger = modules.logger;
   }
 
-  async init(): Promise<void> {
+  async init(persistedCheckpoints?: CheckpointHex[]): Promise<void> {
     if (this.checkpointStateCache.init) {
-      return this.checkpointStateCache.init();
+      // Which persisted states are retained depends on the finalized epoch
+      this.checkpointStateCache.onCheckpoint(
+        this.forkChoice.getFinalizedCheckpoint().epoch,
+        this.forkChoice.getJustifiedCheckpoint().epoch
+      );
+      return this.checkpointStateCache.init(persistedCheckpoints);
     }
   }
 

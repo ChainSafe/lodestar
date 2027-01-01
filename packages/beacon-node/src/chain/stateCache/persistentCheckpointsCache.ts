@@ -7,7 +7,7 @@ import {Metrics} from "../../metrics/index.js";
 import {AllocSource, BufferPool, BufferWithKey} from "../../util/bufferPool.js";
 import {IClock} from "../../util/clock.js";
 import {serializeState} from "../serializeState.js";
-import {CPStateDatastore, DatastoreKey} from "./datastore/index.js";
+import {CPStateDatastore, DatastoreKey, datastoreKeyToCheckpoint} from "./datastore/index.js";
 import {MapTracker} from "./mapMetrics.js";
 import {BlockStateCache, CacheItemType, CheckpointHex, CheckpointStateCache} from "./types.js";
 
@@ -139,6 +139,8 @@ export class PersistentCheckpointStateCache implements CheckpointStateCache {
    * starting from tier 1, all epochs must be aligned to the finalized epoch
    */
   private persistentTiers: Map<Epoch, Set<RootHex>>[] = [new Map()];
+  /** States being written to disk, blocks imported meanwhile must not write them again */
+  private readonly persistingKeys = new Set<CacheKey>();
   private finalizedEpoch: Epoch = 0;
   private justifiedEpoch: Epoch = 0;
   private readonly datastore: CPStateDatastore;
@@ -210,19 +212,41 @@ export class PersistentCheckpointStateCache implements CheckpointStateCache {
   }
 
   /**
-   * Reload checkpoint state keys from the last run.
+   * Take over the checkpoint states of `keep` persisted by the last run, and remove the other ones.
    */
-  async init(): Promise<void> {
+  async init(keep: CheckpointHex[] = []): Promise<void> {
     if (this.datastore?.init) {
       await this.datastore.init();
     }
-    const persistedKeys = await this.datastore.readKeys();
-    // all checkpoint states from the last run are not trusted, remove them
+    const keepKeys = new Set(keep.map(toCacheKey));
+    const removedKeys: DatastoreKey[] = [];
+    let kept = 0;
+    for (const persistedKey of await this.datastore.readKeys()) {
+      const cp = toCheckpointHex(datastoreKeyToCheckpoint(persistedKey));
+      const cpKey = toCacheKey(cp);
+      if (!keepKeys.has(cpKey)) {
+        removedKeys.push(persistedKey);
+        continue;
+      }
+      const cacheItem = this.cache.get(cpKey);
+      this.cache.set(
+        cpKey,
+        cacheItem && isInMemoryCacheItem(cacheItem)
+          ? {...cacheItem, persistedKey}
+          : {type: CacheItemType.persisted, value: persistedKey}
+      );
+      this.epochIndex.getOrDefault(cp.epoch).add(cp.rootHex);
+      if (this.isTieredMode) await this.onPersist(cp.epoch, cp.rootHex);
+      kept++;
+    }
+    // other checkpoint states from the last run are not trusted, remove them
     // otherwise if we have a bad checkpoint state from the last run, the node get stucked
     // this was found during mekong devnet, see https://github.com/ChainSafe/lodestar/pull/7255
-    await Promise.all(persistedKeys.map((key) => this.datastore.remove(key)));
+    await Promise.all(removedKeys.map((key) => this.datastore.remove(key)));
+
     this.logger.info("Removed persisted checkpoint states from the last run", {
-      count: persistedKeys.length,
+      count: removedKeys.length,
+      kept,
       maxEpochsInMemory: this.maxEpochsInMemory,
     });
   }
@@ -265,6 +289,8 @@ export class PersistentCheckpointStateCache implements CheckpointStateCache {
       // preload validators and balances for faster state transition
       const newCachedState = seedState.loadOtherState(stateBytes, validatorsBytes, {
         preloadValidatorsAndBalances: true,
+        // A state persisted by the last run may hold validators that this run has not seen yet
+        skipSyncPubkeys: false,
       });
       // hashTreeRoot() calls the commit() inside
       // there is no modification inside the state, it's just that we want to compute and cache all roots
@@ -835,6 +861,8 @@ export class PersistentCheckpointStateCache implements CheckpointStateCache {
           if (persistedKey) {
             // we don't care if the checkpoint state is already persisted
             this.logger.verbose("Pruned checkpoint state from memory but no need to persist", logMeta);
+          } else if (this.persistingKeys.has(cpKey)) {
+            continue;
           } else {
             // persist and do not update epochIndex
             this.metrics?.cpStateCache.statePersistSecFromSlot.observe(
@@ -850,15 +878,20 @@ export class PersistentCheckpointStateCache implements CheckpointStateCache {
             const timer = this.metrics?.stateSerializeDuration.startTimer({
               source: AllocSource.PERSISTENT_CHECKPOINTS_CACHE_STATE,
             });
-            persistedKey = await serializeState(
-              state,
-              AllocSource.PERSISTENT_CHECKPOINTS_CACHE_STATE,
-              (stateBytes) => {
-                timer?.();
-                return this.datastore.write(cpPersist, stateBytes);
-              },
-              this.bufferPool
-            );
+            this.persistingKeys.add(cpKey);
+            try {
+              persistedKey = await serializeState(
+                state,
+                AllocSource.PERSISTENT_CHECKPOINTS_CACHE_STATE,
+                (stateBytes) => {
+                  timer?.();
+                  return this.datastore.write(cpPersist, stateBytes);
+                },
+                this.bufferPool
+              );
+            } finally {
+              this.persistingKeys.delete(cpKey);
+            }
 
             persistCount++;
             this.logger.verbose("Pruned checkpoint state from memory and persisted to disk", {

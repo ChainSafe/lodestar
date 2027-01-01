@@ -1,7 +1,9 @@
+import {stat} from "node:fs/promises";
 import path from "node:path";
 import {phase0, ssz} from "@lodestar/types";
 import {fromHex, toHex} from "@lodestar/utils";
-import {ensureDir, readFile, readFileNames, removeFile, writeIfNotExist} from "../../../util/file.js";
+import {atomicWrite} from "../../../db/flatFileStore/atomicWrite.js";
+import {ensureDir, readFile, readFileNames, removeFile} from "../../../util/file.js";
 import {getLatestSafeDatastoreKey} from "./db.js";
 import {CPStateDatastore, DatastoreKey} from "./types.js";
 
@@ -26,12 +28,20 @@ export class FileCPStateDatastore implements CPStateDatastore {
     } catch (_) {
       // do nothing
     }
+    // Left behind by a crash during a write
+    const partFileNames = (await readFileNames(this.folderPath)).filter((fileName) => fileName.includes(".part-"));
+    await Promise.all(partFileNames.map((fileName) => removeFile(path.join(this.folderPath, fileName))));
   }
 
   async write(cpKey: phase0.Checkpoint, stateBytes: Uint8Array): Promise<DatastoreKey> {
     const serializedCheckpoint = ssz.phase0.Checkpoint.serialize(cpKey);
     const filePath = path.join(this.folderPath, toHex(serializedCheckpoint));
-    await writeIfNotExist(filePath, stateBytes);
+    const exists = await stat(filePath).then(
+      () => true,
+      () => false
+    );
+    // Atomic since the next run may reuse the file
+    if (!exists) await atomicWrite(filePath, stateBytes);
     return serializedCheckpoint;
   }
 

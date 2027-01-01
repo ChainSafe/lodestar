@@ -57,7 +57,7 @@ export interface BlockStateCache {
  * ```
  */
 export interface CheckpointStateCache {
-  init?: () => Promise<void>;
+  init?: (keep?: CheckpointHex[]) => Promise<void>;
   getOrReload(cp: CheckpointHex): Promise<IBeaconStateView | null>;
   getStateOrBytes(cp: CheckpointHex): Promise<IBeaconStateView | Uint8Array | null>;
   get(cpOrKey: CheckpointHex | string): IBeaconStateView | null;

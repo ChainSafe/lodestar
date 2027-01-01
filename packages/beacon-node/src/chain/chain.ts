@@ -172,7 +172,7 @@ import {FileCPStateDatastore} from "./stateCache/datastore/file.js";
 import {CPStateDatastore} from "./stateCache/datastore/types.js";
 import {FIFOBlockStateCache} from "./stateCache/fifoBlockStateCache.js";
 import {PersistentCheckpointStateCache} from "./stateCache/persistentCheckpointsCache.js";
-import {CheckpointStateCache} from "./stateCache/types.js";
+import {CheckpointHex, CheckpointStateCache} from "./stateCache/types.js";
 import {validateApiProposerSlashing} from "./validation/proposerSlashing.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
 
@@ -242,6 +242,7 @@ export class BeaconChain implements IBeaconChain {
   private lastCatchUpFcuEpoch: Epoch | null = null;
   private readonly forkChoicePersister: ForkChoicePersister;
   private readonly isForkChoiceRestored: boolean;
+  private readonly restoredPersistedCheckpoints: CheckpointHex[];
   private readonly finalizedEpochBeforeInit: Epoch;
 
   // Ops pool
@@ -554,12 +555,11 @@ export class BeaconChain implements IBeaconChain {
         logger
       );
     this.isForkChoiceRestored = restored !== null;
+    this.restoredPersistedCheckpoints = restored?.persistedCheckpoints ?? [];
     this.finalizedEpochBeforeInit = restored?.snapshot.finalized.epoch ?? forkChoice.getFinalizedCheckpoint().epoch;
     this.forkChoicePersister = new ForkChoicePersister({
       store: new ForkChoiceSnapshotStore(dataDir),
-      checkpointStateCache,
       genesisValidatorsRoot: anchorState.genesisValidatorsRoot,
-      bufferPool: this.bufferPool,
       logger,
       metrics,
     });
@@ -733,7 +733,7 @@ export class BeaconChain implements IBeaconChain {
       // Restoring may have taken slots. Catch up before any await, so no block of those slots fails as a future block.
       advanceRestoredForkChoice(this.forkChoice, this.clock.currentSlot);
     }
-    await this.regen.init();
+    await this.regen.init(this.restoredPersistedCheckpoints);
     // The restore only built the states of its head chain, and the head may have moved since. Regenerate it before
     // the archive store listens, archiving prunes the fork choice below the new finalized block, which cuts the replay
     // off from its base state.

@@ -25,7 +25,10 @@ import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/index.js";
 import {PERSIST_TEMP_STATE_EVERY_EPOCHS} from "../archiveStore/strategies/frequencyStateArchiveStrategy.js";
 import {MAX_EPOCH_TO_PROCESS} from "../regen/regen.js";
-import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore, hashSeedStateBytes} from "./snapshotStore.js";
+import {CPStateDatastore, checkpointToDatastoreKey, datastoreKeyToCheckpoint} from "../stateCache/datastore/index.js";
+import {toCheckpointHex} from "../stateCache/persistentCheckpointsCache.js";
+import {CheckpointHex} from "../stateCache/types.js";
+import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore} from "./snapshotStore.js";
 
 type CheckpointState = {checkpoint: phase0.Checkpoint; state: IBeaconStateView};
 
@@ -45,6 +48,8 @@ export type RestoredForkChoice = {
    * leaves its state as the only one to replay the remaining blocks from.
    */
   checkpointStates: CheckpointState[];
+  /** Checkpoint states persisted by the last run to take over, on any branch */
+  persistedCheckpoints: CheckpointHex[];
 };
 
 /** Upper bound of the replay from an archived anchor, which lags finality by at most one archive interval */
@@ -60,13 +65,11 @@ export enum ForkChoiceRestoreResult {
   tooFarFromAnchor = "too_far_from_anchor",
   missingFinalizedNode = "missing_finalized_node",
   restoreFailed = "restore_failed",
-  headNotFromSeedState = "head_not_from_seed_state",
+  /** The head is too far from the finalized state, and from any usable persisted checkpoint state */
   tooFarToRegen = "too_far_to_regen",
   replayFailed = "replay_failed",
   missingBlock = "missing_block",
   missingPayloadEnvelope = "missing_payload_envelope",
-  noSeedState = "no_seed_state",
-  seedStateMismatch = "seed_state_mismatch",
   /** Validated here but the chain failed to rebuild the same fork choice */
   chainInitFailed = "chain_init_failed",
 }
@@ -104,7 +107,8 @@ export async function loadPersistedForkChoice(
         snapshotSlot: restored.snapshot.currentSlot,
         nodes: restored.snapshot.nodes.length,
         finalizedEpoch: restored.snapshot.finalized.epoch,
-        seedEpoch: meta.seedState?.epoch ?? null,
+        rebuiltCheckpoints: restored.checkpointStates.length,
+        persistedCheckpoints: restored.persistedCheckpoints.length,
       });
       timer?.();
       return restored;
@@ -130,6 +134,7 @@ type LoadModules = {
   config: BeaconConfig;
   forkChoiceOpts: ForkChoiceOpts;
   store: ForkChoiceSnapshotStore;
+  cpStateDatastore: CPStateDatastore;
   db: IBeaconDb;
   anchorState: IBeaconStateView;
   currentSlot: Slot;
@@ -139,7 +144,7 @@ type LoadModules = {
 async function validateSnapshot(
   meta: ForkChoiceSnapshotMeta,
   snapshotBytes: Uint8Array,
-  {config, forkChoiceOpts, store, db, anchorState, currentSlot, logger}: LoadModules
+  {config, forkChoiceOpts, cpStateDatastore, db, anchorState, currentSlot, logger}: LoadModules
 ): Promise<RestoredForkChoice> {
   if (meta.genesisValidatorsRoot !== toRootHex(anchorState.genesisValidatorsRoot) || meta.preset !== ACTIVE_PRESET) {
     throw new RestoreRejected(ForkChoiceRestoreResult.otherNetwork, {preset: meta.preset});
@@ -205,53 +210,21 @@ async function validateSnapshot(
     }
   }
 
-  // Checked whichever state the head is replayed from, a seed state alone does not tell which chain it belongs to
+  // Checked whichever state the head is replayed from, a persisted one alone does not tell which chain it belongs to
   const rootsFromAnchor = await getBlockRootsFromAnchor(db, anchorState, finalized);
 
+  const persistedCheckpoints = new Set(await getUsablePersistedCheckpoints(cpStateDatastore, snapshot));
+
   // The head state is replayed from the finalized state when close enough, which also rebuilds the checkpoint states
-  // finality can advance to. Otherwise from the seed state, when the head chain goes through it at its epoch start.
-  const maxSlotsToReplay = MAX_EPOCH_TO_PROCESS * SLOTS_PER_EPOCH;
-  const {seedState: seed} = meta;
-  let base: {state: IBeaconStateView; checkpoint: phase0.Checkpoint};
-  if (head.slot - computeStartSlotAtEpoch(finalized.epoch) <= maxSlotsToReplay) {
-    base = {
-      state: await replayToFinalizedState(db, anchorState, finalized, rootsFromAnchor, logger),
-      checkpoint: {epoch: finalized.epoch, root: finalized.root},
-    };
-  } else {
-    if (seed === null) {
-      throw new RestoreRejected(ForkChoiceRestoreResult.tooFarToRegen, {
-        baseEpoch: finalized.epoch,
-        headSlot: head.slot,
-      });
-    }
-    const seedSlot = computeStartSlotAtEpoch(seed.epoch);
-    if (dryRun.getAncestor(head.blockRoot, seedSlot).blockRoot !== seed.root) {
-      throw new RestoreRejected(ForkChoiceRestoreResult.headNotFromSeedState, {
-        baseEpoch: finalized.epoch,
-        headSlot: head.slot,
-      });
-    }
-    if (head.slot - seedSlot > maxSlotsToReplay) {
-      throw new RestoreRejected(ForkChoiceRestoreResult.tooFarToRegen, {baseEpoch: seed.epoch, headSlot: head.slot});
-    }
-    let seedBytes: Uint8Array;
-    try {
-      seedBytes = await store.readSeedState(seed);
-    } catch {
-      throw new RestoreRejected(ForkChoiceRestoreResult.noSeedState, {seedEpoch: seed.epoch});
-    }
-    // Checked before loading, which adds the state's validators to the shared pubkey cache
-    if (hashSeedStateBytes(seedBytes) !== seed.bytesHash) {
-      throw new RestoreRejected(ForkChoiceRestoreResult.seedStateMismatch, {seedEpoch: seed.epoch});
-    }
-    // Shares validators with the anchor state, and adds validators deposited since to the shared pubkey cache
-    const seedState = anchorState.loadOtherState(seedBytes, undefined, {
-      preloadValidatorsAndBalances: true,
-      skipSyncPubkeys: false,
-    });
-    base = {state: seedState, checkpoint: {epoch: seed.epoch, root: fromHex(seed.root)}};
-  }
+  // finality can advance to. Otherwise from the newest persisted state of its chain, the older ones stay on disk.
+  const isFinalizedInReach =
+    head.slot - computeStartSlotAtEpoch(finalized.epoch) <= MAX_EPOCH_TO_PROCESS * SLOTS_PER_EPOCH;
+  const base: CheckpointState = isFinalizedInReach
+    ? {
+        state: await replayToFinalizedState(db, anchorState, finalized, rootsFromAnchor, logger),
+        checkpoint: {epoch: finalized.epoch, root: finalized.root},
+      }
+    : await loadNewestHeadCheckpointState(cpStateDatastore, persistedCheckpoints, dryRun, head, anchorState, logger);
 
   let replayed: {headState: IBeaconStateView; checkpointStates: CheckpointState[]};
   try {
@@ -267,7 +240,73 @@ async function validateSnapshot(
     head: {blockRoot: head.blockRoot, stateRoot: head.stateRoot},
     headState,
     checkpointStates: base.state === anchorState ? checkpointStates : [base, ...checkpointStates],
+    persistedCheckpoints: Array.from(persistedCheckpoints),
   };
+}
+
+/**
+ * Checkpoint states persisted by the last run that an imported block confirms: the verified state root of the
+ * checkpoint block covers its own post-state, the one of a child block covers the state it was applied on. Any other
+ * state may come from a faulty epoch transition, which would also be why no block was imported on top of it.
+ */
+async function getUsablePersistedCheckpoints(
+  cpStateDatastore: CPStateDatastore,
+  {nodes, finalized}: ForkChoiceSnapshot
+): Promise<CheckpointHex[]> {
+  const slots = new Map<RootHex, Slot>();
+  const lastChildSlots = new Map<RootHex, Slot>();
+  for (const {blockRoot, parentRoot, slot} of nodes) {
+    slots.set(blockRoot, slot);
+    lastChildSlots.set(parentRoot, Math.max(slot, lastChildSlots.get(parentRoot) ?? 0));
+  }
+
+  return (await cpStateDatastore.readKeys())
+    .map((key) => toCheckpointHex(datastoreKeyToCheckpoint(key)))
+    .filter(({epoch, rootHex}) => {
+      const startSlot = computeStartSlotAtEpoch(epoch);
+      return (
+        epoch >= finalized.epoch &&
+        slots.has(rootHex) &&
+        (slots.get(rootHex) === startSlot || (lastChildSlots.get(rootHex) ?? 0) >= startSlot)
+      );
+    });
+}
+
+/**
+ * Load the newest persisted checkpoint state that the head chain goes through and the head can be replayed from. Drops
+ * those that fail to load from `persistedCheckpoints`, the replay rebuilds them.
+ */
+async function loadNewestHeadCheckpointState(
+  cpStateDatastore: CPStateDatastore,
+  persistedCheckpoints: Set<CheckpointHex>,
+  forkChoice: ForkChoice,
+  head: ProtoBlock,
+  anchorState: IBeaconStateView,
+  logger: Logger
+): Promise<CheckpointState> {
+  for (const persistedCheckpoint of Array.from(persistedCheckpoints).sort((a, b) => b.epoch - a.epoch)) {
+    const {epoch, rootHex} = persistedCheckpoint;
+    const startSlot = computeStartSlotAtEpoch(epoch);
+    if (startSlot > head.slot) continue;
+    if (head.slot - startSlot > MAX_EPOCH_TO_PROCESS * SLOTS_PER_EPOCH) break;
+    if (forkChoice.getAncestor(head.blockRoot, startSlot).blockRoot !== rootHex) continue;
+
+    const checkpoint = {epoch, root: fromHex(rootHex)};
+    try {
+      const stateBytes = await cpStateDatastore.read(checkpointToDatastoreKey(checkpoint));
+      if (stateBytes === null) continue;
+      // Shares validators with the anchor state, and adds validators deposited since to the shared pubkey cache
+      const state = anchorState.loadOtherState(stateBytes, undefined, {
+        preloadValidatorsAndBalances: true,
+        skipSyncPubkeys: false,
+      });
+      return {state, checkpoint};
+    } catch (e) {
+      persistedCheckpoints.delete(persistedCheckpoint);
+      logger.warn("Failed to load persisted checkpoint state", {epoch, root: rootHex}, e as Error);
+    }
+  }
+  throw new RestoreRejected(ForkChoiceRestoreResult.tooFarToRegen, {headSlot: head.slot});
 }
 
 /**

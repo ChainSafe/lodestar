@@ -27,6 +27,8 @@ import {getDataColumnSidecarsMinEpoch} from "../chain/archiveStore/utils/archive
 import {loadPersistedForkChoice} from "../chain/forkChoice/loadPersistedForkChoice.js";
 import {ForkChoiceSnapshotStore} from "../chain/forkChoice/snapshotStore.js";
 import {BeaconChain, IBeaconChain, initBeaconMetrics} from "../chain/index.js";
+import {DbCPStateDatastore} from "../chain/stateCache/datastore/db.js";
+import {FileCPStateDatastore} from "../chain/stateCache/datastore/file.js";
 import {ValidatorMonitor, createValidatorMonitor} from "../chain/validatorMonitor.js";
 import {IBeaconDb} from "../db/index.js";
 import {initializeExecutionBuilder, initializeExecutionEngine} from "../execution/index.js";
@@ -245,6 +247,10 @@ export class BeaconNode {
             config,
             forkChoiceOpts: opts.chain,
             store: new ForkChoiceSnapshotStore(dataDir),
+            cpStateDatastore:
+              (opts.chain.nHistoricalStatesFileDataStore ?? true)
+                ? new FileCPStateDatastore(dataDir)
+                : new DbCPStateDatastore(db),
             db,
             anchorState,
             currentSlot: clock.currentSlot,

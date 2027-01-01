@@ -1,9 +1,8 @@
-import {createHash} from "node:crypto";
-import {readFile, readdir, rm, stat} from "node:fs/promises";
+import {readFile, readdir, rm} from "node:fs/promises";
 import path from "node:path";
 import {promisify} from "node:util";
 import zlib from "node:zlib";
-import {Epoch, RootHex, Slot} from "@lodestar/types";
+import {RootHex, Slot} from "@lodestar/types";
 import {LodestarError, fromHex, toRootHex} from "@lodestar/utils";
 import {atomicWrite} from "../../db/flatFileStore/atomicWrite.js";
 
@@ -20,16 +19,6 @@ const PROFILE_RESTART = 0;
 const COMPRESSION_ZSTD = 1;
 /** Far above a mainnet snapshot (~15 MB uncompressed), bounds the allocation for a corrupt length */
 const MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
-/** Seed state epoch, block root and sha256 of its file */
-const SEED_REF_BYTES = 8 + 32 + 32;
-
-/** Checkpoint state kept on disk to rebuild the head state of a restored fork choice */
-export type SeedStateRef = {
-  epoch: Epoch;
-  root: RootHex;
-  /** sha256 of the seed state file, checked before the state is loaded */
-  bytesHash: RootHex;
-};
 
 export type ForkChoiceSnapshotMeta = {
   /** Increases with every write, the loader picks the highest valid one */
@@ -37,7 +26,6 @@ export type ForkChoiceSnapshotMeta = {
   createdAtSlot: Slot;
   genesisValidatorsRoot: RootHex;
   preset: string;
-  seedState: SeedStateRef | null;
 };
 
 export enum ForkChoiceSnapshotFileErrorCode {
@@ -57,7 +45,7 @@ export class ForkChoiceSnapshotFileError extends LodestarError<{
  * ```
  * magic "LDFC" | crc32 of the rest u32 | containerVersion u16 | engine u8 | profile u8 | compression u8 |
  * generation u64 | createdAtSlot u64 | genesisValidatorsRoot 32 | preset len u8 + ascii |
- * hasSeed u8 [seed epoch u64 | seed root 32 | seed state root 32] | uncompressedLen u32 | payload
+ * uncompressedLen u32 | payload
  * ```
  */
 export class ForkChoiceSnapshotStore {
@@ -71,6 +59,10 @@ export class ForkChoiceSnapshotStore {
     const payload = await zstdCompress(snapshotBytes);
     const file = encodeFile(meta, snapshotBytes.length, payload);
     await atomicWrite(this.slotPath(meta.generation % 2), file);
+    // Left behind by a crash during a write
+    for (const name of await readdir(this.dir)) {
+      if (name.includes(".part-")) await rm(path.join(this.dir, name), {force: true});
+    }
     return file.length;
   }
 
@@ -93,45 +85,14 @@ export class ForkChoiceSnapshotStore {
     return {snapshots, errors};
   }
 
-  async hasSeedState(seed: Pick<SeedStateRef, "epoch" | "root">): Promise<boolean> {
-    return stat(path.join(this.dir, seedFileName(seed))).then(
-      () => true,
-      () => false
-    );
-  }
-
-  async writeSeedState(seed: Pick<SeedStateRef, "epoch" | "root">, stateBytes: Uint8Array): Promise<void> {
-    await atomicWrite(path.join(this.dir, seedFileName(seed)), stateBytes);
-  }
-
-  async readSeedState(seed: SeedStateRef): Promise<Uint8Array> {
-    return new Uint8Array(await readFile(path.join(this.dir, seedFileName(seed))));
-  }
-
-  /** Delete seed state files that no kept snapshot references, and temp files left by an interrupted write */
-  async pruneSeedStates(keep: SeedStateRef[]): Promise<void> {
-    const keepNames = new Set(keep.map(seedFileName));
-    const names = await readdir(this.dir).catch(() => [] as string[]);
-    for (const name of names) {
-      const isStaleSeed = name.startsWith(SEED_FILE_PREFIX) && !keepNames.has(name);
-      if (isStaleSeed || name.includes(".part-")) await rm(path.join(this.dir, name), {force: true});
-    }
-  }
-
   private slotPath(slot: number): string {
     return path.join(this.dir, `slot_${slot}.ldfc`);
   }
 }
 
-const SEED_FILE_PREFIX = "seed_state_";
-
-function seedFileName(seed: Pick<SeedStateRef, "epoch" | "root">): string {
-  return `${SEED_FILE_PREFIX}${seed.epoch}_${seed.root}.ssz`;
-}
-
 function encodeFile(meta: ForkChoiceSnapshotMeta, uncompressedLength: number, payload: Uint8Array): Uint8Array {
   const preset = Buffer.from(meta.preset, "ascii");
-  const headerSize = 2 + 3 + 8 + 8 + 32 + 1 + preset.length + 1 + (meta.seedState ? SEED_REF_BYTES : 0) + 4;
+  const headerSize = 2 + 3 + 8 + 8 + 32 + 1 + preset.length + 4;
   const file = new Uint8Array(MAGIC.length + 4 + headerSize + payload.length);
   const view = new DataView(file.buffer);
   file.set(MAGIC, 0);
@@ -149,14 +110,6 @@ function encodeFile(meta: ForkChoiceSnapshotMeta, uncompressedLength: number, pa
   view.setUint8(offset, preset.length);
   file.set(preset, offset + 1);
   offset += 1 + preset.length;
-  view.setUint8(offset, meta.seedState ? 1 : 0);
-  offset += 1;
-  if (meta.seedState) {
-    setU64(view, offset, meta.seedState.epoch);
-    file.set(fromHex(meta.seedState.root), offset + 8);
-    file.set(fromHex(meta.seedState.bytesHash), offset + 40);
-    offset += SEED_REF_BYTES;
-  }
   view.setUint32(offset, uncompressedLength, true);
   offset += 4;
   file.set(payload, offset);
@@ -196,30 +149,15 @@ function decodeFile(file: Uint8Array): {meta: ForkChoiceSnapshotMeta; uncompress
   offset += 32;
   const presetLength = view.getUint8(offset);
   offset += 1;
-  need(presetLength + 1);
+  need(presetLength + 4);
   const preset = Buffer.from(file.subarray(offset, offset + presetLength)).toString("ascii");
   offset += presetLength;
-  const hasSeed = view.getUint8(offset);
-  offset += 1;
-  let seedState: SeedStateRef | null = null;
-  if (hasSeed === 1) {
-    need(SEED_REF_BYTES);
-    seedState = {
-      epoch: getU64(view, offset),
-      root: toRootHex(file.subarray(offset + 8, offset + 40)),
-      bytesHash: toRootHex(file.subarray(offset + 40, offset + 72)),
-    };
-    offset += SEED_REF_BYTES;
-  } else if (hasSeed !== 0) {
-    malformed(`seed flag ${hasSeed}`);
-  }
-  need(4);
   const uncompressedLength = view.getUint32(offset, true);
   offset += 4;
   if (uncompressedLength > MAX_UNCOMPRESSED_BYTES) malformed(`uncompressed length ${uncompressedLength}`);
 
   return {
-    meta: {generation, createdAtSlot, genesisValidatorsRoot, preset, seedState},
+    meta: {generation, createdAtSlot, genesisValidatorsRoot, preset},
     uncompressedLength,
     payload: file.subarray(offset),
   };
@@ -239,8 +177,4 @@ function getU64(view: DataView, offset: number): number {
 
 function malformed(reason: string): never {
   throw new ForkChoiceSnapshotFileError({code: ForkChoiceSnapshotFileErrorCode.MALFORMED, reason});
-}
-
-export function hashSeedStateBytes(bytes: Uint8Array): RootHex {
-  return `0x${createHash("sha256").update(bytes).digest("hex")}`;
 }
