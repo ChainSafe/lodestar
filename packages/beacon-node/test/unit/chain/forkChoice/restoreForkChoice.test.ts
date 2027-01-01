@@ -7,11 +7,10 @@ import {SecretKey} from "@lodestar/native/blst";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
 import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
-  BeaconStateView,
   DataAvailabilityStatus,
   ExecutionPayloadStatus,
   IBeaconStateView,
-  createCachedBeaconState,
+  createBeaconStateView,
   getBlockProposerSignatureSet,
   getRandaoRevealSignatureSet,
 } from "@lodestar/state-transition";
@@ -91,7 +90,11 @@ describe("chain restored from a persisted fork choice", () => {
       const genesisState = generateState({slot: 0}, chainConfig, true);
       genesisState.genesisTime = 0;
       const config = createBeaconConfig(chainConfig, genesisState.genesisValidatorsRoot);
-      const anchorState = new BeaconStateView(createCachedBeaconState(genesisState, {config, pubkeyCache}));
+      const anchorState = createBeaconStateView({
+        nativeStateTransition: true,
+        config,
+        stateBytes: genesisState.serialize(),
+      });
       const clock = new ClockStopped(0);
       const headSlot = reorgedParentSlot + 1;
 

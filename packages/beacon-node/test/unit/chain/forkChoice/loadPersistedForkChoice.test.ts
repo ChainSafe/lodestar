@@ -61,6 +61,8 @@ describe("loadPersistedForkChoice", () => {
   /** Hot DB blocks by root */
   let hotBlocks: Map<string, SignedBeaconBlock>;
   let replayed: number[];
+  /** States created and not released yet */
+  let liveStates: Set<IBeaconStateView>;
 
   function block(slot: number, parentRoot: string, stateRoot: string): SignedBeaconBlock {
     const signed = ssz.phase0.SignedBeaconBlock.defaultValue();
@@ -84,7 +86,7 @@ describe("loadPersistedForkChoice", () => {
     rootHex?: string;
     blockSlot?: number;
   }): IBeaconStateView {
-    return {
+    const view = {
       slot,
       genesisValidatorsRoot,
       latestBlockHeader: {slot: blockSlot},
@@ -95,7 +97,10 @@ describe("loadPersistedForkChoice", () => {
         return state({slot: next.message.slot, stateRoot: toHex(next.message.stateRoot), epoch, rootHex, blockSlot});
       },
       processSlots: (toSlot: number) => state({slot: toSlot, stateRoot, epoch, rootHex, blockSlot}),
+      release: () => liveStates.delete(view),
     } as unknown as IBeaconStateView;
+    liveStates.add(view);
+    return view;
   }
 
   /** The anchor is a finalized checkpoint state, by default the snapshot's finalized one */
@@ -108,6 +113,7 @@ describe("loadPersistedForkChoice", () => {
     db = getMockedBeaconDb();
     hotBlocks = new Map([[rootB, block(finalizedSlot + 1, rootA, stateRootB)]]);
     replayed = [];
+    liveStates = new Set();
     db.block.has = vi.fn(async (key: Uint8Array) => hotBlocks.has(toHex(key)));
     db.block.get = vi.fn(async (key: Uint8Array) => hotBlocks.get(toHex(key)) ?? null);
     db.blockArchive.getSlotByRoot = vi.fn(async () => null);
@@ -341,16 +347,27 @@ describe("loadPersistedForkChoice", () => {
     // Rebuilding them takes precedence over a seed state, which leaves out the older ones
     await write({seedState: {epoch: 4, root: rootC, bytesHash: rootC}}, data);
 
-    const restored = await load(anchorState(), slotD + 2);
+    const anchor = anchorState();
+    const restored = await load(anchor, slotD + 2);
+    if (restored === null) throw Error("not restored");
 
     expect(replayed).toEqual([finalizedSlot + 1, slotC, slotD]);
+    expect(liveStates).toEqual(
+      new Set([anchor, restored.headState, ...restored.checkpointStates.map(({state}) => state)])
+    );
     expect(
-      restored?.checkpointStates.map(({checkpoint, state}) => ({
+      restored.checkpointStates.map(({checkpoint, state}) => ({
         epoch: checkpoint.epoch,
         root: toHex(checkpoint.root),
         slot: state.slot,
       }))
     ).toEqual([2, 3, 4].map((epoch) => ({epoch, root: rootC, slot: computeStartSlotAtEpoch(epoch)})));
+
+    // A rejected snapshot leaves nothing behind for the start from the anchor
+    hotBlocks.set(rootD, block(slotD, rootC, root(0xff)));
+    liveStates = new Set([anchor]);
+    expect(await load(anchor, slotD + 2)).toBeNull();
+    expect(liveStates).toEqual(new Set([anchor]));
   });
 
   it("replays from the seed state when finalized is too far to replay", async () => {
@@ -482,19 +499,26 @@ describe("loadPersistedForkChoice", () => {
     await write({}, data);
     const anchor = (): IBeaconStateView => anchorState({epoch: 0, rootHex: rootZ, blockSlot: 0});
 
-    const restored = await load(anchor());
+    const good = anchor();
+    const restored = await load(good);
+    if (restored === null) throw Error("not restored");
 
     expect(replayed).toEqual([2, finalizedSlot, finalizedSlot + 1]);
-    expect(restored?.checkpointStates.map(({state}) => state.slot)).toEqual([finalizedSlot]);
-    expect(toHex(restored?.headState.hashTreeRoot() ?? new Uint8Array())).toBe(stateRootB);
+    expect(liveStates).toEqual(
+      new Set([good, restored.headState, ...restored.checkpointStates.map(({state}) => state)])
+    );
+    expect(restored.checkpointStates.map(({state}) => state.slot)).toEqual([finalizedSlot]);
+    expect(toHex(restored.headState.hashTreeRoot())).toBe(stateRootB);
 
     // A replayed archived block whose post-state root differs from the block's rejects the snapshot
     const warn = vi.spyOn(logger, LogLevel.warn);
+    liveStates.clear();
     const bad = anchor();
     const transition = bad.stateTransition.bind(bad);
     bad.stateTransition = (input, opts, modules) =>
-      ({...transition(input, opts, modules), hashTreeRoot: () => Buffer.alloc(32, 0)}) as IBeaconStateView;
+      Object.assign(transition(input, opts, modules), {hashTreeRoot: () => Buffer.alloc(32, 0)});
     expect(await load(bad)).toBeNull();
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.replayFailed]);
+    expect(liveStates).toEqual(new Set([bad]));
   });
 });

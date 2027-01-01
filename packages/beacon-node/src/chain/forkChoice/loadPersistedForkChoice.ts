@@ -253,7 +253,14 @@ async function validateSnapshot(
     base = {state: seedState, checkpoint: {epoch: seed.epoch, root: fromHex(seed.root)}};
   }
 
-  const {headState, checkpointStates} = await replayToHeadState(db, dryRun, head, base);
+  let replayed: {headState: IBeaconStateView; checkpointStates: CheckpointState[]};
+  try {
+    replayed = await replayToHeadState(db, dryRun, head, base);
+  } catch (e) {
+    if (base.state !== anchorState) base.state.release();
+    throw e;
+  }
+  const {headState, checkpointStates} = replayed;
   return {
     snapshot,
     slot: currentSlot,
@@ -302,28 +309,34 @@ async function replayToHeadState(
   let state = base.state;
   let parentRoot = base.checkpoint.root;
   let isCheckpointState = true;
-  for (const rootHex of roots.reverse()) {
-    const root = fromHex(rootHex);
-    const block = await getStoredBlock(db, root);
-    if (block === null) throw new RestoreRejected(ForkChoiceRestoreResult.missingBlock, {root: rootHex});
-    const {slot} = block.message;
+  try {
+    for (const rootHex of roots.reverse()) {
+      const root = fromHex(rootHex);
+      const block = await getStoredBlock(db, root);
+      if (block === null) throw new RestoreRejected(ForkChoiceRestoreResult.missingBlock, {root: rootHex});
+      const {slot} = block.message;
 
-    // The parent is the checkpoint block of every epoch that starts before this block
-    for (let epoch = computeEpochAtSlot(state.slot) + 1; computeStartSlotAtEpoch(epoch) < slot; epoch++) {
-      state = processReplayedSlots(state, computeStartSlotAtEpoch(epoch), isCheckpointState);
-      isCheckpointState = true;
-      checkpointStates.push({checkpoint: {epoch, root: parentRoot}, state});
-    }
+      // The parent is the checkpoint block of every epoch that starts before this block
+      for (let epoch = computeEpochAtSlot(state.slot) + 1; computeStartSlotAtEpoch(epoch) < slot; epoch++) {
+        state = processReplayedSlots(state, computeStartSlotAtEpoch(epoch), isCheckpointState);
+        isCheckpointState = true;
+        checkpointStates.push({checkpoint: {epoch, root: parentRoot}, state});
+      }
 
-    state = transitionReplayedBlock(state, block, isCheckpointState);
-    isCheckpointState = slot % SLOTS_PER_EPOCH === 0;
-    if (isCheckpointState) {
-      checkpointStates.push({checkpoint: {epoch: computeEpochAtSlot(slot), root}, state});
+      state = transitionReplayedBlock(state, block, isCheckpointState);
+      isCheckpointState = slot % SLOTS_PER_EPOCH === 0;
+      if (isCheckpointState) {
+        checkpointStates.push({checkpoint: {epoch: computeEpochAtSlot(slot), root}, state});
+      }
+      parentRoot = root;
     }
-    parentRoot = root;
-  }
-  if (toRootHex(state.hashTreeRoot()) !== head.stateRoot) {
-    throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {slot: head.slot, root: head.blockRoot});
+    if (toRootHex(state.hashTreeRoot()) !== head.stateRoot) {
+      throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {slot: head.slot, root: head.blockRoot});
+    }
+  } catch (e) {
+    for (const checkpointState of checkpointStates) checkpointState.state.release();
+    if (!isCheckpointState) state.release();
+    throw e;
   }
   return {headState: state, checkpointStates};
 }
@@ -334,13 +347,13 @@ async function getStoredBlock(db: IBeaconDb, root: Uint8Array): Promise<SignedBe
 }
 
 /**
- * Apply an already imported block, trusting its signatures, payload and data availability. `keepSourceCaches` when the
- * source state stays in use, by the chain or the state caches.
+ * Apply an already imported block, trusting its signatures, payload and data availability. `keepSource` when the source
+ * state stays in use, by the chain or the state caches, otherwise it is released.
  */
 function transitionReplayedBlock(
   state: IBeaconStateView,
   block: SignedBeaconBlock<ForkAll>,
-  keepSourceCaches: boolean
+  keepSource: boolean
 ): IBeaconStateView {
   try {
     return state.stateTransition(
@@ -351,7 +364,7 @@ function transitionReplayedBlock(
         verifyStateRoot: false,
         verifyProposer: false,
         verifySignatures: false,
-        dontTransferCache: keepSourceCaches,
+        dontTransferCache: keepSource,
       },
       {}
     );
@@ -360,14 +373,18 @@ function transitionReplayedBlock(
       slot: block.message.slot,
       error: (e as Error).message,
     });
+  } finally {
+    if (!keepSource) state.release();
   }
 }
 
-function processReplayedSlots(state: IBeaconStateView, slot: Slot, keepSourceCaches: boolean): IBeaconStateView {
+function processReplayedSlots(state: IBeaconStateView, slot: Slot, keepSource: boolean): IBeaconStateView {
   try {
-    return state.processSlots(slot, {dontTransferCache: keepSourceCaches});
+    return state.processSlots(slot, {dontTransferCache: keepSource});
   } catch (e) {
     throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {slot, error: (e as Error).message});
+  } finally {
+    if (!keepSource) state.release();
   }
 }
 
@@ -418,13 +435,18 @@ async function replayToFinalizedState(
   });
   const startMs = Date.now();
   let state = anchorState;
-  for (const [i, root] of roots.entries()) {
-    const block = await getStoredBlock(db, root);
-    if (block === null) throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {root: toRootHex(root)});
-    state = transitionReplayedBlock(state, block, i === 0);
-    if (!byteArrayEquals(state.hashTreeRoot(), block.message.stateRoot)) {
-      throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {slot: block.message.slot});
+  try {
+    for (const root of roots) {
+      const block = await getStoredBlock(db, root);
+      if (block === null) throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {root: toRootHex(root)});
+      state = transitionReplayedBlock(state, block, state === anchorState);
+      if (!byteArrayEquals(state.hashTreeRoot(), block.message.stateRoot)) {
+        throw new RestoreRejected(ForkChoiceRestoreResult.replayFailed, {slot: block.message.slot});
+      }
     }
+  } catch (e) {
+    if (state !== anchorState) state.release();
+    throw e;
   }
   const checkpointSlot = computeStartSlotAtEpoch(finalized.epoch);
   if (state.slot < checkpointSlot) state = processReplayedSlots(state, checkpointSlot, false);
