@@ -1775,8 +1775,6 @@ export function getValidatorApi(
       // the first `MAXIMUM_GOSSIP_CLOCK_DISPARITY` duration of the epoch `tolerantCurrentEpoch`
       // will equal `currentEpoch + 1`
 
-      // Check that all validatorIndex belong to the state before calling getCommitteeAssignments()
-      const pubkeys = getPubkeysForIndices(state, indices);
       const decisionRoot = state.getShufflingDecisionRoot(epoch);
       const shuffling = await chain.shufflingCache.get(epoch, decisionRoot);
       if (!shuffling) {
@@ -1793,7 +1791,7 @@ export function getValidatorApi(
         if (duty) {
           // Mutate existing object instead of re-creating another new object with spread operator
           // Should be faster and require less memory
-          duty.pubkey = pubkeys[i];
+          duty.pubkey = state.getValidator(validatorIndex).pubkey;
           duties.push(duty);
         }
       }
@@ -1834,14 +1832,13 @@ export function getValidatorApi(
         throw new ApiError(400, `PTC duties are not available before Gloas fork=${state.forkName}`);
       }
 
-      const pubkeys = getPubkeysForIndices(state, indices);
       const ptcs = state.getEpochPTCs(epoch);
       const duties: routes.validator.PtcDuty[] = [];
       for (let i = 0, len = indices.length; i < len; i++) {
         const validatorIndex = indices[i];
         for (let j = 0; j < SLOTS_PER_EPOCH; j++) {
           if (ptcs[j].indexOf(validatorIndex) !== -1) {
-            duties.push({pubkey: pubkeys[i], validatorIndex, slot: j + startSlot});
+            duties.push({pubkey: state.getValidator(validatorIndex).pubkey, validatorIndex, slot: j + startSlot});
             break;
           }
         }
@@ -1896,8 +1893,6 @@ export function getValidatorApi(
         throw new ApiError(400, "Sync committee duties are not available before Altair");
       }
 
-      // Check that all validatorIndex belong to the state before calling getCommitteeAssignments()
-      const pubkeys = getPubkeysForIndices(state, indices);
       // Ensures `epoch // EPOCHS_PER_SYNC_COMMITTEE_PERIOD <= current_epoch // EPOCHS_PER_SYNC_COMMITTEE_PERIOD + 1`
       const syncCommitteeCache = state.getIndexedSyncCommitteeAtEpoch(epoch);
       const validatorSyncCommitteeIndexMap = syncCommitteeCache.validatorIndexMap;
@@ -1908,7 +1903,7 @@ export function getValidatorApi(
         const validatorSyncCommitteeIndices = validatorSyncCommitteeIndexMap.get(validatorIndex);
         if (validatorSyncCommitteeIndices) {
           duties.push({
-            pubkey: pubkeys[i],
+            pubkey: state.getValidator(validatorIndex).pubkey,
             validatorIndex,
             validatorSyncCommitteeIndices,
           });

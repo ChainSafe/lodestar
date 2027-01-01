@@ -1,9 +1,13 @@
 import {afterEach, describe, expect, it, vi} from "vitest";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {IBeaconStateView} from "@lodestar/state-transition";
+import {toRootHex} from "@lodestar/utils";
 import {getValidatorApi} from "../../../../../../src/api/impl/validator/index.js";
 import {defaultApiOptions} from "../../../../../../src/api/options.js";
+import {ZERO_HASH} from "../../../../../../src/constants/index.js";
 import {ApiTestModules, getApiTestModules} from "../../../../../utils/api.js";
+import {zeroProtoBlock} from "../../../../../utils/state.js";
 
 describe("get PTC duties api impl", () => {
   const config = getConfig(ForkName.gloas);
@@ -43,5 +47,26 @@ describe("get PTC duties api impl", () => {
         "Cannot get PTC duties for epoch more than one ahead"
       );
     });
+  });
+
+  it("skips unknown validator indices and returns duties for known indices", async () => {
+    setup(0);
+    const pubkeys = [new Uint8Array(48).fill(1), new Uint8Array(48).fill(2)];
+    const ptcs = Array.from({length: SLOTS_PER_EPOCH}, (_, slot) =>
+      slot === 0 ? Uint32Array.from([0]) : new Uint32Array()
+    );
+    const state = {
+      forkName: ForkName.gloas,
+      validatorCount: pubkeys.length,
+      getValidator: (i: number) => ({pubkey: pubkeys[i]}),
+      getEpochPTCs: () => ptcs,
+      getShufflingDecisionRoot: () => toRootHex(ZERO_HASH),
+    } as unknown as IBeaconStateView;
+    modules.chain.getHeadStateAtCurrentEpoch.mockResolvedValue(state);
+    modules.forkChoice.getHead.mockReturnValue(zeroProtoBlock);
+
+    const mixed = await api.getPtcDuties({epoch: 0, indices: [0, 1, 2]});
+    expect(mixed.data, "mixed known and unknown indices").toEqual([{pubkey: pubkeys[0], validatorIndex: 0, slot: 0}]);
+    expect((await api.getPtcDuties({epoch: 0, indices: [2]})).data, "all unknown indices").toEqual([]);
   });
 });
