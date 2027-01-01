@@ -288,6 +288,18 @@ export class SeenPayloadEnvelopeInput {
     }
   }
 
+  /**
+   * Replaces the entry with a copy without the envelope. The columns are verified against the bid and stay cached,
+   * the peers that are left to sync from may not have them.
+   */
+  removeEnvelope(payloadInput: PayloadEnvelopeInput): PayloadEnvelopeInput {
+    const copy = payloadInput.copyWithoutEnvelope();
+    if (this.payloadInputs.get(payloadInput.blockRootHex) === payloadInput) {
+      this.payloadInputs.set(payloadInput.blockRootHex, copy);
+    }
+    return copy;
+  }
+
   pruneBelowParent(parentBlock: ProtoBlock): void {
     for (const input of this.payloadInputs.values()) {
       if (

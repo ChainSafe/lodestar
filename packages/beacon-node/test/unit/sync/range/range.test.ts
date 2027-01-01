@@ -129,11 +129,11 @@ describe.each([{disableProcessAsChainSegment: false}, {disableProcessAsChainSegm
       vi.clearAllMocks();
     });
 
-    it.each<{errorType: PayloadErrorType; evicted: boolean}>([
-      {errorType: {code: PayloadErrorCode.INVALID_SIGNATURE}, evicted: true},
+    it.each<{errorType: PayloadErrorType; removed: boolean}>([
+      {errorType: {code: PayloadErrorCode.INVALID_SIGNATURE}, removed: true},
       {
         errorType: {code: PayloadErrorCode.ENVELOPE_VERIFICATION_ERROR, message: "parent_beacon_block_root mismatch"},
-        evicted: true,
+        removed: true,
       },
       {
         errorType: {
@@ -141,7 +141,7 @@ describe.each([{disableProcessAsChainSegment: false}, {disableProcessAsChainSegm
           execStatus: ExecutionPayloadStatus.INVALID,
           errorMessage: "invalid payload",
         },
-        evicted: true,
+        removed: true,
       },
       {
         errorType: {
@@ -149,9 +149,9 @@ describe.each([{disableProcessAsChainSegment: false}, {disableProcessAsChainSegm
           execStatus: ExecutionPayloadStatus.ELERROR,
           errorMessage: "execution engine offline",
         },
-        evicted: false,
+        removed: false,
       },
-    ])("payload error $errorType.code evicts the cached envelope: $evicted", async ({errorType, evicted}) => {
+    ])("payload error $errorType.code removes the cached envelope: $removed", async ({errorType, removed}) => {
       const gloasConfig = createChainForkConfig({...config, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
       const chain = getMockedBeaconChain({config: gloasConfig});
       chain.getHeadState.mockReturnValue({
@@ -201,10 +201,10 @@ describe.each([{disableProcessAsChainSegment: false}, {disableProcessAsChainSegm
         processChainSegment([blockInput], new Map([[block.message.slot, payloadInput]]), RangeSyncType.Head)
       ).rejects.toBe(error);
 
-      if (evicted) {
-        expect(chain.seenPayloadEnvelopeInputCache.removeInvalid).toHaveBeenCalledExactlyOnceWith(payloadInput);
+      if (removed) {
+        expect(chain.seenPayloadEnvelopeInputCache.removeEnvelope).toHaveBeenCalledExactlyOnceWith(payloadInput);
       } else {
-        expect(chain.seenPayloadEnvelopeInputCache.removeInvalid).not.toHaveBeenCalled();
+        expect(chain.seenPayloadEnvelopeInputCache.removeEnvelope).not.toHaveBeenCalled();
       }
     });
   }

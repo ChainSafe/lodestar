@@ -3,12 +3,14 @@ import {StrictEventEmitter} from "strict-event-emitter-types";
 import {BeaconConfig} from "@lodestar/config";
 import {isForkPostGloas} from "@lodestar/params";
 import {IBeaconStateViewGloas, computeStartSlotAtEpoch, isStatePostGloas} from "@lodestar/state-transition";
-import {Epoch, Status, fulu, ssz} from "@lodestar/types";
+import {Epoch, Slot, Status, fulu, ssz} from "@lodestar/types";
 import {Logger, byteArrayEquals, prettyPrintIndices, toHex, toRootHex} from "@lodestar/utils";
 import {IBlockInput} from "../../chain/blocks/blockInput/types.js";
 import {PayloadError, PayloadErrorCode} from "../../chain/blocks/importExecutionPayload.js";
 import {AttestationImportOpt, ImportBlockOpts} from "../../chain/blocks/index.js";
+import {PayloadEnvelopeInput, PayloadEnvelopeInputSource} from "../../chain/blocks/payloadEnvelopeInput/index.js";
 import {assertLinearChainSegment} from "../../chain/blocks/utils/chainSegment.js";
+import {verifyExecutionPayloadEnvelopeSignature} from "../../chain/blocks/verifyExecutionPayloadEnvelope.js";
 import {
   BlockError,
   BlockErrorCode,
@@ -279,7 +281,7 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
           code: e.type.code,
         });
         // The batch is downloaded again, it would otherwise reuse the cached envelope and fail the same way
-        this.chain.seenPayloadEnvelopeInputCache.removeInvalid(payloadInput);
+        this.chain.seenPayloadEnvelopeInputCache.removeEnvelope(payloadInput);
       }
       throw e;
     }
@@ -301,6 +303,10 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
       ...requests,
     });
     const {responses, payloadEnvelopes: downloadedPayloadEnvelopes} = result;
+    const existingPayloadEnvelopes = await this.removeInvalidEnvelopes(batch.getPayloadEnvelopes(), [
+      ...(responses.validatedBlocks ?? []).map(({blockRoot}) => blockRoot),
+      ...Array.from(downloadedPayloadEnvelopes?.values() ?? [], ({message}) => message.beaconBlockRoot),
+    ]);
     const {blocks, payloadEnvelopes, signatureMismatch} = cacheByRangeResponses({
       cache: this.chain.seenBlockInputCache,
       seenPayloadEnvelopeInputCache: this.chain.seenPayloadEnvelopeInputCache,
@@ -308,7 +314,7 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
       responses,
       batchBlocks,
       downloadedPayloadEnvelopes,
-      existingPayloadEnvelopes: batch.getPayloadEnvelopes(),
+      existingPayloadEnvelopes,
       parentPayload,
       custodyConfig: this.chain.custodyConfig,
       seenTimestampSec: Date.now() / 1000,
@@ -404,6 +410,57 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
 
     return {result: {blocks, payloadEnvelopes}, warnings};
   };
+
+  /**
+   * Envelopes received by range are cached before their signature is verified. Verify those of the downloaded blocks
+   * that are cached already and remove them unless they are valid, they would be used instead of the downloaded ones.
+   */
+  private async removeInvalidEnvelopes(
+    batchInputs: Map<Slot, PayloadEnvelopeInput> | null,
+    downloadedRoots: Uint8Array[]
+  ): Promise<Map<Slot, PayloadEnvelopeInput>> {
+    const cache = this.chain.seenPayloadEnvelopeInputCache;
+    const payloadInputs = new Map(batchInputs);
+    const inputByRoot = new Map(Array.from(payloadInputs.values(), (input) => [input.blockRootHex, input]));
+
+    await Promise.all(
+      Array.from(new Set(downloadedRoots.map(toRootHex)), async (blockRootHex) => {
+        const input = inputByRoot.get(blockRootHex) ?? cache.get(blockRootHex);
+        if (
+          !input?.hasPayloadEnvelope() ||
+          input.getPayloadEnvelopeSource().source !== PayloadEnvelopeInputSource.byRange ||
+          (await this.isValidEnvelope(input))
+        ) {
+          return;
+        }
+        const withoutEnvelope = cache.removeEnvelope(input);
+        if (inputByRoot.has(blockRootHex)) {
+          payloadInputs.set(input.slot, withoutEnvelope);
+        }
+      })
+    );
+    return payloadInputs;
+  }
+
+  /** Only the builder of the bid can sign a valid envelope, its signature covers all other fields */
+  private async isValidEnvelope(input: PayloadEnvelopeInput): Promise<boolean> {
+    const envelope = input.getPayloadEnvelope();
+    if (envelope.message.builderIndex !== input.getBuilderIndex()) {
+      return false;
+    }
+    try {
+      return await verifyExecutionPayloadEnvelopeSignature(
+        this.config,
+        this.chain.getHeadState() as IBeaconStateViewGloas,
+        envelope,
+        input.proposerIndex,
+        this.chain.bls
+      );
+    } catch {
+      // Could not be verified, e.g. the head state is pre-Gloas or does not have the builder yet
+      return false;
+    }
+  }
 
   private pruneBlockInputs: SyncChainFns["pruneBlockInputs"] = (blocks: IBlockInput[]) => {
     for (const block of blocks) {

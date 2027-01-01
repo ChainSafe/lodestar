@@ -175,6 +175,26 @@ export class PayloadEnvelopeInput {
     });
   }
 
+  /** Same bid and columns but no envelope. This input stays unchanged, an import or a sync batch may still use it */
+  copyWithoutEnvelope(): PayloadEnvelopeInput {
+    const copy = new PayloadEnvelopeInput({
+      blockRootHex: this.blockRootHex,
+      slot: this.slot,
+      forkName: this.forkName,
+      proposerIndex: this.proposerIndex,
+      bid: this.bid,
+      sampledColumns: this.sampledColumns,
+      custodyColumns: this.custodyColumns,
+      timeCreatedSec: this.timeCreatedSec,
+      daOutOfRange: this.daOutOfRange,
+      source: this.source,
+    });
+    for (const column of this.columnsCache.values()) {
+      copy.addColumn(column);
+    }
+    return copy;
+  }
+
   getBid(): gloas.ExecutionPayloadBid {
     return this.bid;
   }
