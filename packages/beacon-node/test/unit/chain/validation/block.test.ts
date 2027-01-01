@@ -3,7 +3,7 @@ import {BeaconConfig, createBeaconConfig, createChainForkConfig} from "@lodestar
 import {config as configDef} from "@lodestar/config/default";
 import {ProtoBlock} from "@lodestar/fork-choice";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName, ForkPostDeneb, ForkPreFulu, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkName, ForkPostDeneb, ForkPreFulu, MAX_SEED_LOOKAHEAD, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {BeaconStateView, createCachedBeaconState, signedBlockToSignedHeader} from "@lodestar/state-transition";
 import {SignedBeaconBlock, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -580,11 +580,11 @@ describe("gossip block validation", () => {
       vi.restoreAllMocks();
     });
 
-    function setupDeepParent(blockProposerIndex: number): SignedBeaconBlock {
+    function setupDeepParent(blockProposerIndex: number, blockSlot = deepClockSlot): SignedBeaconBlock {
       vi.spyOn(chain.pubkeyCache, "size", "get").mockReturnValue(proposerIndex + 1);
-      vi.spyOn(chain.clock, "currentSlotWithGossipDisparity", "get").mockReturnValue(deepClockSlot);
+      vi.spyOn(chain.clock, "currentSlotWithGossipDisparity", "get").mockReturnValue(blockSlot);
       const deepBlock = ssz.deneb.BeaconBlock.defaultValue();
-      deepBlock.slot = deepClockSlot;
+      deepBlock.slot = blockSlot;
       deepBlock.proposerIndex = blockProposerIndex;
       forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce(null);
       forkChoice.getBlockHexDefaultStatus.mockReturnValueOnce({slot: SLOTS_PER_EPOCH - 1} as ProtoBlock);
@@ -610,6 +610,27 @@ describe("gossip block validation", () => {
         validateGossipBlock(config, chain, deepJob, ForkName.phase0),
         BlockErrorCode.UNKNOWN_PROPOSER
       );
+      expect(verifySignature).not.toHaveBeenCalled();
+      expect(regen.getPreState).not.toHaveBeenCalled();
+    });
+
+    it("rejects an unknown proposer if the parent is MAX_SEED_LOOKAHEAD epochs behind", async () => {
+      const deepJob = setupDeepParent(proposerIndex + 1, MAX_SEED_LOOKAHEAD * SLOTS_PER_EPOCH);
+
+      await expect(validateGossipBlock(config, chain, deepJob, ForkName.phase0)).rejects.toMatchObject({
+        action: GossipAction.REJECT,
+        type: {code: BlockErrorCode.UNKNOWN_PROPOSER},
+      });
+      expect(regen.getPreState).not.toHaveBeenCalled();
+    });
+
+    it("ignores an unknown proposer if the parent is more than MAX_SEED_LOOKAHEAD epochs behind", async () => {
+      const deepJob = setupDeepParent(proposerIndex + 1, (MAX_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH);
+
+      await expect(validateGossipBlock(config, chain, deepJob, ForkName.phase0)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: BlockErrorCode.UNKNOWN_PROPOSER},
+      });
       expect(verifySignature).not.toHaveBeenCalled();
       expect(regen.getPreState).not.toHaveBeenCalled();
     });

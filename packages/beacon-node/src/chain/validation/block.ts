@@ -3,6 +3,7 @@ import {ExecutionStatus} from "@lodestar/fork-choice";
 import {
   ForkAll,
   ForkName,
+  MAX_SEED_LOOKAHEAD,
   MIN_SEED_LOOKAHEAD,
   isForkPostBellatrix,
   isForkPostDeneb,
@@ -252,12 +253,16 @@ export async function validateGossipBlock(
   // this is something we should change this in the future to make the code airtight to the spec.
   // [IGNORE] The block's parent (defined by block.parent_root) has been seen (via both gossip and non-gossip sources) (a client MAY queue blocks for processing once the parent block is retrieved).
   // [REJECT] The block's parent (defined by block.parent_root) passes validation.
-  const canUseParentState = blockEpoch - computeEpochAtSlot(parentBlock.slot) <= MIN_SEED_LOOKAHEAD;
+  const parentEpoch = computeEpochAtSlot(parentBlock.slot);
+  const canUseParentState = blockEpoch - parentEpoch <= MIN_SEED_LOOKAHEAD;
 
   // Do not regenerate the validation state for a block without a valid signature
   if (!canUseParentState || chain.regen.getStateSync(parentBlock.stateRoot) === null) {
     if (proposerIndex >= chain.pubkeyCache.size) {
-      throw new BlockGossipError(GossipAction.REJECT, {
+      // The pubkey cache only holds activated validators. A proposer activated at an epoch transition after the parent
+      // is not cached yet, and it can be active MAX_SEED_LOOKAHEAD + 1 epochs after that transition
+      const action = blockEpoch - parentEpoch <= MAX_SEED_LOOKAHEAD ? GossipAction.REJECT : GossipAction.IGNORE;
+      throw new BlockGossipError(action, {
         code: BlockErrorCode.UNKNOWN_PROPOSER,
         slot: blockSlot,
         root: blockRoot,

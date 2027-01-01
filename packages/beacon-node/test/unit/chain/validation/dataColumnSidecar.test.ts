@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {ForkName, NUMBER_OF_COLUMNS, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkName, MAX_SEED_LOOKAHEAD, NUMBER_OF_COLUMNS, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {fulu, gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -367,6 +367,32 @@ describe("validateGossipFuluDataColumnSidecar - proposer lookup", () => {
       DataColumnSidecarErrorCode.UNKNOWN_PROPOSER
     );
 
+    expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
+    expect(chain.regen.getBlockSlotState).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unknown proposer if the parent is MAX_SEED_LOOKAHEAD epochs behind", async () => {
+    const subnet = setup(deepFulu, deepFulu.signedBlockHeader.message.slot - MAX_SEED_LOOKAHEAD * SLOTS_PER_EPOCH);
+    vi.spyOn(chain.pubkeyCache, "size", "get").mockReturnValue(deepFulu.signedBlockHeader.message.proposerIndex);
+
+    await expect(validateGossipFuluDataColumnSidecar(chain, deepFulu, subnet, null)).rejects.toMatchObject({
+      action: GossipAction.REJECT,
+      type: {code: DataColumnSidecarErrorCode.UNKNOWN_PROPOSER},
+    });
+    expect(chain.regen.getBlockSlotState).not.toHaveBeenCalled();
+  });
+
+  it("ignores an unknown proposer if the parent is more than MAX_SEED_LOOKAHEAD epochs behind", async () => {
+    const subnet = setup(
+      deepFulu,
+      deepFulu.signedBlockHeader.message.slot - (MAX_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH
+    );
+    vi.spyOn(chain.pubkeyCache, "size", "get").mockReturnValue(deepFulu.signedBlockHeader.message.proposerIndex);
+
+    await expect(validateGossipFuluDataColumnSidecar(chain, deepFulu, subnet, null)).rejects.toMatchObject({
+      action: GossipAction.IGNORE,
+      type: {code: DataColumnSidecarErrorCode.UNKNOWN_PROPOSER},
+    });
     expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
     expect(chain.regen.getBlockSlotState).not.toHaveBeenCalled();
   });
