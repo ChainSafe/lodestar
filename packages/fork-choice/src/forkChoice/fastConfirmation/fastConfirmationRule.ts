@@ -11,6 +11,7 @@ import {
   IFastConfirmationRule,
   IFastConfirmationStore,
 } from "./types.js";
+import {computeActiveBalances} from "./utils.js";
 
 export * from "./metrics.js";
 export * from "./types.js";
@@ -120,8 +121,20 @@ export class FastConfirmationRule implements IFastConfirmationRule {
     // last slot of the epoch so the next epoch consumes a stable snapshot.
     if (isLastSlotOfCurrentEpoch) {
       const unrealized = ctx.getUnrealizedJustified();
+      const previousCheckpoint = this.store.previousEpochGreatestUnrealizedCheckpoint;
+      const isSameCheckpoint =
+        previousCheckpoint.epoch === unrealized.checkpoint.epoch &&
+        previousCheckpoint.rootHex === unrealized.checkpoint.rootHex;
       this.store.previousEpochGreatestUnrealizedCheckpoint = unrealized.checkpoint;
       this.store.previousEpochGreatestUnrealizedBalances = unrealized.balances;
+      // Keep the active balances, slashed included, in case the checkpoint state leaves the cache.
+      // An unchanged checkpoint whose state has already left keeps the snapshot taken while it was cached.
+      const unrealizedState = this.store.stateGetter({checkpoint: unrealized.checkpoint});
+      if (unrealizedState) {
+        this.store.previousEpochGreatestUnrealizedActiveBalances = computeActiveBalances(unrealizedState);
+      } else if (!isSameCheckpoint) {
+        this.store.previousEpochGreatestUnrealizedActiveBalances = null;
+      }
 
       this.logger?.verbose("Updated fast confirmation greatest unrealized snapshot", {
         previousEpochGreatestUnrealizedCheckpointRoot: this.store.previousEpochGreatestUnrealizedCheckpoint.rootHex,
@@ -134,8 +147,10 @@ export class FastConfirmationRule implements IFastConfirmationRule {
     if (isStartSlotOfCurrentEpoch) {
       this.store.previousEpochObservedJustifiedCheckpoint = this.store.currentEpochObservedJustifiedCheckpoint;
       this.store.previousEpochObservedJustifiedBalances = this.store.currentEpochObservedJustifiedBalances;
+      this.store.previousEpochObservedJustifiedActiveBalances = this.store.currentEpochObservedJustifiedActiveBalances;
       this.store.currentEpochObservedJustifiedCheckpoint = this.store.previousEpochGreatestUnrealizedCheckpoint;
       this.store.currentEpochObservedJustifiedBalances = this.store.previousEpochGreatestUnrealizedBalances;
+      this.store.currentEpochObservedJustifiedActiveBalances = this.store.previousEpochGreatestUnrealizedActiveBalances;
 
       this.logger?.verbose("Updated fast confirmation observed justified checkpoints", {
         previousEpochObservedJustifiedCheckpointRoot: this.store.previousEpochObservedJustifiedCheckpoint.rootHex,
