@@ -322,6 +322,26 @@ describe("chain / validation / aggregateAndProof", () => {
     );
   });
 
+  it("AGGREGATES_REMOVED_IN_IZAR - izar slot on heze topic", async () => {
+    const config = createBeaconConfig(
+      {...defaultConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 4},
+      ZERO_HASH
+    );
+    const chain = {config} as unknown as IBeaconChain;
+    const signedAggregateAndProof = ssz.heze.SignedAggregateAndProof.defaultValue();
+    signedAggregateAndProof.message.aggregate.data.slot = 4 * SLOTS_PER_EPOCH;
+
+    await expectRejectedWithLodestarError(
+      validateGossipAggregateAndProof(
+        ForkName.heze,
+        chain,
+        signedAggregateAndProof,
+        ssz.heze.SignedAggregateAndProof.serialize(signedAggregateAndProof)
+      ),
+      AttestationErrorCode.AGGREGATES_REMOVED_IN_IZAR
+    );
+  });
+
   /** Alias to reduce code duplication */
   async function expectError(
     chain: IBeaconChain,

@@ -37,7 +37,7 @@ import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js
 import {IBeaconChain} from "../interface.js";
 import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
 import {RegenCaller} from "../regen/index.js";
-import {hasValidatorPubkey, verifyXmssSignatureSet} from "../xmss.js";
+import {hasValidatorPubkey, isXmssPubkeyNotLoaded, needsNonHeadIzarUpgrade, verifyXmssSignatureSet} from "../xmss.js";
 
 export type GossipBlockValidationResult = {
   /** Number of skipped slots between the block and its parent (blockSlot - parentSlot - 1) */
@@ -294,11 +294,24 @@ export async function validateGossipBlock(
     blockEpoch - parentEpoch <= MIN_SEED_LOOKAHEAD &&
     !(isIzarUpgradeEpoch(config, blockEpoch) && parentEpoch < blockEpoch);
 
-  // Do not regenerate the validation state for a block without a valid signature
-  if (!canUseParentState || chain.regen.getStateSync(parentBlock.stateRoot) === null) {
+  // Do not regenerate the validation state for a block without a valid signature, except for the Izar upgrade of the head
+  const needsIzarUpgrade = blockEpoch >= config.IZAR_FORK_EPOCH && parentEpoch < config.IZAR_FORK_EPOCH;
+  if (
+    needsIzarUpgrade
+      ? needsNonHeadIzarUpgrade(chain, blockEpoch, parentBlock)
+      : !canUseParentState || chain.regen.getStateSync(parentBlock.stateRoot) === null
+  ) {
     if (!hasValidatorPubkey(chain.pubkeyCache, proposerIndex)) {
       throw new BlockGossipError(GossipAction.REJECT, {
         code: BlockErrorCode.UNKNOWN_PROPOSER,
+        slot: blockSlot,
+        root: blockRoot,
+        proposerIndex,
+      });
+    }
+    if (isXmssPubkeyNotLoaded(chain, fork, proposerIndex)) {
+      throw new BlockGossipError(GossipAction.IGNORE, {
+        code: BlockErrorCode.PROPOSER_PUBKEY_NOT_LOADED,
         slot: blockSlot,
         root: blockRoot,
         proposerIndex,

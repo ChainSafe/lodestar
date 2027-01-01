@@ -1,3 +1,4 @@
+import {ProtoBlock} from "@lodestar/fork-choice";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {xmssVerify, xmssVerifyBatch} from "@lodestar/native/xmss";
 import {
@@ -12,9 +13,10 @@ import {
   IBeaconStateView,
   ISignatureSet,
   SignatureSetType,
+  computeEpochAtSlot,
   createSingleSignatureSetFromComponents,
 } from "@lodestar/state-transition";
-import {BLSPubkey, Root, ValidatorIndex} from "@lodestar/types";
+import {BLSPubkey, Epoch, Root, ValidatorIndex} from "@lodestar/types";
 import {IBeaconChain} from "./interface.js";
 
 /** The message leanXMSS signs: the signing root followed by zero bytes */
@@ -89,6 +91,21 @@ export function isXmssPubkeyNotLoaded(chain: IBeaconChain, fork: ForkName, index
     index < pubkeyCache.size &&
     pubkeyCache.getXmssPubkey(index) === undefined &&
     !isIzarForkEpochFinalized(chain)
+  );
+}
+
+/**
+ * Whether a message for `epoch` that builds on or votes for `block` needs the Izar upgrade of a block that is not the
+ * head. The upgrade is expensive and the sender picks the block, so the signature of the message is verified first.
+ * For the head the upgrade comes first: it runs once, and it can replace a key that the upgrade of another block left
+ * in the cache
+ */
+export function needsNonHeadIzarUpgrade(chain: IBeaconChain, epoch: Epoch, block: ProtoBlock): boolean {
+  const {IZAR_FORK_EPOCH} = chain.config;
+  return (
+    epoch >= IZAR_FORK_EPOCH &&
+    computeEpochAtSlot(block.slot) < IZAR_FORK_EPOCH &&
+    block.blockRoot !== chain.forkChoice.getHead().blockRoot
   );
 }
 
