@@ -570,6 +570,10 @@ pub const AnyBeaconState = union(ForkSeq) {
         return self.getListField("pending_deposits");
     }
 
+    pub fn pendingValidatorDeposits(self: *AnyBeaconState) !AnyStateList("pending_validator_deposits") {
+        return self.getListField("pending_validator_deposits");
+    }
+
     pub fn pendingPartialWithdrawals(self: *AnyBeaconState) !AnyStateList("pending_partial_withdrawals") {
         return self.getListField("pending_partial_withdrawals");
     }

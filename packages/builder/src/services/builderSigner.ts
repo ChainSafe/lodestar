@@ -20,7 +20,7 @@ export class BuilderSigner {
     return {
       message: envelope,
       signature: this.keypair.secretKey.sign(signingRoot).toBytes(),
-    };
+    } as SignedExecutionPayloadEnvelope;
   }
 
   signExecutionPayloadBid(bid: gloas.ExecutionPayloadBid): gloas.SignedExecutionPayloadBid {

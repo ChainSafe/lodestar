@@ -46,6 +46,7 @@ import {
   electra,
   fulu,
   gloas,
+  izar,
   phase0,
   rewards,
 } from "@lodestar/types";
@@ -262,7 +263,8 @@ export interface IBeaconStateViewDeneb extends IBeaconStateViewCapella {
 /** Electra+ state fields — use isStatePostElectra() guard */
 export interface IBeaconStateViewElectra extends IBeaconStateViewDeneb {
   forkName: ForkPostElectra;
-  pendingDeposits: electra.PendingDeposits;
+  /** `pending_validator_deposits` from Izar on */
+  pendingDeposits: electra.PendingDeposits | izar.PendingValidatorDeposits;
   pendingDepositsCount: number;
   pendingPartialWithdrawals: electra.PendingPartialWithdrawals;
   pendingPartialWithdrawalsCount: number;

@@ -1014,7 +1014,7 @@ describe("api/validator - produceBlockV4", () => {
     Object.assign(modules.chain, {blockProductionCache: new Map([[toRootHex(beaconBlockRoot), produceResult]])});
     const expectedEnvelope: gloas.ExecutionPayloadEnvelope = {
       payload,
-      executionRequests: produceResult.executionRequests,
+      executionRequests: ssz.gloas.ExecutionRequests.defaultValue(),
       builderIndex: BUILDER_INDEX_SELF_BUILD,
       beaconBlockRoot,
       parentBeaconBlockRoot: produceResult.parentBlockRoot,

@@ -53,6 +53,8 @@ pub const CURRENT_SYNC_COMMITTEE_GINDEX_GLOAS = 2945;
 pub const NEXT_SYNC_COMMITTEE_GINDEX_GLOAS = 2946;
 pub const BUILDER_INDEX_FLAG: u64 = 1 << 40; // 2**40
 pub const BUILDER_INDEX_SELF_BUILD: u64 = std.math.maxInt(u64);
+/// Withdrawals of this builder index are refunds of deposits. It has no registry entry or balance
+pub const BUILDER_INDEX_DEPOSIT_REFUND: u64 = BUILDER_INDEX_FLAG - 1;
 pub const BUILDER_PAYMENT_THRESHOLD_NUMERATOR = 6;
 pub const BUILDER_PAYMENT_THRESHOLD_DENOMINATOR = 10;
 
@@ -124,6 +126,8 @@ pub const BUILDER_DEPOSIT_REQUEST_TYPE = 0x03;
 pub const BUILDER_EXIT_REQUEST_TYPE = 0x04;
 pub const VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE = 0x05;
 pub const BUILDER_PQ_REGISTRATION_REQUEST_TYPE = 0x06;
+pub const VALIDATOR_DEPOSIT_REQUEST_TYPE = 0x07;
+pub const BUILDER_DEPOSIT_REQUEST_TYPE_IZAR = 0x08;
 
 // Izar misc
 
@@ -137,6 +141,11 @@ pub const VRF_TREE_DEPTH = 32;
 /// Deposits and execution layer requests name an XMSS key in a 48-byte field after this many zero bytes
 pub const XMSS_DEPOSIT_PREFIX_LENGTH = 48 - XMSS_PUBKEY_SIZE;
 pub const VRF_LEAF_DOMAIN = "VRF_LEAF";
+
+pub const BLS_VALIDATOR_VERSION: u8 = 0;
+pub const ETH1_VALIDATOR_VERSION: u8 = 1;
+pub const COMPOUNDING_VALIDATOR_VERSION: u8 = 2;
+pub const PQ_VALIDATOR_VERSION: u8 = 3;
 
 pub const CURRENT_SYNC_COMMITTEE_GINDEX = 54;
 pub const EXECUTION_PAYLOAD_GINDEX = 25;

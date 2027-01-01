@@ -24,6 +24,7 @@ import {
   IndexedAttestation,
   RootHex,
   SignedAggregateAndProof,
+  SignedExecutionPayloadEnvelope,
   Slot,
   SubnetID,
   ValidatorIndex,
@@ -77,11 +78,7 @@ export type ValidatorMonitor = {
     balances?: number[]
   ): void;
   registerBeaconBlock(src: OpSource, delaySec: Seconds, block: BeaconBlock<ForkAll>): void;
-  registerExecutionPayloadEnvelope(
-    src: OpSource,
-    delaySec: Seconds,
-    envelope: gloas.SignedExecutionPayloadEnvelope
-  ): void;
+  registerExecutionPayloadEnvelope(src: OpSource, delaySec: Seconds, envelope: SignedExecutionPayloadEnvelope): void;
   registerExecutionPayloadBid(src: OpSource, proposerIndex: ValidatorIndex, bid: gloas.ExecutionPayloadBid): void;
   registerImportedBlock(block: BeaconBlock<ForkAll>, data: {proposerBalanceDelta: number}): void;
   onPoolSubmitUnaggregatedAttestation(

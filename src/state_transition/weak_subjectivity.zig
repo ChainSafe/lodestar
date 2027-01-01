@@ -29,12 +29,24 @@ pub fn computeWeakSubjectivityPeriodCachedState(epoch_cache: *const EpochCache) 
     const config = epoch_cache.config;
     const fork = config.forkSeq(epoch_cache.epoch * preset.SLOTS_PER_EPOCH);
 
+    if (fork.gte(.izar)) {
+        return computeWeakSubjectivityPeriodFromConstituentsGloas(
+            epoch_cache.total_core_balance_increments,
+            validator.getExitChurnLimit(.izar, epoch_cache),
+            validator.getActivationBalanceChurnLimit(.izar, epoch_cache),
+            validator.getConsolidationChurnLimitForFork(.izar, epoch_cache),
+            validator.getCoreEntryChurnLimit(config, epoch_cache.total_core_balance_increments),
+            config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY,
+        );
+    }
+
     if (fork.gte(.gloas)) {
         return computeWeakSubjectivityPeriodFromConstituentsGloas(
             epoch_cache.total_active_balance_increments,
-            validator.getExitChurnLimit(epoch_cache),
-            validator.getActivationBalanceChurnLimit(epoch_cache),
+            validator.getExitChurnLimit(.gloas, epoch_cache),
+            validator.getActivationBalanceChurnLimit(.gloas, epoch_cache),
             validator.getConsolidationChurnLimitForFork(.gloas, epoch_cache),
+            0,
             config.chain.MIN_VALIDATOR_WITHDRAWABILITY_DELAY,
         );
     }
@@ -134,17 +146,20 @@ pub fn computeWeakSubjectivityPeriodFromConstituentsElectra(
     return min_withdrawability_delay + epochs_for_validator_set_churn;
 }
 
+/// Gloas WS period, and the Izar one with the stake of the core and a core entry churn limit.
 fn computeWeakSubjectivityPeriodFromConstituentsGloas(
     total_balance_by_increment: u64,
     exit_churn_limit: u64,
     activation_churn_limit: u64,
     consolidation_churn_limit: u64,
+    core_entry_churn_limit: u64,
     min_withdrawability_delay: u64,
 ) u64 {
     const t: u128 = total_balance_by_increment;
     const delta = @divFloor(2 * @as(u128, exit_churn_limit), 3) +
         @divFloor(@as(u128, activation_churn_limit), 3) +
-        consolidation_churn_limit;
+        consolidation_churn_limit +
+        @divFloor(@as(u128, core_entry_churn_limit), 3);
     std.debug.assert(delta > 0);
 
     const epochs_for_validator_set_churn: u64 = @intCast(@divFloor(

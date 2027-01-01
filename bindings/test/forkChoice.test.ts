@@ -1,5 +1,5 @@
 import {mainnetChainConfig, minimalChainConfig} from "@lodestar/config/configs";
-import {ACTIVE_PRESET, MAX_PENDING_DEPOSITS_PER_EPOCH, PresetName, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ACTIVE_PRESET, MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR, PresetName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {describe, expect, it} from "vitest";
 import {
   type BalanceSource,
@@ -360,17 +360,11 @@ describe("ForkChoice", () => {
   it("validates JavaScript-controlled arguments", () => {
     const forkChoice = createForkChoice();
     expect(() => forkChoice.parentNode(1)).toThrow("InvalidBlockIndex");
-    expect(() =>
-      forkChoice.onAttestation(
-        0,
-        0,
-        ANCHOR,
-        0,
-        ANCHOR,
-        Uint32Array.from([VALIDATOR_COUNT + MAX_PENDING_DEPOSITS_PER_EPOCH]),
-        false
-      )
-    ).toThrow("ValidatorIndexOutOfRange");
+    const validatorLimit = VALIDATOR_COUNT + MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR;
+    const attest = (index: number): void =>
+      forkChoice.onAttestation(0, 0, ANCHOR, 0, ANCHOR, Uint32Array.from([index]), false);
+    expect(() => attest(validatorLimit)).toThrow("ValidatorIndexOutOfRange");
+    expect(() => attest(validatorLimit - 1)).not.toThrow("ValidatorIndexOutOfRange");
     expect(() => forkChoice.getAncestor(3, 0)).toThrow("InvalidNodeId");
     expect(() => forkChoice.blockIndex(new Uint8Array(31))).toThrow("InvalidRootLength");
     expect(() => forkChoice.onBlock(summary(0x0a, new Uint8Array(4), 0))).toThrow("InvalidRootLength");

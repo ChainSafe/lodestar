@@ -1,5 +1,5 @@
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkAll, ForkPostIzar, ForkSeq, MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK} from "@lodestar/params";
+import {ForkAll, ForkPostIzar, ForkSeq} from "@lodestar/params";
 import {
   IBeaconStateView,
   assertValidAttesterSlashing,
@@ -111,15 +111,6 @@ async function validateIzarAttesterSlashing(
   attesterSlashing: AttesterSlashing<ForkPostIzar>
 ): Promise<[Domain, Domain]> {
   const {attestation1, attestation2} = attesterSlashing;
-
-  // [REJECT] The attester slashing carries no more signatures than a block can
-  const signatureCount = attestation1.attestingIndices.length + attestation2.attestingIndices.length;
-  if (signatureCount > MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK) {
-    throw new AttesterSlashingError(GossipAction.REJECT, {
-      code: AttesterSlashingErrorCode.TOO_MANY_SIGNATURES,
-      signatureCount,
-    });
-  }
 
   // [IGNORE] At least one index in the intersection has not yet been seen
   const intersectingIndices = getAttesterSlashableIndices(attesterSlashing);

@@ -12,7 +12,6 @@ import {
   FAR_FUTURE_EPOCH,
   ForkName,
   MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
-  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   SLOTS_PER_EPOCH,
   XMSS_DEPOSIT_PREFIX_LENGTH,
   XMSS_PUBKEY_SIZE,
@@ -405,7 +404,7 @@ describe("izar gossip validation", () => {
   });
 
   describe("beacon_block signature counts", () => {
-    it("bounds the attestation and attester slashing signatures of a block", () => {
+    it("bounds the attestation signatures of a block", () => {
       const body = ssz.izar.BeaconBlockBody.defaultValue();
       const attestation = ssz.izar.Attestation.defaultValue();
       attestation.aggregationBits = BitArray.fromBoolArray(
@@ -414,18 +413,7 @@ describe("izar gossip validation", () => {
       body.attestations = [attestation];
       expect(hasValidSignatureCounts(body)).toBe(true);
 
-      const slashing = ssz.izar.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = [0];
-      body.attesterSlashings = [slashing];
-      expect(hasValidSignatureCounts(body)).toBe(false);
-
-      body.attestations = [];
-      slashing.attestation1.attestingIndices = Array.from(
-        {length: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK},
-        (_, i) => i
-      );
-      expect(hasValidSignatureCounts(body)).toBe(true);
-      slashing.attestation2.attestingIndices = [0];
+      body.attestations.push({...attestation, aggregationBits: BitArray.fromBoolArray([true])});
       expect(hasValidSignatureCounts(body)).toBe(false);
     });
   });
@@ -472,19 +460,6 @@ describe("izar gossip validation", () => {
       await expect(
         validateGossipAttesterSlashing(getChain(swappedPubkeyCache), await getSlashing())
       ).resolves.toHaveLength(2);
-    });
-
-    it("rejects a slashing with more signatures than a block can include", async () => {
-      const slashing = ssz.izar.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = Array.from(
-        {length: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK},
-        (_, i) => i
-      );
-      slashing.attestation2.attestingIndices = [0];
-      await expectRejectedWithLodestarError(
-        validateGossipAttesterSlashing(getChain(), slashing),
-        AttesterSlashingErrorCode.TOO_MANY_SIGNATURES
-      );
     });
 
     it("rejects a slashing without one signature for each attester", async () => {
