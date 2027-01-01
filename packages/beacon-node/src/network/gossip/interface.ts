@@ -2,6 +2,7 @@ import type {Message, TopicValidatorResult} from "@libp2p/gossipsub";
 import type {PeerIdStr} from "@libp2p/gossipsub/types";
 import type {Libp2p} from "libp2p";
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
+import {ForkAll, ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {
   AttesterSlashing,
   DataColumnSidecar,
@@ -94,7 +95,7 @@ export type SSZTypeOfGossipTopic<T extends GossipTopic> = T extends {type: infer
   : never;
 
 export type GossipTypeMap = {
-  [GossipType.beacon_block]: SignedBeaconBlock;
+  [GossipType.beacon_block]: SignedBeaconBlock<ForkAll>;
   [GossipType.beacon_aggregate_and_proof]: SignedAggregateAndProof;
   [GossipType.beacon_attestation]: SingleAttestation;
   [GossipType.data_column_sidecar]: DataColumnSidecar;
@@ -106,14 +107,14 @@ export type GossipTypeMap = {
   [GossipType.light_client_finality_update]: LightClientFinalityUpdate;
   [GossipType.light_client_optimistic_update]: LightClientOptimisticUpdate;
   [GossipType.bls_to_execution_change]: capella.SignedBLSToExecutionChange;
-  [GossipType.execution_payload]: SignedExecutionPayloadEnvelope;
+  [GossipType.execution_payload]: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
   [GossipType.payload_attestation_message]: gloas.PayloadAttestationMessage;
   [GossipType.execution_payload_bid]: gloas.SignedExecutionPayloadBid;
   [GossipType.proposer_preferences]: gloas.SignedProposerPreferences;
 };
 
 export type GossipFnByType = {
-  [GossipType.beacon_block]: (signedBlock: SignedBeaconBlock) => Promise<void> | void;
+  [GossipType.beacon_block]: (signedBlock: SignedBeaconBlock<ForkAll>) => Promise<void> | void;
   [GossipType.beacon_aggregate_and_proof]: (aggregateAndProof: SignedAggregateAndProof) => Promise<void> | void;
   [GossipType.beacon_attestation]: (attestation: SingleAttestation) => Promise<void> | void;
   [GossipType.data_column_sidecar]: (dataColumnSidecar: DataColumnSidecar) => Promise<void> | void;

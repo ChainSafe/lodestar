@@ -10,7 +10,6 @@ const upgradeStateToElectra = state_transition.upgradeStateToElectra;
 const upgradeStateToFulu = state_transition.upgradeStateToFulu;
 const upgradeStateToGloas = state_transition.upgradeStateToGloas;
 const upgradeStateToHeze = state_transition.upgradeStateToHeze;
-const upgradeStateToIzar = state_transition.upgradeStateToIzar;
 const TestCachedBeaconState = state_transition.test_utils.TestCachedBeaconState;
 const AnyBeaconState = @import("fork_types").AnyBeaconState;
 const test_case = @import("../test_case.zig");
@@ -171,10 +170,6 @@ pub fn TestCase(comptime target_fork: ForkSeq) type {
                 .heze => {
                     const upgraded = try upgradeStateToHeze(config, try cached_state.state.tryCastToFork(.gloas));
                     cached_state.state.* = .{ .heze = upgraded.inner };
-                },
-                .izar => {
-                    const upgraded = try upgradeStateToIzar(config, try cached_state.state.tryCastToFork(.heze));
-                    cached_state.state.* = .{ .izar = upgraded.inner };
                 },
                 else => unreachable,
             }

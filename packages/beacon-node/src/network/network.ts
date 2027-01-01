@@ -5,7 +5,7 @@ import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {routes} from "@lodestar/api";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
-import {ForkSeq} from "@lodestar/params";
+import {ForkAll, ForkPostGloas, ForkPreIzar, ForkSeq} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
@@ -351,7 +351,7 @@ export class Network implements INetwork {
 
   // Gossip
 
-  async publishBeaconBlock(signedBlock: SignedBeaconBlock): Promise<number> {
+  async publishBeaconBlock(signedBlock: SignedBeaconBlock<ForkAll>): Promise<number> {
     const epoch = computeEpochAtSlot(signedBlock.message.slot);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
@@ -493,7 +493,9 @@ export class Network implements INetwork {
     );
   }
 
-  async publishSignedExecutionPayloadEnvelope(signedEnvelope: SignedExecutionPayloadEnvelope): Promise<number> {
+  async publishSignedExecutionPayloadEnvelope(
+    signedEnvelope: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>
+  ): Promise<number> {
     const epoch = computeEpochAtSlot(signedEnvelope.message.payload.slotNumber);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
@@ -559,7 +561,7 @@ export class Network implements INetwork {
   async sendBeaconBlocksByRange(
     peerId: PeerIdStr,
     request: phase0.BeaconBlocksByRangeRequest
-  ): Promise<SignedBeaconBlock[]> {
+  ): Promise<SignedBeaconBlock<ForkAll>[]> {
     return collectSequentialBlocksInRange(
       this.sendReqRespRequest(
         peerId,
@@ -574,7 +576,10 @@ export class Network implements INetwork {
     );
   }
 
-  async sendBeaconBlocksByRoot(peerId: PeerIdStr, request: BeaconBlocksByRootRequest): Promise<SignedBeaconBlock[]> {
+  async sendBeaconBlocksByRoot(
+    peerId: PeerIdStr,
+    request: BeaconBlocksByRootRequest
+  ): Promise<SignedBeaconBlock<ForkAll>[]> {
     return collectMaxResponseTypedWithBytes(
       this.sendReqRespRequest(
         peerId,
@@ -593,7 +598,7 @@ export class Network implements INetwork {
   async sendBeaconBlocksByHead(
     peerId: PeerIdStr,
     request: fulu.BeaconBlocksByHeadRequest
-  ): Promise<SignedBeaconBlock[]> {
+  ): Promise<SignedBeaconBlock<ForkAll>[]> {
     return collectMaxResponseTypedWithBytes(
       this.sendReqRespRequest(peerId, ReqRespMethod.BeaconBlocksByHead, [Version.V1], request),
       Math.min(request.count, this.config.MAX_REQUEST_BLOCKS_DENEB),

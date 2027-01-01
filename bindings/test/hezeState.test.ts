@@ -66,7 +66,7 @@ describe("Heze native state view", () => {
     const {value, state} = createNative();
     try {
       const requests = ssz.heze.ExecutionRequests.defaultValue();
-      const pqData = new Uint8Array(36).fill(0x55);
+      const pqData = new Uint8Array(40).fill(0x55);
       requests.builderPqRegistrations.push({
         builderPubkey: value.builders[0].pubkey,
         pqData,
@@ -77,7 +77,9 @@ describe("Heze native state view", () => {
         expect(post.forkName).toBe("heze");
         expect(post.latestBlockHash).toEqual(value.latestExecutionPayloadBid.blockHash);
         const postValue = ssz.heze.BeaconState.deserialize(post.serialize());
-        expect(postValue.builderPqRegistrations).toEqual([{builderPubkey: value.builders[0].pubkey, pqData}]);
+        expect(postValue.builderPqRegistrations).toEqual([
+          {builderPubkey: value.builders[0].pubkey, pqData, slot: value.slot},
+        ]);
         expect(state.hashTreeRoot()).toEqual(ssz.heze.BeaconState.hashTreeRoot(value));
       } finally {
         post.release();

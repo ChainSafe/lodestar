@@ -166,7 +166,6 @@ test "voluntary exit - early epoch" {
         test_state.config,
         test_state.cached_state.epoch_cache,
         test_state.cached_state.state.castToFork(.electra),
-        &test_state.cached_state.pq_registration_positions,
         &signed_exit,
         false,
         &diag,
@@ -174,8 +173,8 @@ test "voluntary exit - early epoch" {
     var expected: [128]u8 = undefined;
     var actual: [128]u8 = undefined;
     try std.testing.expectEqualStrings(
-        try std.fmt.bufPrint(&expected, "InvalidVoluntaryExit reason=early_epoch validator_index=0 exit_epoch={d} current_epoch={d}", .{ current_epoch + 1, current_epoch }),
-        try std.fmt.bufPrint(&actual, "{f}", .{&diag.detail.?}),
+        try std.mem.print(&expected, "InvalidVoluntaryExit reason=early_epoch validator_index=0 exit_epoch={d} current_epoch={d}", .{ current_epoch + 1, current_epoch }),
+        try std.mem.print(&actual, "{f}", .{&diag.detail.?}),
     );
 }
 

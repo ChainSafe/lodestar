@@ -198,7 +198,12 @@ pub const ValidatorFlatCache = struct {
         var stack: BoundedArray(Frame, max_depth + 1) = .{};
 
         // Start: base of the tree
-        stack.push(.{ .old = old_root, .new = new_root, .depth = depth, .base = base });
+        stack.appendAssumeCapacity(.{
+            .old = old_root,
+            .new = new_root,
+            .depth = depth,
+            .base = base,
+        });
 
         while (stack.pop()) |f| {
             // Subtrees starting at new_len or later contain no live validators
@@ -222,13 +227,13 @@ pub const ValidatorFlatCache = struct {
             const half = @as(usize, 1) << @intCast(f.depth - 1);
 
             // Push right first so the LIFO stack processes left first.
-            stack.push(.{
+            stack.appendAssumeCapacity(.{
                 .old = try f.old.getRight(self.pool),
                 .new = try f.new.getRight(self.pool),
                 .depth = f.depth - 1,
                 .base = f.base + half,
             });
-            stack.push(.{
+            stack.appendAssumeCapacity(.{
                 .old = try f.old.getLeft(self.pool),
                 .new = try f.new.getLeft(self.pool),
                 .depth = f.depth - 1,

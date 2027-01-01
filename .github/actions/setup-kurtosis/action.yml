@@ -1,0 +1,30 @@
+name: "Setup Kurtosis"
+description: "Install the pinned Kurtosis CLI from its GitHub release"
+# Pinned by hand so a red run means a client change, not an upstream Kurtosis release. Installed from the release
+# tarball because the apt repo index at sdk.kurtosis.com failed nightly jobs with 503s.
+inputs:
+  version:
+    description: Kurtosis CLI version
+    required: false
+    default: "1.23.0"
+  sha256:
+    description: SHA-256 of kurtosis-cli_<version>_linux_amd64.tar.gz, from checksums.txt of the release
+    required: false
+    default: "985bffafb6c76e6a6ed12c37a6b2d52b12fe0ccea659f93be4af1e9852b9bd4c"
+runs:
+  using: "composite"
+  steps:
+    - name: Install Kurtosis
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        archive="$RUNNER_TEMP/kurtosis-cli_${VERSION}_linux_amd64.tar.gz"
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$archive" \
+          "https://github.com/kurtosis-tech/kurtosis-cli-release-artifacts/releases/download/${VERSION}/kurtosis-cli_${VERSION}_linux_amd64.tar.gz"
+        echo "${SHA256}  ${archive}" | sha256sum -c -
+        sudo tar -xzf "$archive" -C /usr/local/bin kurtosis
+        kurtosis version
+        kurtosis analytics disable

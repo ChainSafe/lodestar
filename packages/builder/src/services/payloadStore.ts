@@ -1,4 +1,4 @@
-import {ForkPostGloas} from "@lodestar/params";
+import {ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Slot} from "@lodestar/types";
 
 // NOTE: BuiltPayload will migrate to payloadSource.ts when the payload source lands; the store
@@ -6,7 +6,7 @@ import {BlobsBundle, ExecutionPayload, ExecutionRequests, Root, RootHex, Slot} f
 export type BuiltPayload = {
   sourceId: string;
   executionPayload: ExecutionPayload<ForkPostGloas>;
-  executionRequests: ExecutionRequests<ForkPostGloas>;
+  executionRequests: ExecutionRequests<ForkPostGloas & ForkPreIzar>;
   blobsBundle: BlobsBundle<ForkPostGloas>;
   /** Value of the payload to the fee recipient in wei, as reported by the execution client */
   executionPayloadValue: bigint;

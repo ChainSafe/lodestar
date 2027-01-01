@@ -1,6 +1,7 @@
 import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import {
+  ForkAll,
   ForkName,
   ForkPostAltair,
   ForkPostBellatrix,
@@ -11,6 +12,7 @@ import {
   ForkPostGloas,
   ForkPostHeze,
   ForkPostIzar,
+  ForkPreIzar,
   ForkSeq,
   isForkPostAltair,
   isForkPostBellatrix,
@@ -60,7 +62,7 @@ import {PreVerifyBuilderDepositsResult} from "../util/preVerifyBuilderDeposits.j
 
 /** Signed block to apply in a state transition. */
 export type BlockSTFInput = {
-  block: SignedBeaconBlock | SignedBlindedBeaconBlock;
+  block: SignedBeaconBlock<ForkAll> | SignedBlindedBeaconBlock;
   /**
    * Fork-specific SSZ serialization of `block`, using the matching full or blinded block type. Native
    * implementations serialize `block` when omitted.
@@ -306,7 +308,7 @@ export interface IBeaconStateViewGloas extends IBeaconStateViewFulu {
    * operation selection (e.g. voluntary exits) see the same post-apply state that the block
    * processor will see at import.
    */
-  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas>): IBeaconStateViewGloas;
+  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas & ForkPreIzar>): IBeaconStateViewGloas;
 }
 
 /** Heze+ state fields — use isStatePostHeze() guard */

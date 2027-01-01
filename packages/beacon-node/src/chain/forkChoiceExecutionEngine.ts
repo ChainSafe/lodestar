@@ -189,15 +189,15 @@ export class ForkChoiceExecutionEngine {
     const executionStatus = this.forkChoice.getBlockHexAndBlockHash(headBlockRoot, headBlockHash)?.executionStatus;
     try {
       if (status === ExecutionPayloadStatus.INVALID) {
-        if (executionStatus === ExecutionStatus.Invalid) {
-          return;
+        // An already invalid head is not news, but the verdict can still name an older latest valid hash
+        if (executionStatus !== ExecutionStatus.Invalid) {
+          this.logger.error("Execution engine reported INVALID forkchoice head", {
+            headBlockRoot,
+            headBlockHash,
+            latestValidHash: latestValidHash ?? "null",
+            validationError: validationError ?? "",
+          });
         }
-        this.logger.error("Execution engine reported INVALID forkchoice head", {
-          headBlockRoot,
-          headBlockHash,
-          latestValidHash: latestValidHash ?? "null",
-          validationError: validationError ?? "",
-        });
         this.invalidateExecutionPayloads(
           {
             executionStatus: ExecutionStatus.Invalid,

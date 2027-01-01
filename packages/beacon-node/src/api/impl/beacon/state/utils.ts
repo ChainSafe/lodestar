@@ -7,13 +7,14 @@ import {
   BLSPubkey,
   BuilderIndex,
   Epoch,
+  PubkeyHex,
   RootHex,
   Slot,
   ValidatorIndex,
   getValidatorStatus,
   phase0,
 } from "@lodestar/types";
-import {fromHex, toHex} from "@lodestar/utils";
+import {byteArrayEquals, fromHex, isRootHex, toHex, toPubkeyHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../chain/index.js";
 import {GENESIS_EPOCH} from "../../../../constants/index.js";
 import {IBeaconSync} from "../../../../sync/index.js";
@@ -42,13 +43,17 @@ export function resolveStateId(
   }
 
   if (typeof stateId === "string" && stateId.startsWith("0x")) {
-    return stateId;
+    if (!isRootHex(stateId)) {
+      throw new ValidationError(`Invalid state id '${stateId}'`, "stateId");
+    }
+    // Fork choice and the state caches compare lowercase hex
+    return stateId.toLowerCase();
   }
 
   // id must be slot
   const blockSlot = parseInt(String(stateId), 10);
   if (Number.isNaN(blockSlot) && Number.isNaN(blockSlot - 0)) {
-    throw new ValidationError(`Invalid block id '${stateId}'`, "blockId");
+    throw new ValidationError(`Invalid state id '${stateId}'`, "stateId");
   }
 
   return blockSlot;
@@ -95,10 +100,28 @@ export async function getStateResponseWithRegen(
         : await chain.getStateOrBytesByCheckpoint(stateId);
 
   if (!res) {
+    if (
+      typeof stateId === "number" &&
+      stateId < chain.forkChoice.getFinalizedBlock().slot &&
+      !chain.opts.serveHistoricalState
+    ) {
+      throw new ApiError(404, "Historical state regen is not enabled, set --serveHistoricalState to fetch this data");
+    }
     throw new ApiError(404, `State not found for id '${inStateId}'`);
   }
 
   return res;
+}
+
+export type DisposableStateView = Disposable & {state: IBeaconStateView};
+
+/** Dispose releases the view only if it was loaded from bytes here, a view passed in may be shared with the chain caches */
+export function loadStateViewIfBytes(chain: IBeaconChain, state: IBeaconStateView | Uint8Array): DisposableStateView {
+  if (!(state instanceof Uint8Array)) {
+    return {state, [Symbol.dispose]: () => {}};
+  }
+  const loadedState = chain.getHeadState().loadOtherState(state);
+  return {state: loadedState, [Symbol.dispose]: () => loadedState.release()};
 }
 
 export function toValidatorResponse(
@@ -177,12 +200,15 @@ export function filterStateValidatorsByStatus(
 ): routes.beacon.ValidatorResponse[] {
   const responses: routes.beacon.ValidatorResponse[] = [];
   const validators = state.getValidatorsByStatus(new Set(statuses), currentEpoch);
+  // The cache does not have the last validators of the state if they are not activated
+  const uncachedIndices = new Map<PubkeyHex, ValidatorIndex>();
+  for (let i = pubkeyCache.size; i < state.validatorCount; i++) {
+    uncachedIndices.set(toPubkeyHex(state.getValidator(i).pubkey), i);
+  }
   for (const validator of validators) {
-    const resp = getStateValidatorIndex(validator.pubkey, state, pubkeyCache);
-    if (resp.valid) {
-      responses.push(
-        toValidatorResponse(resp.validatorIndex, validator, state.getBalance(resp.validatorIndex), currentEpoch)
-      );
+    const validatorIndex = pubkeyCache.getIndex(validator.pubkey) ?? uncachedIndices.get(toPubkeyHex(validator.pubkey));
+    if (validatorIndex !== undefined && validatorIndex < state.validatorCount) {
+      responses.push(toValidatorResponse(validatorIndex, validator, state.getBalance(validatorIndex), currentEpoch));
     }
   }
   return responses;
@@ -223,7 +249,11 @@ export function getStateValidatorIndex(
   }
 
   // typeof id === Uint8Array
-  const validatorIndex = pubkeyCache.getIndex(id);
+  let validatorIndex = pubkeyCache.getIndex(id);
+  // The cache does not have the last validators of the state if they are not activated
+  for (let i = pubkeyCache.size; validatorIndex === null && i < state.validatorCount; i++) {
+    if (byteArrayEquals(state.getValidator(i).pubkey, id)) validatorIndex = i;
+  }
   if (validatorIndex === null) {
     return {valid: false, code: 404, reason: "Validator pubkey not found in state"};
   }

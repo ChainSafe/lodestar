@@ -193,12 +193,12 @@ export function createForkConfig(config: ChainConfig): ForkConfig {
       }
       return sszTypesFor(forkName);
     },
-    getPostGloasForkTypes(slot: Slot): SSZTypesFor<ForkPostGloas> {
+    getPostGloasForkTypes<F extends ForkPostGloas = ForkPostGloas>(slot: Slot): SSZTypesFor<F> {
       const forkName = this.getForkName(slot);
       if (!isForkPostGloas(forkName)) {
         throw Error(`Invalid slot=${slot} fork=${forkName} for post-gloas fork types`);
       }
-      return sszTypesFor(forkName);
+      return sszTypesFor(forkName) as SSZTypesFor<F>;
     },
     getMaxBlobsPerBlock(epoch: Epoch): number {
       const fork = this.getForkInfoAtEpoch(epoch).name;

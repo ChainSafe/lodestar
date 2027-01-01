@@ -695,7 +695,7 @@ export class EpochCache {
       this.exitQueueChurn = 0;
     }
 
-    this.totalActiveBalanceIncrements = epochTransitionCache.nextEpochTotalActiveBalanceByIncrement;
+    this.totalActiveBalanceIncrements = Math.max(1, epochTransitionCache.nextEpochTotalActiveBalanceByIncrement);
     if (upcomingEpoch >= this.config.ALTAIR_FORK_EPOCH) {
       this.syncParticipantReward = computeSyncParticipantReward(
         this.config,

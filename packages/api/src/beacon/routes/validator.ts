@@ -1,9 +1,11 @@
 import {ByteListType, ContainerType, Type, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {
+  ForkAll,
   ForkPostDeneb,
   ForkPostGloas,
   ForkPreDeneb,
+  ForkPreIzar,
   MAX_BUILDER_ENTRIES,
   MAX_BUILDER_PUBKEYS,
   MAX_BUILDER_URL_SIZE,
@@ -485,7 +487,7 @@ export type Endpoints = {
         blinded_local?: boolean;
       };
     },
-    BlockContents | BlindedBeaconBlock,
+    BlockContents<ForkAll> | BlindedBeaconBlock,
     ProduceBlockV3Meta
   >;
 
@@ -551,7 +553,7 @@ export type Endpoints = {
       beaconBlockRoot: Root;
     },
     {params: {slot: Slot; beacon_block_root: string}},
-    ExecutionPayloadEnvelope,
+    ExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>,
     VersionMeta
   >;
 
@@ -1138,7 +1140,7 @@ export function getDefinitions(config: ChainForkConfig): RouteDefinitions<Endpoi
         },
       },
       resp: {
-        data: WithVersion((fork) => getPostGloasForkTypes(fork).ExecutionPayloadEnvelope),
+        data: WithVersion((fork) => getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(fork).ExecutionPayloadEnvelope),
         meta: VersionCodec,
       },
     },

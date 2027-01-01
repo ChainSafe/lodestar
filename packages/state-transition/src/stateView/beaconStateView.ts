@@ -1,7 +1,7 @@
 import {CompactMultiProof, ProofType, Tree, createProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
-import {ForkName, ForkPostGloas, ForkSeq, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {ForkName, ForkPostGloas, ForkPreIzar, ForkSeq, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {
   BeaconBlock,
   BeaconState,
@@ -15,6 +15,8 @@ import {
   ExecutionRequests,
   Root,
   RootHex,
+  SignedBeaconBlock,
+  SignedBlindedBeaconBlock,
   Slot,
   SyncCommittee,
   ValidatorIndex,
@@ -898,7 +900,12 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
 
   computeNewStateRoot({block}: BlockSTFInput, modules: StateTransitionModules): ComputeNewStateRootResult {
     const postState = new BeaconStateView(
-      stateTransition(this.cachedState, block, computeNewStateRootStateTransitionOpts, modules)
+      stateTransition(
+        this.cachedState,
+        block as SignedBeaconBlock | SignedBlindedBeaconBlock,
+        computeNewStateRootStateTransitionOpts,
+        modules
+      )
     );
     return getComputeNewStateRootResult(postState);
   }
@@ -908,7 +915,9 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
     options: StateTransitionOpts,
     modules: StateTransitionModules
   ): IBeaconStateView {
-    return new BeaconStateView(stateTransition(this.cachedState, block, options, modules));
+    return new BeaconStateView(
+      stateTransition(this.cachedState, block as SignedBeaconBlock | SignedBlindedBeaconBlock, options, modules)
+    );
   }
 
   processSlots(slot: Slot, opts?: {dontTransferCache?: boolean}, modules?: StateTransitionModules): IBeaconStateView {
@@ -919,7 +928,7 @@ export class BeaconStateView implements IBeaconStateViewLatestFork {
   /**
    * Spec: https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.5/specs/gloas/validator.md#executionpayload
    */
-  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas>): IBeaconStateViewGloas {
+  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas & ForkPreIzar>): IBeaconStateViewGloas {
     if (this.config.getForkSeq(this.cachedState.slot) < ForkSeq.gloas) {
       throw new Error("withParentPayloadApplied is not available before Gloas");
     }

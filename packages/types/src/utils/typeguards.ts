@@ -1,12 +1,14 @@
 import {
   FINALIZED_ROOT_DEPTH_ELECTRA,
   FINALIZED_ROOT_DEPTH_GLOAS,
+  ForkAll,
   ForkPostBellatrix,
   ForkPostDeneb,
   ForkPostElectra,
   ForkPostGloas,
   ForkPostHeze,
   ForkPreGloas,
+  ForkPreIzar,
 } from "@lodestar/params";
 import {
   Attestation,
@@ -53,7 +55,7 @@ export function isExecutionPayloadAndBlobsBundle<F extends ForkPostDeneb>(
 }
 
 export function isBlindedBeaconBlock<F extends ForkPostBellatrix>(
-  block: BeaconBlock | BlockContents | SignedBeaconBlock | SignedBlockContents
+  block: BeaconBlock<ForkAll> | BlockContents<ForkAll> | SignedBeaconBlock<ForkAll> | SignedBlockContents<ForkAll>
 ): block is BlindedBeaconBlock<F> {
   return (block as BeaconBlock).body !== null && isBlindedBeaconBlockBody((block as BeaconBlock).body);
 }
@@ -71,9 +73,9 @@ export function isBlindedBeaconBlockBody<F extends ForkPostBellatrix>(
 }
 
 export function isDenebBlockContents(
-  data: BeaconBlock | BlockContents | SignedBeaconBlock | SignedBlockContents
-): data is BlockContents<ForkPostDeneb> {
-  return (data as BlockContents<ForkPostDeneb>).kzgProofs !== undefined;
+  data: BeaconBlock<ForkAll> | BlockContents<ForkAll> | SignedBeaconBlock<ForkAll> | SignedBlockContents<ForkAll>
+): data is BlockContents<ForkPostDeneb & ForkPreIzar> {
+  return (data as BlockContents<ForkPostDeneb & ForkPreIzar>).kzgProofs !== undefined;
 }
 
 export function isDenebSignedBlockContents(
@@ -82,8 +84,10 @@ export function isDenebSignedBlockContents(
   return "kzgProofs" in data && data.kzgProofs !== undefined;
 }
 
-export function isElectraAttestation(attestation: Attestation): attestation is Attestation<ForkPostElectra> {
-  return (attestation as Attestation<ForkPostElectra>).committeeBits !== undefined;
+export function isElectraAttestation(
+  attestation: Attestation
+): attestation is Attestation<ForkPostElectra & ForkPreIzar> {
+  return (attestation as Attestation<ForkPostElectra & ForkPreIzar>).committeeBits !== undefined;
 }
 
 export function isElectraSingleAttestation(
@@ -112,14 +116,16 @@ export function isELectraLightClientFinalityUpdate(
   );
 }
 
-export function isGloasBeaconBlock(block: BeaconBlock): block is BeaconBlock<ForkPostGloas> {
+export function isGloasBeaconBlock(block: BeaconBlock): block is BeaconBlock<ForkPostGloas & ForkPreIzar>;
+export function isGloasBeaconBlock(block: BeaconBlock<ForkAll>): block is BeaconBlock<ForkPostGloas>;
+export function isGloasBeaconBlock(block: BeaconBlock<ForkAll>): block is BeaconBlock<ForkPostGloas> {
   return (block.body as BeaconBlockBody<ForkPostGloas>).signedExecutionPayloadBid !== undefined;
 }
 
 export function isHezeExecutionRequests(
-  requests: ExecutionRequests<ForkPostGloas>
-): requests is ExecutionRequests<ForkPostHeze> {
-  return (requests as ExecutionRequests<ForkPostHeze>).validatorPqRegistrations !== undefined;
+  requests: ExecutionRequests<ForkPostGloas & ForkPreIzar>
+): requests is ExecutionRequests<ForkPostHeze & ForkPreIzar> {
+  return (requests as ExecutionRequests<ForkPostHeze & ForkPreIzar>).validatorPqRegistrations !== undefined;
 }
 
 export function isGloasDataColumnSidecar(sidecar: DataColumnSidecar): sidecar is DataColumnSidecar<ForkPostGloas> {

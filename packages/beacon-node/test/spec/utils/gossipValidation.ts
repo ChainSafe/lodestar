@@ -15,6 +15,7 @@ import {
   ForkPostGloas,
   ForkPreFulu,
   ForkPreGloas,
+  ForkPreIzar,
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
@@ -26,12 +27,11 @@ import {
   ExecutionPayloadStatus,
   IBeaconStateView,
   computeEpochAtSlot,
-  computeStartSlotAtEpoch,
   createCachedBeaconState,
   isExecutionStateType,
 } from "@lodestar/state-transition";
-import {RootHex, SignedBeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
-import {fromHex, loadYaml, toHex, toRootHex} from "@lodestar/utils";
+import {AttesterSlashing, RootHex, SignedBeaconBlock, ssz, sszTypesFor} from "@lodestar/types";
+import {loadYaml, toHex, toRootHex} from "@lodestar/utils";
 import {
   BlockInputColumns,
   BlockInputNoData,
@@ -154,7 +154,6 @@ type MetaPayloadStatus = "VALID" | "NOT_VALIDATED" | "INVALIDATED";
 interface MetaYaml {
   topic: GossipType;
   blocks?: {block: string; failed?: boolean; payload_status?: MetaPayloadStatus; payload?: string}[];
-  finalized_checkpoint?: {epoch: bigint; root?: string; block?: string};
   messages: {
     current_time_ms?: bigint;
     subnet_id?: bigint;
@@ -200,72 +199,7 @@ function loadSszSnappy(testCaseDir: string, name: string): Uint8Array {
 
 function loadState(testCaseDir: string, fork: ForkName): BeaconStateAllForks {
   const bytes = loadSszSnappy(testCaseDir, "state");
-  return sszTypesFor(fork).BeaconState.deserializeToViewDU(bytes);
-}
-
-type FinalizedCheckpoint = {epoch: number; rootHex: RootHex};
-
-function loadBlockRootHex(testCaseDir: string, fork: ForkName, name: string): RootHex {
-  const signedBlock = sszTypesFor(fork).SignedBeaconBlock.deserialize(loadSszSnappy(testCaseDir, name));
-  return toHex(sszTypesFor(fork).BeaconBlock.hashTreeRoot(signedBlock.message));
-}
-
-function resolveFinalizedCheckpoint(
-  meta: MetaYaml,
-  testCaseDir: string,
-  fork: ForkName,
-  blockRootsByName: Map<string, RootHex>
-): FinalizedCheckpoint | null {
-  const cp = meta.finalized_checkpoint;
-  if (!cp) return null;
-
-  let rootHex: RootHex | null = null;
-  if (cp.root) {
-    rootHex = toRootHex(fromHex(cp.root));
-  }
-  if (cp.block) {
-    const blockRootHex = blockRootsByName.get(cp.block) ?? loadBlockRootHex(testCaseDir, fork, cp.block);
-    blockRootsByName.set(cp.block, blockRootHex);
-    if (rootHex !== null && rootHex !== blockRootHex) {
-      throw new Error(`finalized_checkpoint.root does not match root of ${cp.block}`);
-    }
-    rootHex = blockRootHex;
-  }
-
-  if (rootHex === null) {
-    throw new Error("finalized_checkpoint must include either root or block");
-  }
-
-  if (cp.epoch == null) {
-    throw new Error("finalized_checkpoint must include an epoch");
-  }
-  return {epoch: Number(cp.epoch), rootHex};
-}
-
-function setFinalizedCheckpoint(chain: BeaconChain, checkpoint: FinalizedCheckpoint): void {
-  const checkpointWithHex = {
-    epoch: checkpoint.epoch,
-    root: fromHex(checkpoint.rootHex),
-    rootHex: checkpoint.rootHex,
-  };
-
-  const forkChoice = chain.forkChoice as unknown as {
-    fcStore: {
-      finalizedCheckpoint: typeof checkpointWithHex;
-      unrealizedFinalizedCheckpoint: typeof checkpointWithHex;
-    };
-    protoArray: {
-      finalizedEpoch: number;
-      finalizedRoot: RootHex;
-    };
-    updateHead?: () => unknown;
-  };
-
-  forkChoice.fcStore.finalizedCheckpoint = checkpointWithHex;
-  forkChoice.fcStore.unrealizedFinalizedCheckpoint = checkpointWithHex;
-  forkChoice.protoArray.finalizedEpoch = checkpoint.epoch;
-  forkChoice.protoArray.finalizedRoot = checkpoint.rootHex;
-  forkChoice.updateHead?.();
+  return sszTypesFor(fork).BeaconState.deserializeToViewDU(bytes) as BeaconStateAllForks;
 }
 
 function getDataAvailabilityStatusForFork(fork: ForkName): DataAvailabilityStatus {
@@ -286,12 +220,13 @@ function getDataAvailabilityStatusForFork(fork: ForkName): DataAvailabilityStatu
 function computePostState(
   parentState: IBeaconStateView,
   signedBlock: SignedBeaconBlock,
-  fork: ForkName
+  fork: ForkName,
+  verifyStateRoot = true
 ): IBeaconStateView {
   return parentState.stateTransition(
     {block: signedBlock},
     {
-      verifyStateRoot: true,
+      verifyStateRoot,
       verifyProposer: true,
       executionPayloadStatus: ExecutionPayloadStatus.valid,
       dataAvailabilityStatus: getDataAvailabilityStatusForFork(fork),
@@ -311,7 +246,7 @@ function importBlockPayload(
   payloadStatus: MetaPayloadStatus | undefined
 ): void {
   const envelopeType = isForkPostGloas(fork)
-    ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+    ? sszTypesFor(fork as ForkPostGloas & ForkPreIzar).SignedExecutionPayloadEnvelope
     : ssz.gloas.SignedExecutionPayloadEnvelope;
   const envelope = envelopeType.deserialize(loadSszSnappy(testCaseDir, payloadName));
   const {payload} = envelope.message;
@@ -362,19 +297,6 @@ function invalidateImportedBlock(chain: BeaconChain, blockRootHex: RootHex, pare
     invalidateFromBlockHash: block.executionPayloadBlockHash,
     judged: LVHInvalidJudged.FromBlock,
   });
-}
-
-function isDescendantAtFinalizedCheckpoint(
-  chain: BeaconChain,
-  blockRootHex: RootHex,
-  checkpoint: FinalizedCheckpoint
-): boolean {
-  try {
-    const finalizedSlot = computeStartSlotAtEpoch(checkpoint.epoch);
-    return chain.forkChoice.getAncestor(blockRootHex, finalizedSlot).blockRoot === checkpoint.rootHex;
-  } catch {
-    return false;
-  }
 }
 
 function mapErrorToResult(e: unknown): "valid" | "ignore" | "reject" {
@@ -516,7 +438,8 @@ export async function runGossipValidationTest(
           continue;
         }
 
-        const postState = computePostState(parentState, signedBlock, fork);
+        // Failed blocks have a wrong state root
+        const postState = computePostState(parentState, signedBlock as SignedBeaconBlock, fork, !blockEntry.failed);
 
         if (blockEntry.failed) {
           // payload_status === "VALID" (filtered above)
@@ -614,11 +537,6 @@ export async function runGossipValidationTest(
       }
     }
 
-    const finalizedCheckpoint = resolveFinalizedCheckpoint(meta, testCaseDir, fork, blockRootsByName);
-    if (finalizedCheckpoint) {
-      setFinalizedCheckpoint(chain, finalizedCheckpoint);
-    }
-
     const failedBlockRoots = new Set<RootHex>(
       (meta.blocks ?? [])
         .filter((blockEntry) => blockEntry.failed === true)
@@ -643,8 +561,7 @@ export async function runGossipValidationTest(
           testCaseDir,
           message,
           failedBlockRoots,
-          rejectedFailedBlockRoots,
-          finalizedCheckpoint
+          rejectedFailedBlockRoots
         );
         result = "valid";
       } catch (e) {
@@ -669,8 +586,7 @@ async function validateMessageForTopic(
   testCaseDir: string,
   message: MetaYaml["messages"][number],
   failedBlockRoots: Set<RootHex>,
-  rejectedFailedBlockRoots: Set<RootHex>,
-  finalizedCheckpoint: FinalizedCheckpoint | null
+  rejectedFailedBlockRoots: Set<RootHex>
 ): Promise<void> {
   const bytes = rejectOnInvalidSerializedBytes(() => loadSszSnappy(testCaseDir, message.message));
 
@@ -681,13 +597,6 @@ async function validateMessageForTopic(
 
       if (rejectedFailedBlockRoots.has(parentRootHex)) {
         throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_PARENT_BLOCK_FAILED"});
-      }
-
-      if (
-        finalizedCheckpoint !== null &&
-        !isDescendantAtFinalizedCheckpoint(chain, parentRootHex, finalizedCheckpoint)
-      ) {
-        throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_FINALIZED_NOT_ANCESTOR"});
       }
 
       await validateGossipBlock(chain.config, chain, signedBlock, fork);
@@ -709,13 +618,6 @@ async function validateMessageForTopic(
         throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
       }
 
-      if (
-        finalizedCheckpoint !== null &&
-        !isDescendantAtFinalizedCheckpoint(chain, beaconBlockRootHex, finalizedCheckpoint)
-      ) {
-        throw new GossipActionError(GossipAction.IGNORE, {code: "SPEC_FINALIZED_NOT_ANCESTOR"});
-      }
-
       await validateGossipAggregateAndProof(fork, chain, aggregate, bytes);
       break;
     }
@@ -730,13 +632,6 @@ async function validateMessageForTopic(
 
       if (failedBlockRoots.has(beaconBlockRootHex)) {
         throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
-      }
-
-      if (
-        finalizedCheckpoint !== null &&
-        !isDescendantAtFinalizedCheckpoint(chain, beaconBlockRootHex, finalizedCheckpoint)
-      ) {
-        throw new GossipActionError(GossipAction.IGNORE, {code: "SPEC_FINALIZED_NOT_ANCESTOR"});
       }
 
       const attDataBase64 = getBeaconAttestationGossipIndex(fork, bytes);
@@ -768,7 +663,9 @@ async function validateMessageForTopic(
     }
 
     case GossipType.attester_slashing: {
-      const slashing = rejectOnInvalidSerializedBytes(() => sszTypesFor(fork).AttesterSlashing.deserialize(bytes));
+      const slashing = rejectOnInvalidSerializedBytes(
+        () => sszTypesFor(fork).AttesterSlashing.deserialize(bytes) as AttesterSlashing
+      );
       const verifiedDomains = await validateGossipAttesterSlashing(chain, slashing);
       // Mirror gossip handler: insert into opPool + fork choice
       chain.opPool.insertAttesterSlashing(fork, slashing, verifiedDomains);
@@ -788,6 +685,11 @@ async function validateMessageForTopic(
       const syncCommitteeMessage = rejectOnInvalidSerializedBytes(() =>
         ssz.altair.SyncCommitteeMessage.deserialize(bytes)
       );
+
+      if (failedBlockRoots.has(toRootHex(syncCommitteeMessage.beaconBlockRoot))) {
+        throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
+      }
+
       await validateGossipSyncCommittee(chain, syncCommitteeMessage, Number(message.subnet_id ?? 0));
       break;
     }
@@ -796,6 +698,11 @@ async function validateMessageForTopic(
       const signedContributionAndProof = rejectOnInvalidSerializedBytes(() =>
         ssz.altair.SignedContributionAndProof.deserialize(bytes)
       );
+
+      if (failedBlockRoots.has(toRootHex(signedContributionAndProof.message.contribution.beaconBlockRoot))) {
+        throw new GossipActionError(GossipAction.REJECT, {code: "SPEC_BLOCK_FAILED_VALIDATION"});
+      }
+
       await validateSyncCommitteeGossipContributionAndProof(chain, signedContributionAndProof);
       break;
     }
@@ -815,7 +722,7 @@ async function validateMessageForTopic(
 
     case GossipType.execution_payload: {
       const envelopeType = isForkPostGloas(fork)
-        ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+        ? sszTypesFor(fork as ForkPostGloas & ForkPreIzar).SignedExecutionPayloadEnvelope
         : ssz.gloas.SignedExecutionPayloadEnvelope;
       const signedEnvelope = rejectOnInvalidSerializedBytes(() => envelopeType.deserialize(bytes));
       const blockRootHex = toRootHex(signedEnvelope.message.beaconBlockRoot);

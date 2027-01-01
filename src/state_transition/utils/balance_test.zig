@@ -12,7 +12,7 @@ const slashed_active_index = 5;
 const slashed_inactive_index = 10;
 
 fn contains(indices: []const usize, index: usize) bool {
-    return std.mem.indexOfScalar(usize, indices, index) != null;
+    return std.mem.findScalar(usize, indices, index) != null;
 }
 
 test "getEffectiveBalanceIncrementsZeroInactiveInto zeroes inactive and slashed validators" {

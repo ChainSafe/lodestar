@@ -121,7 +121,6 @@ fn ProcessRegistryUpdatesBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
-                &BenchState.cloned_cached_state.pq_registration_positions,
                 cache,
                 null,
             ) catch unreachable;
@@ -455,7 +454,6 @@ fn ProcessEpochBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.config,
                 BenchState.cloned_cached_state.epoch_cache,
                 BenchState.cloned_cached_state.state.castToFork(fork),
-                &BenchState.cloned_cached_state.pq_registration_positions,
                 &cache,
                 null,
             ) catch unreachable;
@@ -525,7 +523,6 @@ fn ProcessEpochSegmentedBench(comptime fork: ForkSeq) type {
                 BenchState.cloned_cached_state.config,
                 epoch_cache,
                 fork_state,
-                &BenchState.cloned_cached_state.pq_registration_positions,
                 cache,
                 null,
             ) catch unreachable;
@@ -777,6 +774,8 @@ fn runBenchmark(
     state_bytes: []const u8,
     chain_config: config.ChainConfig,
 ) !void {
+    if (comptime fork.gte(.izar)) return error.UnsupportedFork;
+
     defer state_transition.deinitReusedEpochTransitionCache();
 
     var beacon_state: ?*AnyBeaconState = try loadState(fork, allocator, pool, state_bytes);

@@ -78,6 +78,28 @@ describe("api - beacon - submitPoolAttestationsV2", () => {
     expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
   });
 
+  it("applies the attestation to fork choice", async () => {
+    const attestation = ssz.electra.SingleAttestation.defaultValue();
+
+    await api.submitPoolAttestationsV2({signedAttestations: [attestation]});
+
+    expect(modules.chain.forkChoice.onAttestation).toHaveBeenCalledWith(
+      ssz.electra.IndexedAttestation.defaultValue(),
+      "0x00"
+    );
+  });
+
+  it("still publishes the attestation if fork choice rejects it", async () => {
+    const attestation = ssz.electra.SingleAttestation.defaultValue();
+    modules.chain.forkChoice.onAttestation.mockImplementation(() => {
+      throw new Error("Unknown head block");
+    });
+
+    await expect(api.submitPoolAttestationsV2({signedAttestations: [attestation]})).resolves.not.toThrow();
+
+    expect(modules.network.publishBeaconAttestation).toHaveBeenCalledWith(attestation, subnet);
+  });
+
   it("publishes the attestation on the subnet", async () => {
     const attestation = ssz.electra.SingleAttestation.defaultValue();
 

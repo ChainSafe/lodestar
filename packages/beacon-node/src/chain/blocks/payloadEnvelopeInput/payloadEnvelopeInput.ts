@@ -1,4 +1,4 @@
-import {ForkName, ForkPostGloas, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
+import {ForkName, ForkPostGloas, ForkPreIzar, NUMBER_OF_COLUMNS, isForkPostGloas} from "@lodestar/params";
 import {
   ColumnIndex,
   RootHex,
@@ -36,14 +36,14 @@ export type PayloadEnvelopeInputState =
       hasPayload: true;
       hasAllData: false;
       hasComputedAllData: false;
-      payloadEnvelope: SignedExecutionPayloadEnvelope;
+      payloadEnvelope: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
       payloadEnvelopeSource: SourceMeta;
     }
   | {
       hasPayload: true;
       hasAllData: true;
       hasComputedAllData: boolean;
-      payloadEnvelope: SignedExecutionPayloadEnvelope;
+      payloadEnvelope: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
       payloadEnvelopeSource: SourceMeta;
       timeCompleteSec: number;
     };
@@ -89,7 +89,9 @@ export class PayloadEnvelopeInput {
 
   private timeCreatedSec: number;
 
-  private readonly payloadEnvelopeDataPromise: PromiseParts<SignedExecutionPayloadEnvelope>;
+  private readonly payloadEnvelopeDataPromise: PromiseParts<
+    SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>
+  >;
   private readonly allDataPromise: PromiseParts<gloas.DataColumnSidecar[]>;
   private readonly columnsDataPromise: PromiseParts<gloas.DataColumnSidecar[]>;
 
@@ -307,7 +309,7 @@ export class PayloadEnvelopeInput {
     return this.state.hasPayload;
   }
 
-  getPayloadEnvelope(): SignedExecutionPayloadEnvelope {
+  getPayloadEnvelope(): SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar> {
     if (!this.state.hasPayload) throw new Error("Payload envelope not set");
     return this.state.payloadEnvelope;
   }
@@ -413,7 +415,7 @@ export class PayloadEnvelopeInput {
     return this.state.hasPayload && this.state.hasAllData;
   }
 
-  async waitForData(): Promise<SignedExecutionPayloadEnvelope> {
+  async waitForData(): Promise<SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>> {
     return this.payloadEnvelopeDataPromise.promise;
   }
 

@@ -123,9 +123,9 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
             errdefer pre_state_all_forks.deinit();
 
             var f = try pre_state_all_forks.fork();
-            const fork_epoch = try f.get("epoch");
             var fixture_config = try loadSpecTestConfig(allocator, dir);
             defer fixture_config.deinit();
+            const fork_epoch = @max(try f.get("epoch"), configuredForkEpoch(fork, fixture_config.overrides));
             return try TestCachedBeaconState.initFromStateWithConfig(allocator, pool, pre_state_all_forks, fork, fork_epoch, fixture_config.overrides);
         }
 
@@ -151,6 +151,19 @@ pub fn TestCaseUtils(comptime fork: ForkSeq) type {
     };
 }
 
+/// The tested fork's epoch in the fixture config, 0 when unset. Some vectors move `state.fork.epoch`
+/// past a config pinned to 0, while consensus-specs#6107 schedules the fork after a state built at
+/// genesis, so callers take the later of the two.
+fn configuredForkEpoch(comptime fork: ForkSeq, overrides: ChainConfig.OptionalChainConfig) Epoch {
+    const field = comptime blk: {
+        var name: [fork.name().len]u8 = undefined;
+        _ = std.ascii.upperString(&name, fork.name());
+        break :blk name ++ "_FORK_EPOCH";
+    };
+    if (comptime !@hasField(ChainConfig.OptionalChainConfig, field)) return 0;
+    return @field(overrides, field) orelse 0;
+}
+
 const SpecTestConfig = struct {
     arena: std.heap.ArenaAllocator,
     overrides: ChainConfig.OptionalChainConfig,
@@ -167,6 +180,23 @@ fn loadSpecTestConfig(allocator: Allocator, dir: std.Io.Dir) !SpecTestConfig {
     };
     defer allocator.free(contents);
     return parseSpecTestConfig(allocator, contents);
+}
+
+/// EIP-8560 is enforced on block import, so the native `ChainConfig` does not hold its activation epoch.
+pub fn loadAttesterSlashingsDisabledEpoch(allocator: Allocator, dir: std.Io.Dir) !Epoch {
+    const contents = dir.readFileAlloc(std.testing.io, "config.yaml", allocator, .limited(1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => return std.math.maxInt(Epoch),
+        else => return err,
+    };
+    defer allocator.free(contents);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    var document = yaml.Yaml{ .source = contents };
+    try document.load(arena.allocator());
+    if (document.docs.items.len != 1) return error.InvalidSpecConfig;
+    const map = try document.docs.items[0].asMap();
+    const value = map.get("ATTESTER_SLASHINGS_DISABLED_EPOCH") orelse return std.math.maxInt(Epoch);
+    return std.fmt.parseInt(Epoch, try value.asScalar(), 0);
 }
 
 /// Parse scalars as text: converting 0x00000001 to a number would lose fork-version bytes.

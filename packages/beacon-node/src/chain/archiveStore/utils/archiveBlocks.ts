@@ -8,7 +8,7 @@ import {
   ProtoBlock,
   isGloasBlock,
 } from "@lodestar/fork-choice";
-import {ForkSeq, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkPostGloas, ForkPreIzar, ForkSeq, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {computeEpochAtSlot, computeStartSlotAtEpoch, getBlobDataRetentionStartEpoch} from "@lodestar/state-transition";
 import {Epoch, Slot} from "@lodestar/types";
 import {Logger, fromHex, prettyPrintIndices, toRootHex} from "@lodestar/utils";
@@ -188,13 +188,6 @@ export async function archiveBlocks(
   const orphanedBlockRoots = orphanedBlocks.map((block) => fromHex(block.blockRoot));
 
   if (orphanedPayloads.length > 0) {
-    const orphanedPayloadRoots = orphanedPayloads.map((block) => fromHex(block.blockRoot));
-    const orphanedPayloadLogCtx = {
-      ...logCtx,
-      count: orphanedPayloads.length,
-      slotRange: prettyPrintIndices(orphanedPayloads.map((block) => block.slot).sort((a, b) => a - b)),
-    };
-
     const columnItems = orphanedPayloads
       .filter((block) => config.getForkSeq(block.slot) >= ForkSeq.fulu)
       .map((block) => ({slot: block.slot, blockRoot: block.blockRoot}));
@@ -208,9 +201,16 @@ export async function archiveBlocks(
       });
     }
 
-    if (finalizedPostGloas) {
-      await db.executionPayloadEnvelope.batchDelete(orphanedPayloadRoots);
-      logger.verbose("Deleted non canonical executionPayloadEnvelopes from hot DB", orphanedPayloadLogCtx);
+    // Fork choice can drop a Gloas orphan while the finalized checkpoint is still before Gloas,
+    // and no later run lists it
+    const envelopeBlocks = orphanedPayloads.filter((block) => config.getForkSeq(block.slot) >= ForkSeq.gloas);
+    if (envelopeBlocks.length > 0) {
+      await db.executionPayloadEnvelope.batchDelete(envelopeBlocks.map((block) => fromHex(block.blockRoot)));
+      logger.verbose("Deleted non canonical executionPayloadEnvelopes from hot DB", {
+        ...logCtx,
+        count: envelopeBlocks.length,
+        slotRange: prettyPrintIndices(envelopeBlocks.map(({slot}) => slot).sort((a, b) => a - b)),
+      });
     }
   }
 
@@ -394,7 +394,8 @@ export async function migrateExecutionPayloadEnvelopesFromHotToColdDb(
             ? null
             : encodeArchivedHeaderEnvelope(
                 toSignedHeaderEnvelope(envelope),
-                config.getPostGloasForkTypes(block.slot).SignedExecutionPayloadHeaderEnvelope
+                config.getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(block.slot)
+                  .SignedExecutionPayloadHeaderEnvelope
               );
         }
         return db.executionPayloadEnvelope.getBinary(root);

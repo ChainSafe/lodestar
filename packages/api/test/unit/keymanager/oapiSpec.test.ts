@@ -3,7 +3,7 @@ import {fileURLToPath} from "node:url";
 import {config} from "@lodestar/config/default";
 import {getDefinitions} from "../../../src/keymanager/routes.js";
 import {runTestCheckAgainstSpec} from "../../utils/checkAgainstSpec.js";
-import {fetchOpenApiSpec} from "../../utils/fetchOpenApiSpec.js";
+import {fetchOpenApiSpec, matchSpecVersion} from "../../utils/fetchOpenApiSpec.js";
 import {OpenApiFile} from "../../utils/parseOpenApiSpec.js";
 import {testData} from "./testData.js";
 
@@ -15,7 +15,7 @@ const version = "v1.2.0-alpha.0";
 const openApiFile: OpenApiFile = {
   url: `https://github.com/ethereum/keymanager-APIs/releases/download/${version}/keymanager-oapi.json`,
   filepath: path.join(__dirname, "../../../oapi-schemas/keymanager-oapi.json"),
-  version: RegExp(version),
+  version: matchSpecVersion(version),
 };
 
 const openApiJson = await fetchOpenApiSpec(openApiFile);

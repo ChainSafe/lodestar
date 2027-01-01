@@ -379,11 +379,13 @@ pub const AnyBeaconState = union(ForkSeq) {
         };
     }
 
-    /// Returns a read-only slice of validators.
+    /// Returns a read-only slice of validators, for forks before Izar.
     /// This is read-only in the sense that modifications will not be reflected back to the state.
     /// Caller owns the returned slice and must free it with the same allocator.
     pub fn validatorsSlice(self: *AnyBeaconState, allocator: Allocator) ![]ct.phase0.Validator.Type {
         return switch (self.*) {
+            // Izar validators have XMSS keys: read them through the fork-typed state
+            .izar => error.InvalidAtFork,
             inline else => |state| {
                 var validators_view = try state.getReadonly("validators");
                 try validators_view.commit();
@@ -398,6 +400,8 @@ pub const AnyBeaconState = union(ForkSeq) {
     /// mutated; copy out values that must survive a `tree.set`.
     pub fn validatorsPtrSlice(self: *AnyBeaconState, allocator: Allocator) ![]*const ct.phase0.Validator.Type {
         return switch (self.*) {
+            // Izar validators have XMSS keys: read them through the fork-typed state
+            .izar => error.InvalidAtFork,
             inline else => |state| {
                 var validators_view = try state.getReadonly("validators");
                 try validators_view.commit();
@@ -454,7 +458,7 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn previousJustifiedCheckpoint(self: *AnyBeaconState, out: *ct.phase0.Checkpoint.Type) !void {
         return switch (self.*) {
-            inline else => |state| try state.getValue(undefined, "previous_justified_checkpoint", out),
+            inline else => |state| try state.getValue("previous_justified_checkpoint", out),
         };
     }
 
@@ -466,7 +470,7 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn currentJustifiedCheckpoint(self: *AnyBeaconState, out: *ct.phase0.Checkpoint.Type) !void {
         return switch (self.*) {
-            inline else => |state| try state.getValue(undefined, "current_justified_checkpoint", out),
+            inline else => |state| try state.getValue("current_justified_checkpoint", out),
         };
     }
 
@@ -478,7 +482,7 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn finalizedCheckpoint(self: *AnyBeaconState, out: *ct.phase0.Checkpoint.Type) !void {
         return switch (self.*) {
-            inline else => |state| try state.getValue(undefined, "finalized_checkpoint", out),
+            inline else => |state| try state.getValue("finalized_checkpoint", out),
         };
     }
 
@@ -503,28 +507,28 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn currentSyncCommittee(self: *AnyBeaconState) !*ct.altair.SyncCommittee.TreeView {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.get("current_sync_committee"),
         };
     }
 
     pub fn setCurrentSyncCommittee(self: *AnyBeaconState, sync_committee: *const ct.altair.SyncCommittee.Type) !void {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.setValue("current_sync_committee", sync_committee),
         };
     }
 
     pub fn nextSyncCommittee(self: *AnyBeaconState) !*ct.altair.SyncCommittee.TreeView {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.get("next_sync_committee"),
         };
     }
 
     pub fn setNextSyncCommittee(self: *AnyBeaconState, sync_committee: *const ct.altair.SyncCommittee.Type) !void {
         return switch (self.*) {
-            .phase0 => error.InvalidAtFork,
+            .phase0, .izar => error.InvalidAtFork,
             inline else => |state| try state.setValue("next_sync_committee", sync_committee),
         };
     }
@@ -534,23 +538,23 @@ pub const AnyBeaconState = union(ForkSeq) {
             .phase0, .altair, .gloas, .heze, .izar => error.InvalidAtFork,
             .bellatrix => |state| {
                 out.* = .{ .bellatrix = ct.bellatrix.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.bellatrix);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.bellatrix);
             },
             .capella => |state| {
                 out.* = .{ .capella = ct.capella.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.capella);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.capella);
             },
             .deneb => |state| {
                 out.* = .{ .deneb = ct.deneb.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.deneb);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.deneb);
             },
             .electra => |state| {
                 out.* = .{ .deneb = ct.deneb.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.deneb);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.deneb);
             },
             .fulu => |state| {
                 out.* = .{ .deneb = ct.deneb.ExecutionPayloadHeader.default_value };
-                try state.getValue(allocator, "latest_execution_payload_header", &out.deneb);
+                try state.getValueAlloc(allocator, "latest_execution_payload_header", &out.deneb);
             },
         };
     }
@@ -564,6 +568,10 @@ pub const AnyBeaconState = union(ForkSeq) {
 
     pub fn pendingDeposits(self: *AnyBeaconState) !AnyStateList("pending_deposits") {
         return self.getListField("pending_deposits");
+    }
+
+    pub fn pendingValidatorDeposits(self: *AnyBeaconState) !AnyStateList("pending_validator_deposits") {
+        return self.getListField("pending_validator_deposits");
     }
 
     pub fn pendingPartialWithdrawals(self: *AnyBeaconState) !AnyStateList("pending_partial_withdrawals") {

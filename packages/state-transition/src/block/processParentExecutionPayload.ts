@@ -1,4 +1,4 @@
-import {ForkPostGloas, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
+import {ForkPostGloas, ForkPreIzar, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} from "@lodestar/params";
 import {BeaconBlock, ExecutionRequests, isHezeExecutionRequests, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {CachedBeaconStateHeze, CachedBeaconStatePostGloas} from "../types.js";
@@ -19,7 +19,7 @@ import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
  */
 export function processParentExecutionPayload(
   state: CachedBeaconStatePostGloas,
-  block: BeaconBlock<ForkPostGloas>
+  block: BeaconBlock<ForkPostGloas & ForkPreIzar>
 ): void {
   const bid = block.body.signedExecutionPayloadBid.message;
   const parentBid = state.latestExecutionPayloadBid;
@@ -72,7 +72,7 @@ export function processParentExecutionPayload(
  */
 export function applyParentExecutionPayload(
   state: CachedBeaconStatePostGloas,
-  requests: ExecutionRequests<ForkPostGloas>
+  requests: ExecutionRequests<ForkPostGloas & ForkPreIzar>
 ): void {
   const fork = state.config.getForkSeq(state.slot);
   const parentBid = state.latestExecutionPayloadBid;
@@ -154,7 +154,7 @@ function settleBuilderPayment(state: CachedBeaconStatePostGloas, paymentIndex: n
   state.builderPendingPayments.set(paymentIndex, ssz.gloas.BuilderPendingPayment.defaultViewDU());
 }
 
-function assertEmptyExecutionRequests(requests: ExecutionRequests<ForkPostGloas>): void {
+function assertEmptyExecutionRequests(requests: ExecutionRequests<ForkPostGloas & ForkPreIzar>): void {
   if (
     requests.deposits.length !== 0 ||
     requests.withdrawals.length !== 0 ||

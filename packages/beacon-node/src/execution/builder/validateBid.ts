@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ProtoBlock} from "@lodestar/fork-choice";
-import {ForkPostGloas, MAX_EXECUTION_PAYMENT, PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
+import {ForkPostGloas, ForkPreIzar, MAX_EXECUTION_PAYMENT, PAYLOAD_BUILDER_VERSION} from "@lodestar/params";
 import {
   computeEpochAtSlot,
   createSingleSignatureSetFromComponents,
@@ -37,7 +37,7 @@ export async function validateBuilderApiExecutionPayloadBid(
     parentBlockHash: RootHex;
     parentBlockRoot: RootHex;
     entry: routes.validator.BuilderEntry;
-    getParentExecutionRequests: () => Promise<ExecutionRequests<ForkPostGloas>>;
+    getParentExecutionRequests: () => Promise<ExecutionRequests<ForkPostGloas & ForkPreIzar>>;
   }
 ): Promise<void> {
   const bid = signedExecutionPayloadBid.message;

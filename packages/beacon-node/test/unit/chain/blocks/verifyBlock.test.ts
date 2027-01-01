@@ -1,13 +1,12 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
-import {BitArray} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ExecutionStatus} from "@lodestar/fork-choice";
 import {ForkName} from "@lodestar/params";
-import {DataAvailabilityStatus, EpochShuffling, IBeaconStateView} from "@lodestar/state-transition";
+import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {BlockInputNoData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
+import {BlockInputNoData, BlockInputPreData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js";
 import {PayloadEnvelopeInput} from "../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
@@ -15,7 +14,9 @@ import {verifyBlocksInEpoch} from "../../../../src/chain/blocks/verifyBlock.js";
 import {verifyBlocksExecutionPayload} from "../../../../src/chain/blocks/verifyBlocksExecutionPayloads.js";
 import {verifyBlocksSignatures} from "../../../../src/chain/blocks/verifyBlocksSignatures.js";
 import {verifyBlocksStateTransitionOnly} from "../../../../src/chain/blocks/verifyBlocksStateTransitionOnly.js";
+import {BlockError, BlockErrorCode} from "../../../../src/chain/errors/index.js";
 import {SeenBlockProposers} from "../../../../src/chain/seenCache/seenBlockProposers.js";
+import {QueueError, QueueErrorCode} from "../../../../src/util/queue/index.js";
 import {getMockedBeaconChain} from "../../../mocks/mockedBeaconChain.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
 
@@ -26,6 +27,60 @@ vi.mock("../../../../src/chain/blocks/verifyBlocksStateTransitionOnly.js");
 describe("chain / blocks / verifyBlocksInEpoch", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("checks even later Gloas blocks of a segment for attester slashings before BLS verification", async () => {
+    const config = createChainForkConfig({
+      ...configDef,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      ATTESTER_SLASHINGS_DISABLED_EPOCH: 0,
+    });
+    const chain = getMockedBeaconChain({config});
+    chain.opts.rejectAttesterSlashings = true;
+    const blocks = [1, 2].map((slot) => {
+      const block = ssz.gloas.SignedBeaconBlock.defaultValue();
+      block.message.slot = slot;
+      if (slot === 2) {
+        block.message.body.attesterSlashings = [ssz.gloas.AttesterSlashing.defaultValue()];
+      }
+      return BlockInputNoData.createFromBlock({
+        block,
+        blockRootHex: toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(block.message)),
+        forkName: ForkName.gloas,
+        daOutOfRange: false,
+        source: BlockInputSource.byRange,
+        seenTimestampSec: 0,
+      });
+    });
+    await expect(
+      verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), blocks, null, {})
+    ).rejects.toMatchObject({
+      type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED},
+      signedBlock: blocks[1].getBlock(),
+    });
+    expect(chain.regen.getPreState).not.toHaveBeenCalled();
+    expect(verifyBlocksSignatures).not.toHaveBeenCalled();
+  });
+
+  it("does not reject attester slashings before Gloas", async () => {
+    const chain = getMockedBeaconChain();
+    chain.opts.rejectAttesterSlashings = true;
+    const block = ssz.electra.SignedBeaconBlock.defaultValue();
+    block.message.slot = 1;
+    block.message.body.attesterSlashings = [ssz.electra.AttesterSlashing.defaultValue()];
+    const blockInput = BlockInputPreData.createFromBlock({
+      block,
+      blockRootHex: toRootHex(ssz.electra.BeaconBlock.hashTreeRoot(block.message)),
+      forkName: ForkName.electra,
+      daOutOfRange: true,
+      source: BlockInputSource.byRange,
+      seenTimestampSec: 0,
+    });
+    await expect(
+      verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), [blockInput], null, {})
+    ).rejects.not.toMatchObject({type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED}});
+    expect(chain.regen.getPreState).toHaveBeenCalled();
   });
 
   it.each([
@@ -55,17 +110,6 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     block.message.body.signedExecutionPayloadBid.message.blobKzgCommitments = Array.from({length: blobCount}, () =>
       Buffer.alloc(48, 0x77)
     );
-    const attestation = ssz.gloas.Attestation.defaultValue();
-    attestation.committeeBits.set(0, true);
-    attestation.aggregationBits = BitArray.fromBoolArray([true, false, true]);
-    block.message.body.attestations = [attestation];
-    const shuffling: EpochShuffling = {
-      epoch: 0,
-      activeIndices: Uint32Array.from([10, 20, 30]),
-      shuffling: Uint32Array.from([30, 20, 10]),
-      committees: [[Uint32Array.from([30, 20, 10])]],
-      committeesPerSlot: 1,
-    };
     const blockRoot = ssz.gloas.BeaconBlock.hashTreeRoot(block.message);
     const blockRootHex = toRootHex(blockRoot);
     const blockInput = BlockInputNoData.createFromBlock({
@@ -109,8 +153,6 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
     const preState = {
       slot: 0,
       isStateValidatorsNodesPopulated: () => true,
-      getShufflingDecisionRoot: () => toRootHex(Buffer.alloc(32)),
-      getShufflingAtEpoch: () => shuffling,
     } as unknown as IBeaconStateView;
     chain.regen.getPreState.mockResolvedValue(preState);
     Object.defineProperty(chain, "seenBlockProposers", {value: new SeenBlockProposers()});
@@ -124,7 +166,8 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
       proposerBalanceDeltas: [0],
       verifyStateTime: 0,
     });
-    vi.mocked(verifyBlocksSignatures).mockResolvedValue({verifySignaturesTime: 0});
+    const indexedAttestationsByBlock = [[ssz.gloas.IndexedAttestation.defaultValue()]];
+    vi.mocked(verifyBlocksSignatures).mockResolvedValue({verifySignaturesTime: 0, indexedAttestationsByBlock});
 
     const result = await verifyBlocksInEpoch.call(
       chain,
@@ -134,14 +177,85 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
       {verifyOnly: true}
     );
 
-    expect(result.indexedAttestationsByBlock).toEqual([
-      [{data: attestation.data, signature: attestation.signature, attestingIndices: [30, 10]}],
-    ]);
+    expect(result.indexedAttestationsByBlock).toBe(indexedAttestationsByBlock);
     expect(chain.shufflingCache.processState).not.toHaveBeenCalled();
     expect(chain.shufflingCache.getIndexedAttestation).not.toHaveBeenCalled();
     expect(result.blockDAStatuses).toEqual([DataAvailabilityStatus.NotRequired]);
     expect(result.payloadDAStatuses).toEqual(
       new Map(expectedPayloadDA === undefined ? [] : [[block.message.slot, expectedPayloadDA]])
     );
+  });
+
+  describe("block for which the signature sets cannot be built", () => {
+    const signaturesError = new Error("cannot build signature sets");
+
+    beforeEach(() => {
+      vi.mocked(verifyBlocksSignatures).mockRejectedValue(signaturesError);
+    });
+
+    /** The attestation of the block refers to an unknown committee */
+    function verifyBlock(): Promise<unknown> {
+      const chain = getMockedBeaconChain();
+      const block = ssz.electra.SignedBeaconBlock.defaultValue();
+      block.message.slot = 1;
+      const attestation = ssz.electra.Attestation.defaultValue();
+      attestation.committeeBits.set(0, true);
+      block.message.body.attestations = [attestation];
+      const blockInput = BlockInputPreData.createFromBlock({
+        block,
+        blockRootHex: toRootHex(ssz.electra.BeaconBlock.hashTreeRoot(block.message)),
+        forkName: ForkName.electra,
+        daOutOfRange: true,
+        source: BlockInputSource.byRoot,
+        seenTimestampSec: 0,
+      });
+      chain.regen.getPreState.mockResolvedValue({
+        slot: 0,
+        isStateValidatorsNodesPopulated: () => true,
+        getShufflingDecisionRoot: () => toRootHex(Buffer.alloc(32)),
+        getShufflingAtEpoch: () => ({committees: [[]], committeesPerSlot: 0}),
+      } as unknown as IBeaconStateView);
+      return verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), [blockInput], null, {
+        skipVerifyExecutionPayload: true,
+      });
+    }
+
+    it.each([
+      {name: "verifying the signatures throws a generic error", useActual: false},
+      {name: "an attestation refers to an unknown committee", useActual: true},
+    ])("reports the state transition error if $name", async ({useActual}) => {
+      if (useActual) {
+        const actual = await vi.importActual<typeof import("../../../../src/chain/blocks/verifyBlocksSignatures.js")>(
+          "../../../../src/chain/blocks/verifyBlocksSignatures.js"
+        );
+        vi.mocked(verifyBlocksSignatures).mockImplementation(actual.verifyBlocksSignatures);
+      }
+      const stateTransitionError = new BlockError(ssz.electra.SignedBeaconBlock.defaultValue(), {
+        code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR,
+        blockRoot: "0x1234",
+        error: new Error("invalid operation"),
+      });
+      vi.mocked(verifyBlocksStateTransitionOnly).mockImplementation(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        throw stateTransitionError;
+      });
+      await expect(verifyBlock()).rejects.toBe(stateTransitionError);
+    });
+
+    it("does not wait for the state transition if the verifier is closing", async () => {
+      vi.mocked(verifyBlocksStateTransitionOnly).mockReturnValue(new Promise(() => {}));
+      const aborted = new QueueError({code: QueueErrorCode.QUEUE_ABORTED});
+      vi.mocked(verifyBlocksSignatures).mockRejectedValue(aborted);
+      await expect(verifyBlock()).rejects.toBe(aborted);
+    });
+
+    it("does not blame the block if the state transition succeeds", async () => {
+      vi.mocked(verifyBlocksStateTransitionOnly).mockResolvedValue({
+        postStates: [],
+        proposerBalanceDeltas: [],
+        verifyStateTime: 0,
+      });
+      await expect(verifyBlock()).rejects.toBe(signaturesError);
+    });
   });
 });

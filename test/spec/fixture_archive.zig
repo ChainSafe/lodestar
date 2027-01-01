@@ -35,10 +35,10 @@ pub fn fetch(allocator: Allocator, io: std.Io, url: []const u8, sha256: []const 
         else => return err,
     }
 
-    var parent = try cwd.createDirPathOpen(io, std.fs.path.dirname(out_dir) orelse ".", .{});
+    var parent = try cwd.createDirPathOpen(io, std.Io.Dir.path.dirname(out_dir) orelse ".", .{});
     defer parent.close(io);
-    const final_name = std.fs.path.basename(out_dir);
-    const staging_name = try std.fmt.allocPrint(allocator, "{s}.extracting", .{final_name});
+    const final_name = std.Io.Dir.path.basename(out_dir);
+    const staging_name = try allocator.print("{s}.extracting", .{final_name});
     defer allocator.free(staging_name);
 
     var attempt: usize = 1;

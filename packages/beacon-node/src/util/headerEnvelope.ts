@@ -1,4 +1,4 @@
-import {ForkPostGloas} from "@lodestar/params";
+import {ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {
   ExecutionPayloadEnvelope,
   ExecutionPayloadHeaderEnvelope,
@@ -25,7 +25,7 @@ export type ExecutionPayloadBodyField = keyof ExecutionPayloadBodies;
 const {transactions, withdrawals, blockAccessList} = ssz.gloas.ExecutionPayload.fields;
 
 /** Replace the three body lists by their roots; hashes to the same root as the full envelope */
-export function toHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
+export function toHeaderEnvelope<F extends ForkPostGloas & ForkPreIzar = ForkPostGloas & ForkPreIzar>(
   envelope: ExecutionPayloadEnvelope<F>
 ): ExecutionPayloadHeaderEnvelope<F> {
   const {payload, ...envelopeFields} = envelope;
@@ -41,7 +41,7 @@ export function toHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
   };
 }
 
-export function toSignedHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
+export function toSignedHeaderEnvelope<F extends ForkPostGloas & ForkPreIzar = ForkPostGloas & ForkPreIzar>(
   envelope: SignedExecutionPayloadEnvelope<F>
 ): SignedExecutionPayloadHeaderEnvelope<F> {
   return {message: toHeaderEnvelope(envelope.message), signature: envelope.signature};
@@ -51,7 +51,7 @@ export function toSignedHeaderEnvelope<F extends ForkPostGloas = ForkPostGloas>(
  * Rebuild the full signed envelope from header envelope + EL bodies, each body verified against its stored
  * root. Throws {@link EnvelopeReconstructionError} BODY_ROOT_MISMATCH naming the first body that differs.
  */
-export function signedHeaderEnvelopeToFull<F extends ForkPostGloas = ForkPostGloas>(
+export function signedHeaderEnvelopeToFull<F extends ForkPostGloas & ForkPreIzar = ForkPostGloas & ForkPreIzar>(
   headerEnvelope: SignedExecutionPayloadHeaderEnvelope<F>,
   bodies: ExecutionPayloadBodies
 ): SignedExecutionPayloadEnvelope<F> {

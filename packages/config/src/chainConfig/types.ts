@@ -57,6 +57,8 @@ export type ChainConfig = {
   // IZAR
   IZAR_FORK_VERSION: Uint8Array;
   IZAR_FORK_EPOCH: number;
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: number;
 
   // Time parameters
   /** @deprecated Use `SLOT_DURATION_MS` instead. */
@@ -65,6 +67,12 @@ export type ChainConfig = {
   SECONDS_PER_ETH1_BLOCK: number;
   MIN_VALIDATOR_WITHDRAWABILITY_DELAY: number;
   MIN_BUILDER_WITHDRAWABILITY_DELAY: number;
+  // Izar
+  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: number;
+  CORE_SIZE: number;
+  ORBIT_SIZE: number;
+  ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: number;
+  CORE_ENTRY_CHURN_LIMIT_QUOTIENT: number;
   SHARD_COMMITTEE_PERIOD: number;
   ETH1_FOLLOW_DISTANCE: number;
   PROPOSER_REORG_CUTOFF_BPS: number;
@@ -115,6 +123,8 @@ export type ChainConfig = {
   MESSAGE_DOMAIN_INVALID_SNAPPY: Uint8Array;
   MESSAGE_DOMAIN_VALID_SNAPPY: Uint8Array;
   SUBNETS_PER_NODE: number;
+  ATTESTATION_SUBNET_COUNT_IZAR: number;
+  SUBNETS_PER_NODE_IZAR: number;
   MAX_REQUEST_BLOCKS_DENEB: number;
   MIN_EPOCHS_FOR_BLOB_SIDECARS_REQUESTS: number;
   MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: number;
@@ -191,6 +201,8 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   // IZAR
   IZAR_FORK_VERSION: "bytes",
   IZAR_FORK_EPOCH: "number",
+  // EIP-8560
+  ATTESTER_SLASHINGS_DISABLED_EPOCH: "number",
 
   // Time parameters
   SECONDS_PER_SLOT: "number",
@@ -198,6 +210,12 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   SECONDS_PER_ETH1_BLOCK: "number",
   MIN_VALIDATOR_WITHDRAWABILITY_DELAY: "number",
   MIN_BUILDER_WITHDRAWABILITY_DELAY: "number",
+  // Izar
+  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: "number",
+  CORE_SIZE: "number",
+  ORBIT_SIZE: "number",
+  ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: "number",
+  CORE_ENTRY_CHURN_LIMIT_QUOTIENT: "number",
   SHARD_COMMITTEE_PERIOD: "number",
   ETH1_FOLLOW_DISTANCE: "number",
   PROPOSER_REORG_CUTOFF_BPS: "number",
@@ -248,6 +266,8 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   MESSAGE_DOMAIN_INVALID_SNAPPY: "bytes",
   MESSAGE_DOMAIN_VALID_SNAPPY: "bytes",
   SUBNETS_PER_NODE: "number",
+  ATTESTATION_SUBNET_COUNT_IZAR: "number",
+  SUBNETS_PER_NODE_IZAR: "number",
   MAX_REQUEST_BLOCKS_DENEB: "number",
   MIN_EPOCHS_FOR_BLOB_SIDECARS_REQUESTS: "number",
   MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS: "number",
