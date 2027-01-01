@@ -2,7 +2,7 @@ import {generateKeyPair} from "@libp2p/crypto/keys";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
-import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
+import {ExecutionStatus, ForkChoiceSnapshot, ProtoBlock} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {SecretKey} from "@lodestar/native/blst";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
@@ -91,7 +91,8 @@ describe("chain restored from a persisted fork choice", () => {
 
   /** Import a block at each slot, shut down, and restore the chain from disk */
   async function restartAfter(
-    slots: number[]
+    slots: number[],
+    editSnapshot?: (snapshot: ForkChoiceSnapshot) => void
   ): Promise<{chain: BeaconChain; roots: Map<number, string>; clock: ClockStopped}> {
     const genesisState = generateState({slot: 0}, chainConfig, true);
     genesisState.genesisTime = 0;
@@ -151,6 +152,7 @@ describe("chain restored from a persisted fork choice", () => {
       metrics: null,
     });
     expect(restored?.head.blockRoot).toBe(roots.get(headSlot));
+    if (restored) editSnapshot?.(restored.snapshot);
 
     const restarted = await createChain(config, anchorState, clock, restored);
     await restarted.init();
@@ -193,35 +195,42 @@ describe("chain restored from a persisted fork choice", () => {
     });
   }
 
-  it("only persists a restored fork choice again once the execution engine validated a new head", async () => {
+  it("only persists a restored fork choice again once new votes advanced finality", async () => {
     const headSlot = 2;
-    const {chain, clock} = await restartAfter([1, headSlot]);
+    const pulledUpEpoch = 1;
+    const {chain, clock} = await restartAfter([1, headSlot], (snapshot) => {
+      // Finalized by votes the last run already had, the next epoch realizes it without any new one
+      snapshot.unrealizedFinalized = {...snapshot.unrealizedFinalized, epoch: pulledUpEpoch};
+    });
     const store = new ForkChoiceSnapshotStore(dataDir);
-    const nextSlot = (): boolean => clock.emit(ClockEvent.slot, headSlot + 1);
-    clock.setSlot(headSlot + 1);
+    const readSnapshots = async (): Promise<unknown[]> => (await store.readAll()).snapshots;
+    const finalized = chain.forkChoice.getFinalizedCheckpoint();
+    const getFinalized = vi.spyOn(chain.forkChoice, "getFinalizedCheckpoint");
+    const setHeadStatus = (executionStatus: ExecutionStatus): ProtoBlock =>
+      Object.assign(chain.forkChoice.getHead(), {executionStatus}) as ProtoBlock;
     try {
-      nextSlot();
-      await chain.persistToDisk();
-      expect((await store.readAll()).snapshots, "persisted without a new head").toEqual([]);
-
+      clock.setSlot(headSlot + 1);
+      clock.emit(ClockEvent.slot, headSlot + 1);
       await chain.processBlock(buildBlockInput(chain.config, chain.getHeadState(), headSlot + 1));
-      const setHeadStatus = (executionStatus: ExecutionStatus): ProtoBlock =>
-        Object.assign(chain.forkChoice.getHead(), {executionStatus}) as ProtoBlock;
-      setHeadStatus(ExecutionStatus.Syncing);
-      const persist = vi.spyOn(chain, "persistForkChoice");
-      nextSlot();
-      expect(persist).not.toHaveBeenCalled();
+      expect(chain.forkChoice.getHead().slot).toBe(headSlot + 1);
+      setHeadStatus(ExecutionStatus.Valid);
       await chain.persistToDisk();
-      expect((await store.readAll()).snapshots, "persisted an unvalidated head").toEqual([]);
+      expect(await readSnapshots(), "persisted a new head without finality").toEqual([]);
+
+      getFinalized.mockReturnValue({...finalized, epoch: pulledUpEpoch});
+      await chain.persistToDisk();
+      expect(await readSnapshots(), "persisted after finality without new votes").toEqual([]);
+
+      getFinalized.mockReturnValue({...finalized, epoch: pulledUpEpoch + 1});
+      setHeadStatus(ExecutionStatus.Syncing);
+      await chain.persistToDisk();
+      expect(await readSnapshots(), "persisted an unvalidated head").toEqual([]);
 
       setHeadStatus(ExecutionStatus.Valid);
-      persist.mockClear();
-      nextSlot();
-      nextSlot();
-      expect(persist).toHaveBeenCalledTimes(1);
-      await persist.mock.results[0].value;
-      expect((await store.readAll()).snapshots).toHaveLength(1);
+      await chain.persistToDisk();
+      expect(await readSnapshots()).toHaveLength(1);
     } finally {
+      getFinalized.mockRestore();
       await chain.close();
     }
   });

@@ -89,8 +89,8 @@ class RestoreRejected extends Error {
  * Load the newest persisted fork choice that is consistent with the DB and the anchor state. Returns null, after
  * logging why, when none is usable, so the node starts from the anchor state as without persistence.
  *
- * Each one is used once. They are removed first, and the chain persists again once it advances past the restored fork
- * choice, so a start that crashes or gets stuck before that is followed by one from the anchor state.
+ * Each one is used once. They are removed first, and the chain persists again once new votes advance finality past the
+ * restored fork choice, so a start that crashes or gets stuck before that is followed by one from the anchor state.
  */
 export async function loadPersistedForkChoice(
   modules: LoadModules & {metrics: Metrics | null}
