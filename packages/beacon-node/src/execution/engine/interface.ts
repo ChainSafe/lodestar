@@ -1,12 +1,14 @@
 import {routes} from "@lodestar/api";
 import {
   BUILDER_DEPOSIT_REQUEST_TYPE,
+  BUILDER_DEPOSIT_REQUEST_TYPE_IZAR,
   BUILDER_EXIT_REQUEST_TYPE,
   BUILDER_PQ_REGISTRATION_REQUEST_TYPE,
   CONSOLIDATION_REQUEST_TYPE,
   DEPOSIT_REQUEST_TYPE,
   ForkName,
   ForkPostFulu,
+  VALIDATOR_DEPOSIT_REQUEST_TYPE,
   VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE,
   WITHDRAWAL_REQUEST_TYPE,
 } from "@lodestar/params";
@@ -70,7 +72,9 @@ export type ExecutionRequestType =
   | typeof BUILDER_DEPOSIT_REQUEST_TYPE
   | typeof BUILDER_EXIT_REQUEST_TYPE
   | typeof VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE
-  | typeof BUILDER_PQ_REGISTRATION_REQUEST_TYPE;
+  | typeof BUILDER_PQ_REGISTRATION_REQUEST_TYPE
+  | typeof VALIDATOR_DEPOSIT_REQUEST_TYPE
+  | typeof BUILDER_DEPOSIT_REQUEST_TYPE_IZAR;
 
 export function isExecutionRequestType(type: number): type is ExecutionRequestType {
   return (
@@ -80,7 +84,9 @@ export function isExecutionRequestType(type: number): type is ExecutionRequestTy
     type === BUILDER_DEPOSIT_REQUEST_TYPE ||
     type === BUILDER_EXIT_REQUEST_TYPE ||
     type === VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE ||
-    type === BUILDER_PQ_REGISTRATION_REQUEST_TYPE
+    type === BUILDER_PQ_REGISTRATION_REQUEST_TYPE ||
+    type === VALIDATOR_DEPOSIT_REQUEST_TYPE ||
+    type === BUILDER_DEPOSIT_REQUEST_TYPE_IZAR
   );
 }
 

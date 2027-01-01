@@ -15,7 +15,9 @@ const bodiesOf = payloadBodiesOf;
 function persistedHeaderEnvelope(
   envelope: gloas.SignedExecutionPayloadEnvelope
 ): ReturnType<typeof ssz.gloas.SignedExecutionPayloadHeaderEnvelope.deserialize> {
-  const bytes = ssz.gloas.SignedExecutionPayloadHeaderEnvelope.serialize(toSignedHeaderEnvelope(envelope));
+  const bytes = ssz.gloas.SignedExecutionPayloadHeaderEnvelope.serialize(
+    toSignedHeaderEnvelope<ForkName.gloas>(envelope)
+  );
   return ssz.gloas.SignedExecutionPayloadHeaderEnvelope.deserialize(bytes);
 }
 
@@ -36,7 +38,7 @@ describe("headerEnvelope", () => {
 
   it("hashes to the same root as the full envelope, payload and message", () => {
     const envelope = generateSignedExecutionPayloadEnvelope(8);
-    const headerEnvelope = toSignedHeaderEnvelope(envelope);
+    const headerEnvelope = toSignedHeaderEnvelope<ForkName.gloas>(envelope);
     expect(
       ssz.gloas.ExecutionPayloadHeaderEnvelope.fields.payloadHeader.hashTreeRoot(headerEnvelope.message.payloadHeader)
     ).toEqual(ssz.gloas.ExecutionPayload.hashTreeRoot(envelope.message.payload));
@@ -48,7 +50,7 @@ describe("headerEnvelope", () => {
   it("stores the three body roots and drops the bodies", () => {
     const envelope = generateSignedExecutionPayloadEnvelope(8);
     const p = envelope.message.payload;
-    const headerEnvelope = toSignedHeaderEnvelope(envelope);
+    const headerEnvelope = toSignedHeaderEnvelope<ForkName.gloas>(envelope);
     const fields = ssz.gloas.ExecutionPayload.fields;
     expect(headerEnvelope.message.payloadHeader.transactionsRoot).toEqual(
       fields.transactions.hashTreeRoot(p.transactions)
@@ -72,7 +74,7 @@ describe("headerEnvelope", () => {
 
     const full = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope).length;
     const headerEnvelope = ssz.gloas.SignedExecutionPayloadHeaderEnvelope.serialize(
-      toSignedHeaderEnvelope(envelope)
+      toSignedHeaderEnvelope<ForkName.gloas>(envelope)
     ).length;
 
     expect(headerEnvelope).toBeLessThan(1500);
@@ -82,7 +84,9 @@ describe("headerEnvelope", () => {
   it("full and header envelopes both start with 0x64, so the 0x00 archive prefix is unambiguous", () => {
     const full = generateSignedExecutionPayloadEnvelope(8);
     expect(ssz.gloas.SignedExecutionPayloadEnvelope.serialize(full)[0]).toBe(0x64);
-    expect(ssz.gloas.SignedExecutionPayloadHeaderEnvelope.serialize(toSignedHeaderEnvelope(full))[0]).toBe(0x64);
+    expect(
+      ssz.gloas.SignedExecutionPayloadHeaderEnvelope.serialize(toSignedHeaderEnvelope<ForkName.gloas>(full))[0]
+    ).toBe(0x64);
   });
 
   it("archive framing round-trips: raw full bytes stay full, prefixed header decodes to the header envelope", () => {
@@ -90,14 +94,15 @@ describe("headerEnvelope", () => {
     const fullBytes = ssz.gloas.SignedExecutionPayloadEnvelope.serialize(full);
     expect(decodeArchivedEnvelope(fullBytes).envelopeBytes).toBe(fullBytes);
 
-    const headerEnvelope = toSignedHeaderEnvelope(full);
-    const decoded = decodeArchivedEnvelope(encodeArchivedHeaderEnvelope(headerEnvelope)).headerEnvelope;
+    const headerEnvelope = toSignedHeaderEnvelope<ForkName.gloas>(full);
+    const decoded = decodeArchivedEnvelope(encodeArchivedHeaderEnvelope(headerEnvelope))
+      .headerEnvelope as gloas.SignedExecutionPayloadHeaderEnvelope;
     if (decoded === undefined) throw Error("expected a header entry");
     expect(ssz.gloas.SignedExecutionPayloadHeaderEnvelope.equals(decoded, headerEnvelope)).toBe(true);
   });
 
   it("header envelope round-trips through bytes", () => {
-    const headerEnvelope = toSignedHeaderEnvelope(generateSignedExecutionPayloadEnvelope(8));
+    const headerEnvelope = toSignedHeaderEnvelope<ForkName.gloas>(generateSignedExecutionPayloadEnvelope(8));
     const bytes = ssz.gloas.SignedExecutionPayloadHeaderEnvelope.serialize(headerEnvelope);
     const decoded = ssz.gloas.SignedExecutionPayloadHeaderEnvelope.deserialize(bytes);
     expect(ssz.gloas.SignedExecutionPayloadHeaderEnvelope.equals(headerEnvelope, decoded)).toBe(true);
@@ -105,13 +110,13 @@ describe("headerEnvelope", () => {
 
   it("header envelope + bodies reconstruct the original byte-identically", () => {
     const envelope = generateSignedExecutionPayloadEnvelope(8);
-    const rebuilt = signedHeaderEnvelopeToFull(persistedHeaderEnvelope(envelope), bodiesOf(envelope));
+    const rebuilt = signedHeaderEnvelopeToFull<ForkName.gloas>(persistedHeaderEnvelope(envelope), bodiesOf(envelope));
     expect(ssz.gloas.SignedExecutionPayloadEnvelope.equals(rebuilt, envelope)).toBe(true);
   });
 
   it("reconstructs an empty-body envelope byte-identically", () => {
     const envelope = ssz.gloas.SignedExecutionPayloadEnvelope.defaultValue(); // empty tx/withdrawals/BAL
-    const rebuilt = signedHeaderEnvelopeToFull(persistedHeaderEnvelope(envelope), bodiesOf(envelope));
+    const rebuilt = signedHeaderEnvelopeToFull<ForkName.gloas>(persistedHeaderEnvelope(envelope), bodiesOf(envelope));
     expect(ssz.gloas.SignedExecutionPayloadEnvelope.equals(rebuilt, envelope)).toBe(true);
   });
 
@@ -123,7 +128,10 @@ describe("headerEnvelope", () => {
     const envelope = generateSignedExecutionPayloadEnvelope(8);
     let err: unknown = null;
     try {
-      signedHeaderEnvelopeToFull(persistedHeaderEnvelope(envelope), {...bodiesOf(envelope), ...override});
+      signedHeaderEnvelopeToFull<ForkName.gloas>(persistedHeaderEnvelope(envelope), {
+        ...bodiesOf(envelope),
+        ...override,
+      });
     } catch (e) {
       err = e;
     }

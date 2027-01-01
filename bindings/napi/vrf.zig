@@ -114,8 +114,7 @@ pub const VrfTree = struct {
 
     /// The tree of `seed` with `tree_root` from leanVRF's cache of it, `toCache`'s bytes, without
     /// hashing its slots. Throws `InvalidCache` unless the cache leads to `tree_root` and opens its
-    /// first and last slot, and `UnsupportedCacheHeight` for the cache of a range of at most
-    /// `2^18` or more than `2^20` slots.
+    /// first and last slot.
     pub fn fromCache(seed: js.Uint8Array, tree_root: js.Uint8Array, cache: js.Uint8Array) !VrfTree {
         var tree_seed = try fixed(SEED_SIZE, seed, error.InvalidSeedLength);
         defer std.crypto.secureZero(u8, &tree_seed);
@@ -128,7 +127,7 @@ pub const VrfTree = struct {
     }
 
     /// leanVRF's cache of the tree, which `fromCache` loads it from. It holds no secret. Throws
-    /// `UnsupportedCacheHeight` for a tree over at most `2^18` or more than `2^20` slots.
+    /// `UnsupportedCacheHeight` for a tree over at most `2^18` slots.
     pub fn toCache(self: *const VrfTree) !js.Uint8Array {
         const tree = try self.loaded();
         const out = try js.Uint8Array.alloc(tree.cacheLen());

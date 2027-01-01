@@ -150,7 +150,7 @@ describe("Orbit beacon node events", () => {
     proposal?.setProposer(capState);
     const build = proposal?.build();
     const packing = proposal?.startPacking();
-    pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, capState, [], packing?.budget);
+    pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, capState, packing?.budget);
     packing?.finish(true);
     build?.close(root);
     const attempt = records.find((r) => r.event_name === OrbitEvent.proposalAttempt);
@@ -180,7 +180,7 @@ describe("Orbit beacon node events", () => {
     proposal?.setProposer(capState);
     const build = proposal?.build();
     const packing = proposal?.startPacking();
-    pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, capState, [], packing?.budget);
+    pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, capState, packing?.budget);
     packing?.finish(true);
     build?.close(root);
     const attempt = records.find((r) => r.event_name === OrbitEvent.proposalAttempt);
@@ -199,15 +199,12 @@ describe("Orbit beacon node events", () => {
       vote.attesterIndex = attesterIndex;
       pool.add(vote, root);
     }
-    const slashing = ssz.izar.AttesterSlashing.defaultValue();
-    slashing.attestation1.attestingIndices = [3, 4];
-    slashing.attestation2.attestingIndices = [4];
     const proposal = orbit.proposal(1, parentRoot, () => 6);
     proposal?.setProposer(state);
     const build = proposal?.build();
     const packing = proposal?.startPacking();
-    const packed = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, [slashing], packing?.budget);
-    expect(pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, [])).toEqual(packed);
+    const packed = pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, packing?.budget);
+    expect(pool.getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state)).toEqual(packed);
     packing?.finish(true);
     expect(packed[0].signature).toHaveLength(2);
     build?.close();
@@ -232,8 +229,8 @@ describe("Orbit beacon node events", () => {
         outcome: "completed",
         eligible: {scope: "snapshot", core: 1, orbit: 1},
         selected: {core: 1, orbit: 1},
-        ordinary_limit: MAX_ATTESTATION_SIGNATURES_PER_BLOCK - 3,
-        attester_slashing: {selected: 3, reserved: 3},
+        ordinary_limit: MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
+        attester_slashing: {selected: 0, reserved: 0},
       },
     });
     expect(toLogAttributes(records[1])).toMatchObject({
@@ -324,7 +321,7 @@ describe("Orbit beacon node events", () => {
     proposal?.setProposer(state);
     const engine = proposal?.build();
     const packing = proposal?.startPacking();
-    new IzarAttestationPool().getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, [], packing?.budget);
+    new IzarAttestationPool().getAttestationsForBlock({IZAR_FORK_EPOCH: 0}, forkChoice, state, packing?.budget);
     packing?.finish(true);
     const bid = proposal?.build();
     const unselected = proposal?.build();

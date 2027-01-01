@@ -2,16 +2,18 @@ import {BeaconConfig} from "@lodestar/config";
 import {ForkAll, ForkSeq} from "@lodestar/params";
 import {
   EpochShuffling,
+  G2_POINT_AT_INFINITY,
   IBeaconStateView,
   SyncCommitteeCacheEmpty,
+  computeEpochAtSlot,
+  getAttestingIndices,
   getBlockSignatureSets,
   isStatePostAltair,
 } from "@lodestar/state-transition";
-import {IndexedAttestation, SignedBeaconBlock} from "@lodestar/types";
-import {Logger} from "@lodestar/utils";
-import {Metrics} from "../../metrics/metrics.js";
+import {IndexedAttestation, SignedBeaconBlock, altair} from "@lodestar/types";
+import {byteArrayEquals} from "@lodestar/utils";
 import {nextEventLoop} from "../../util/eventLoop.js";
-import {IBlsVerifier} from "../bls/index.js";
+import type {BeaconChain} from "../chain.js";
 import {BlockError, BlockErrorCode} from "../errors/blockError.js";
 import {ImportBlockOpts} from "./types.js";
 
@@ -21,21 +23,46 @@ import {ImportBlockOpts} from "./types.js";
  * epoch as `preState0`. Otherwise the shufflings won't be correct.
  *
  * Since all data is known in advance all signatures are verified at once in parallel.
+ *
+ * Returns the indexed attestations of each block to avoid recomputing them during import.
  */
 export async function verifyBlocksSignatures(
-  config: BeaconConfig,
-  bls: IBlsVerifier,
-  logger: Logger,
-  metrics: Metrics | null,
+  chain: Pick<BeaconChain, "config" | "bls" | "logger" | "metrics" | "shufflingCache">,
   preState0: IBeaconStateView,
   blocks: SignedBeaconBlock<ForkAll>[],
-  indexedAttestationsByBlock: IndexedAttestation<ForkAll>[][],
-  attestationShufflingsByBlock: EpochShuffling[][],
   opts: ImportBlockOpts
-): Promise<{verifySignaturesTime: number}> {
+): Promise<{verifySignaturesTime: number; indexedAttestationsByBlock: IndexedAttestation<ForkAll>[][]}> {
+  const {config, bls, logger, metrics, shufflingCache} = chain;
+
+  // Import needs the indexed attestations as well, build them even if the signatures are not verified
+  const indexedAttestationsByBlock: IndexedAttestation<ForkAll>[][] = [];
+  const attestationShufflingsByBlock: EpochShuffling[][] = [];
+  for (const [i, block] of blocks.entries()) {
+    const fork = config.getForkSeq(block.message.slot);
+    attestationShufflingsByBlock[i] = block.message.body.attestations.map((attestation) => {
+      const attEpoch = computeEpochAtSlot(attestation.data.slot);
+      // calling getShufflingAtEpoch may take some time for NativeBeaconStateView
+      // we should have the shuffling inside ShufflingCache most of the time
+      return (
+        shufflingCache.getSync(attEpoch, preState0.getShufflingDecisionRoot(attEpoch)) ??
+        preState0.getShufflingAtEpoch(attEpoch)
+      );
+    });
+    // Unlike getIndexedAttestation, keep attestingIndices in committee order: sorting them dominates building
+    // these on mainnet blocks. See FullyVerifiedBlock.indexedAttestations.
+    indexedAttestationsByBlock[i] = block.message.body.attestations.map(
+      (attestation, j) =>
+        ({
+          attestingIndices: getAttestingIndices(attestationShufflingsByBlock[i][j], fork, attestation),
+          data: attestation.data,
+          signature: attestation.signature,
+        }) as IndexedAttestation<ForkAll>
+    );
+  }
+
   // Izar signatures are leanXMSS, which the native state transition verifies
   if (blocks.length > 0 && config.getForkSeq(blocks[0].message.slot) >= ForkSeq.izar) {
-    return {verifySignaturesTime: Date.now()};
+    return {verifySignaturesTime: Date.now(), indexedAttestationsByBlock};
   }
 
   const isValidPromises: Promise<boolean>[] = [];
@@ -48,6 +75,10 @@ export async function verifyBlocksSignatures(
   // verifyBlocksInEpoch() guarantees is in the same epoch as every block, so the proposer and attester shufflings
   // and the sync committee are the ones the blocks were signed under.
   for (const [i, block] of blocks.entries()) {
+    if (!opts.validSignatures && hasInvalidEmptySyncAggregate(config, block)) {
+      throw new BlockError(block, {code: BlockErrorCode.INVALID_SIGNATURE, state: preState0});
+    }
+
     // Use [i] to make clear that the index has to be correct to blame the right block below on BlockError()
     isValidPromises[i] = opts.validSignatures
       ? // Skip all signature verification
@@ -104,7 +135,22 @@ export async function verifyBlocksSignatures(
     });
   }
 
-  return {verifySignaturesTime};
+  return {verifySignaturesTime, indexedAttestationsByBlock};
+}
+
+/**
+ * The signature of a sync aggregate without participants must be infinity. `getBlockSignatureSets()` throws a generic
+ * error otherwise, and the state transition does not check it.
+ */
+function hasInvalidEmptySyncAggregate(config: BeaconConfig, block: SignedBeaconBlock<ForkAll>): boolean {
+  if (config.getForkSeq(block.message.slot) < ForkSeq.altair) {
+    return false;
+  }
+  const {syncCommitteeBits, syncCommitteeSignature} = (block as altair.SignedBeaconBlock).message.body.syncAggregate;
+  return (
+    syncCommitteeBits.uint8Array.every((byte) => byte === 0) &&
+    !byteArrayEquals(syncCommitteeSignature, G2_POINT_AT_INFINITY)
+  );
 }
 
 type AllValidRes = {allValid: true} | {allValid: false; index: number};

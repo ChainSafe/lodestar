@@ -17,6 +17,9 @@ import {ValidatorMonitor} from "../validatorMonitor.js";
 import {IBlockInput} from "./blockInput/index.js";
 import {ImportBlockOpts} from "./types.js";
 
+/** Depend on the memory available to this node, not on the block, so they must not mark the block as invalid */
+const NATIVE_ALLOCATION_ERRORS = new Set(["PoolExhausted", "OutOfMemory"]);
+
 /**
  * Verifies 1 or more blocks are fully valid running the full state transition; from a linear sequence of blocks.
  *
@@ -85,6 +88,9 @@ export async function verifyBlocksStateTransitionOnly(
       );
     } catch (e) {
       verification?.close("error", signatureStats, e);
+      if (NATIVE_ALLOCATION_ERRORS.has((e as {code?: string}).code ?? "")) {
+        throw e;
+      }
       throw new BlockError(block, {
         code: BlockErrorCode.PER_BLOCK_PROCESSING_ERROR,
         blockRoot: blocks[i].blockRootHex,

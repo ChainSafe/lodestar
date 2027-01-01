@@ -1,4 +1,4 @@
-import {ForkName} from "@lodestar/params";
+import {ForkAll, ForkName} from "@lodestar/params";
 import {SignedBeaconBlock} from "@lodestar/types";
 import {
   AddBlock,
@@ -29,7 +29,7 @@ export class MockBlockInput implements IBlockInput {
   blockRootHex: string;
   parentRootHex: string;
 
-  block?: SignedBeaconBlock;
+  block?: SignedBeaconBlock<ForkAll>;
   blockSource?: BlockInputSource;
   blockSeenTimestampSec?: number;
   blockPeerIdStr?: string;
@@ -60,7 +60,7 @@ export class MockBlockInput implements IBlockInput {
   hasBlock(): boolean {
     return !!this.block;
   }
-  getBlock(): SignedBeaconBlock {
+  getBlock(): SignedBeaconBlock<ForkAll> {
     // biome-ignore lint/style/noNonNullAssertion: test fixture
     return this.block!;
   }

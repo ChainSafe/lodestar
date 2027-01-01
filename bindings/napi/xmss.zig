@@ -1,7 +1,8 @@
 //! NAPI bindings for leanXMSS keys, signatures and their verification.
 //!
-//! Key generation, `sign` and `verifyBatch` run on the libuv pool: generating a key of `2^15`
-//! leaves takes seconds, and a signature recomputes a subtree of 1024 one-time keys.
+//! Key generation, `sign` and `verifyBatch` run on the libuv pool: generating a key hashes all of
+//! its leaves, on up to one thread per CPU, and the first signature in a subtree of `2^13` leaves
+//! hashes that subtree.
 const std = @import("std");
 const zapi = @import("zapi:zapi");
 const js = zapi.js;
@@ -278,15 +279,21 @@ pub const PqRole = enum(u32) {
     builder = @backingInt(xmss.erc8517.Role.builder),
 };
 
-/// The ERC-8517 account seed at `m/5326/3600/<chain_id>/<role>/<account>` of `root_seed`, usually
-/// the BIP-39 seed of a mnemonic.
-pub fn accountSeed(root_seed: js.Uint8Array, chain_id: js.Number, role: js.Number, account: js.Number) !js.Uint8Array {
+/// The ERC-8517 account seed at `m/5326/3600/<chain_id>/<role>/<account>/<generation>` of
+/// `root_seed`, usually the BIP-39 seed of a mnemonic.
+pub fn accountSeed(root_seed: js.Uint8Array, chain_id: js.Number, role: js.Number, account: js.Number, generation: js.Number) !js.Uint8Array {
     const pq_role: xmss.erc8517.Role = switch (try role.toU32Exact()) {
         @backingInt(PqRole.validator) => .validator,
         @backingInt(PqRole.builder) => .builder,
         else => return error.InvalidRole,
     };
-    var seed = try xmss.erc8517.accountSeed(try root_seed.toSlice(), try chain_id.toSafeInteger(), pq_role, try account.toSafeInteger());
+    var seed = try xmss.erc8517.accountSeed(
+        try root_seed.toSlice(),
+        try chain_id.toSafeInteger(),
+        pq_role,
+        try account.toSafeInteger(),
+        try generation.toSafeInteger(),
+    );
     defer std.crypto.secureZero(u8, &seed);
     return js.Uint8Array.from(&seed);
 }

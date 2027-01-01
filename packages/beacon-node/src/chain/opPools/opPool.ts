@@ -9,8 +9,6 @@ import {
   ForkSeq,
   MAX_ATTESTER_SLASHINGS,
   MAX_ATTESTER_SLASHINGS_ELECTRA,
-  MAX_ATTESTER_SLASHINGS_IZAR,
-  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   MAX_BLS_TO_EXECUTION_CHANGES,
   MAX_PROPOSER_SLASHINGS,
   MAX_VOLUNTARY_EXITS,
@@ -342,13 +340,7 @@ export class OpPool {
     const endAttesterSlashings = stepsMetrics?.startTimer();
     const attesterSlashings: AttesterSlashing[] = [];
     const isPostIzar = stateFork >= ForkSeq.izar;
-    const maxAttesterSlashings = isPostIzar
-      ? MAX_ATTESTER_SLASHINGS_IZAR
-      : stateFork >= ForkSeq.electra
-        ? MAX_ATTESTER_SLASHINGS_ELECTRA
-        : MAX_ATTESTER_SLASHINGS;
-    // An index of an Izar attester slashing takes a signature in both attestations
-    let slashableIndicesLeft = isPostIzar ? Math.floor(MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK / 2) : Infinity;
+    const maxAttesterSlashings = stateFork >= ForkSeq.electra ? MAX_ATTESTER_SLASHINGS_ELECTRA : MAX_ATTESTER_SLASHINGS;
     const skipAttesterSlashings =
       this.rejectAttesterSlashings && attesterSlashingsDisabledAtSlot(this.config, state.slot);
     for (const [key, attesterSlashing] of this.attesterSlashings) {
@@ -366,9 +358,6 @@ export class OpPool {
       /** Indices slashable in this attester slashing */
       const slashableIndices = new Set<ValidatorIndex>();
       for (let i = 0; i < attesterSlashing.intersectingIndices.length; i++) {
-        if (slashableIndices.size >= slashableIndicesLeft) {
-          break;
-        }
         const index = attesterSlashing.intersectingIndices[i];
         // Covered by an earlier slashing in this block, the remaining indices may still be slashable
         if (toBeSlashedIndices.has(index)) {
@@ -395,8 +384,7 @@ export class OpPool {
         for (const index of slashableIndices) {
           toBeSlashedIndices.add(index);
         }
-        slashableIndicesLeft -= slashableIndices.size;
-        if (attesterSlashings.length >= maxAttesterSlashings || slashableIndicesLeft === 0) {
+        if (attesterSlashings.length >= maxAttesterSlashings) {
           break;
         }
       }
@@ -437,7 +425,7 @@ export class OpPool {
     const endBlsToExecutionChanges = stepsMetrics?.startTimer();
     const blsToExecutionChanges: capella.SignedBLSToExecutionChange[] = [];
     for (const blsToExecutionChange of this.blsToExecutionChanges.values()) {
-      if (isValidBlsToExecutionChangeForBlockInclusion(state, blsToExecutionChange.data)) {
+      if (isValidBlsToExecutionChangeForBlockInclusion(this.config, state, blsToExecutionChange.data)) {
         blsToExecutionChanges.push(blsToExecutionChange.data);
         if (blsToExecutionChanges.length >= MAX_BLS_TO_EXECUTION_CHANGES) {
           break;
@@ -574,7 +562,7 @@ export class OpPool {
 
     for (const [key, blsToExecutionChange] of this.blsToExecutionChanges.entries()) {
       const {validatorIndex} = blsToExecutionChange.data.message;
-      if (!recentBlsToExecutionChangeIndexes.has(validatorIndex)) {
+      if (!recentBlsToExecutionChangeIndexes.has(validatorIndex) && validatorIndex < headState.validatorCount) {
         const validator = headState.getValidator(validatorIndex);
         if (validator.withdrawalCredentials[0] !== BLS_WITHDRAWAL_PREFIX) {
           this.blsToExecutionChanges.delete(key);

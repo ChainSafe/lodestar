@@ -17,7 +17,6 @@ const findValidatorIndex = @import("../utils/izar.zig").findValidatorIndex;
 const validator_utils = @import("../utils/validator.zig");
 const getConsolidationChurnLimit = validator_utils.getConsolidationChurnLimit;
 const getPendingBalanceToWithdraw = validator_utils.getPendingBalanceToWithdraw;
-const getEffectiveBalanceLimit = validator_utils.getEffectiveBalanceLimit;
 const getWithdrawalAddress = validator_utils.getWithdrawalAddress;
 const hasWithdrawalAddress = validator_utils.hasWithdrawalAddress;
 const isActiveValidatorView = validator_utils.isActiveValidatorView;
@@ -80,13 +79,6 @@ pub fn processConsolidationRequest(
     // Verify that target has compounding withdrawal credentials
     if (!isCompoundingValidator(&target)) {
         return;
-    }
-
-    if (comptime fork.gte(.izar)) {
-        // The sweep would withdraw a larger excess at once
-        var balances = try state.balances();
-        const consolidated_balance = try balances.get(@intCast(source_index)) + try balances.get(@intCast(target_index));
-        if (consolidated_balance > getEffectiveBalanceLimit(fork, &target) + preset.EFFECTIVE_BALANCE_INCREMENT) return;
     }
 
     // Verify the source and the target are active

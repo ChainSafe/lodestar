@@ -19,6 +19,7 @@ import {
   SignedBeaconBlock,
   SignedBlindedBeaconBlock,
   SignedBlockContents,
+  SignedExecutionPayloadEnvelopeContents,
   Slot,
   bellatrix,
   isBlindedSignedBeaconBlock,
@@ -394,7 +395,11 @@ export class BlockProposingService {
         (
           await this.api.beacon
             .publishExecutionPayloadEnvelope({
-              signedEnvelopeOrContents: {signedExecutionPayloadEnvelope: signedEnvelope, kzgProofs, blobs},
+              signedEnvelopeOrContents: {
+                signedExecutionPayloadEnvelope: signedEnvelope,
+                kzgProofs,
+                blobs,
+              } as SignedExecutionPayloadEnvelopeContents,
               broadcastValidation,
             })
             .catch((e: Error) => {

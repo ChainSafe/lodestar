@@ -34,7 +34,7 @@ export const chainConfig: ChainConfig = {
 
   // Altair
   ALTAIR_FORK_VERSION: b("0x01000001"),
-  ALTAIR_FORK_EPOCH: 74240, // Oct 27, 2021, 10:56:23am UTC
+  ALTAIR_FORK_EPOCH: Infinity,
   // Bellatrix
   BELLATRIX_FORK_VERSION: b("0x02000001"),
   BELLATRIX_FORK_EPOCH: Infinity,
@@ -76,12 +76,21 @@ export const chainConfig: ChainConfig = {
   // [customized] 2**1 (= 2) epochs
   MIN_BUILDER_WITHDRAWABILITY_DELAY: 2,
   // Izar
-  // 2**14 (= 16,384) epochs
-  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 16384,
+  // 2**11 (= 2,048) epochs
+  UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 2048,
   // [customized] 7 * 2**5 (= 224) validators in the core
   CORE_SIZE: 224,
+  // Peak size of the core in the measurements cycle
+  CORE_SIZE_MAX: 224,
+  // Size levels of a cycle, 1 for a core of fixed size
+  CORE_SIZE_CYCLE_EPOCHS: 1,
+  // Epochs that keep the same core at each level
+  CORE_SIZE_HOLD_EPOCHS: 2,
   // [customized] 2**5 (= 32) validators in the orbit
   ORBIT_SIZE: 32,
+  // [customized] scale queue churn at much lower validator counts for testing
+  ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: 8,
+  CORE_ENTRY_CHURN_LIMIT_QUOTIENT: 16,
   // [customized] higher frequency of committee turnover and faster time to acceptable voluntary exit
   SHARD_COMMITTEE_PERIOD: 64,
   // [customized] process deposits more quickly, but insecure

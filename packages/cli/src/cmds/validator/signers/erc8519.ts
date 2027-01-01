@@ -1,44 +1,63 @@
 import {createDecipheriv, createHash, pbkdf2, scrypt, timingSafeEqual} from "node:crypto";
 import {promisify} from "node:util";
-import {XMSS_PUBKEY_SIZE} from "@lodestar/params";
+import {PQ_ROLE} from "@lodestar/native/xmss";
+import {VRF_VALUE_SIZE, XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {fromHex} from "@lodestar/utils";
+import {XmssKeyRange} from "@lodestar/validator";
 
-// https://github.com/ethereum/ERCs/blob/c3874cb5/ERCS/erc-8519.md
+// https://github.com/ethereum/ERCs/blob/6604c3ba/ERCS/erc-8519.md
 const VERSION = 5;
 const SCHEME = "leanxmss";
 const DECRYPTION_KEY_SIZE = 64;
 const ACCOUNT_SEED_SIZE = 32;
 const IV_SIZE = 16;
+/** Log lifetime of a tree that is not pruned, the default of a keystore without one */
+const FULL_LOG_LIFETIME = 32;
+/** `m/5326/3600/<chain_id>/<role>/<account>/<generation>` of ERC-8517 */
+const ACCOUNT_PATH_REGEX = /^m\/5326\/3600\/(\d+)\/(\d+)\/(\d+)\/(\d+)$/;
+const HARDENED_OFFSET = 2 ** 31;
 // scrypt takes 128 * n * r bytes, 256 MiB for the parameters of the ERC
 const SCRYPT_MAX_MEMORY = 512 * 1024 * 1024;
 
 type Module = {function: string; params: Record<string, unknown>; message: string};
+type Crypto = {kdf: Module; checksum: Module; cipher: Module};
 
+/** The keystore of a validator. Its checksum covers all fields but `account`. */
 export type Erc8519Keystore = {
-  crypto: {kdf: Module; checksum: Module; cipher: Module};
-  scheme: string;
-  pubkey: string;
-  path: string;
-  version: number;
+  crypto: Crypto;
+  chainId: number;
+  xmssPubkey: Uint8Array;
+  vrfRoot: Uint8Array;
+  xmssLogLifetime: number;
+  vrfLogLifetime: number;
+  /** The ERC-8517 account, undefined if the keystore does not name the path of its seed */
+  account?: number;
 };
 
-/** A keystore of ERC-8519, which encrypts an ERC-8517 account seed. Its `pubkey` is not covered by the checksum */
-export function parseErc8519Keystore(json: string): {keystore: Erc8519Keystore; xmssPubkey: Uint8Array} {
-  const keystore = JSON.parse(json) as Erc8519Keystore;
+export function parseErc8519Keystore(json: string): Erc8519Keystore {
+  const keystore = JSON.parse(json) as Record<string, unknown>;
   if (keystore.version !== VERSION) {
     throw Error(`Keystore version ${keystore.version} is not ${VERSION}`);
   }
   if (keystore.scheme !== SCHEME) {
     throw Error(`Keystore scheme ${keystore.scheme} is not ${SCHEME}`);
   }
-  if (typeof keystore.pubkey !== "string" || !/^[0-9a-f]*$/.test(keystore.pubkey)) {
-    throw Error("Keystore pubkey is not hex without 0x prefix");
+  const {chain_id: chainId, role} = keystore;
+  if (!isIntegerInRange(chainId, 1, HARDENED_OFFSET - 1)) {
+    throw Error(`Invalid keystore chain_id ${chainId}`);
   }
-  const xmssPubkey = fromHex(keystore.pubkey);
-  if (xmssPubkey.length !== XMSS_PUBKEY_SIZE) {
-    throw Error(`Keystore pubkey of ${xmssPubkey.length} bytes is not of ${XMSS_PUBKEY_SIZE} bytes`);
+  if (role !== PQ_ROLE.validator) {
+    throw Error(`Keystore role ${role} is not ${PQ_ROLE.validator}, the role of a validator`);
   }
-  return {keystore, xmssPubkey};
+  return {
+    crypto: keystore.crypto as Crypto,
+    chainId,
+    xmssPubkey: parsePublicValue(keystore, "pubkey", XMSS_PUBKEY_SIZE),
+    vrfRoot: parsePublicValue(keystore, "vrf_root", VRF_VALUE_SIZE),
+    xmssLogLifetime: parseLogLifetime(keystore, "xmss_log_lifetime"),
+    vrfLogLifetime: parseLogLifetime(keystore, "vrf_log_lifetime"),
+    account: parseAccount(keystore.path, chainId),
+  };
 }
 
 /** The ERC-8517 account seed of `keystore` */
@@ -58,10 +77,22 @@ export async function decryptErc8519Keystore(keystore: Erc8519Keystore, password
 
   const key = await deriveDecryptionKey(kdf, encodePassword(password));
   const half = DECRYPTION_KEY_SIZE / 2;
-  const expected = createHash("sha256").update(key.subarray(half)).update(cipherMessage).digest();
+  const context = Buffer.alloc(16);
+  context.writeUInt32BE(keystore.chainId, 0);
+  context.writeUInt32BE(PQ_ROLE.validator, 4);
+  context.writeUInt32BE(keystore.xmssLogLifetime, 8);
+  context.writeUInt32BE(keystore.vrfLogLifetime, 12);
+  const expected = createHash("sha256")
+    .update(key.subarray(half))
+    .update(iv)
+    .update(cipherMessage)
+    .update(keystore.xmssPubkey)
+    .update(keystore.vrfRoot)
+    .update(context)
+    .digest();
   const actual = fromHex(checksum.message);
   if (actual.length !== expected.length || !timingSafeEqual(expected, actual)) {
-    throw Error("Invalid keystore password");
+    throw Error("Wrong password or modified keystore");
   }
 
   const decipher = createDecipheriv("aes-256-ctr", key.subarray(0, half), iv);
@@ -70,6 +101,47 @@ export async function decryptErc8519Keystore(keystore: Erc8519Keystore, password
     throw Error(`Keystore secret of ${accountSeed.length} bytes is not of ${ACCOUNT_SEED_SIZE} bytes`);
   }
   return accountSeed;
+}
+
+/** The leaves or slots of a tree with `logLifetime` */
+export function logLifetimeToRange(logLifetime: number): XmssKeyRange {
+  return {first: 0, last: 2 ** logLifetime - 1};
+}
+
+function isIntegerInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function parsePublicValue(keystore: Record<string, unknown>, field: string, size: number): Uint8Array {
+  const value = keystore[field];
+  if (typeof value !== "string" || value.length !== 2 * size || !/^[0-9a-f]*$/.test(value)) {
+    throw Error(`Keystore ${field} is not ${size} bytes of lowercase hex without 0x prefix`);
+  }
+  return fromHex(value);
+}
+
+function parseLogLifetime(keystore: Record<string, unknown>, field: string): number {
+  const value = field in keystore ? keystore[field] : FULL_LOG_LIFETIME;
+  if (!isIntegerInRange(value, 0, FULL_LOG_LIFETIME)) {
+    throw Error(`Keystore ${field} ${value} is not an integer from 0 to ${FULL_LOG_LIFETIME}`);
+  }
+  return value;
+}
+
+function parseAccount(path: unknown, chainId: number): number | undefined {
+  if (path === "") {
+    return undefined;
+  }
+  const [pathChainId, role, account, generation] = (ACCOUNT_PATH_REGEX.exec(String(path)) ?? []).slice(1).map(Number);
+  if (
+    pathChainId !== chainId ||
+    role !== PQ_ROLE.validator ||
+    !isIntegerInRange(account, 0, HARDENED_OFFSET - 1) ||
+    !isIntegerInRange(generation, 0, HARDENED_OFFSET - 1)
+  ) {
+    throw Error(`Keystore path ${path} is not m/5326/3600/${chainId}/${PQ_ROLE.validator}/<account>/<generation>`);
+  }
+  return account;
 }
 
 async function deriveDecryptionKey(kdf: Module, password: Buffer): Promise<Buffer> {

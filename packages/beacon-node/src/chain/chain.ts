@@ -63,6 +63,7 @@ import {
   ValidatorIndex,
   Wei,
   deneb,
+  gloas,
   isBlindedBeaconBlock,
   phase0,
   rewards,
@@ -848,10 +849,6 @@ export class BeaconChain implements IBeaconChain {
   async getHistoricalStateBySlot(
     slot: number
   ): Promise<{state: Uint8Array; executionOptimistic: boolean; finalized: boolean} | null> {
-    if (!this.opts.serveHistoricalState) {
-      throw Error("Historical state regen is not enabled, set --serveHistoricalState to fetch this data");
-    }
-
     return this.archiveStore.getHistoricalStateBySlot(slot);
   }
 
@@ -1247,7 +1244,13 @@ export class BeaconChain implements IBeaconChain {
 
     // A parent from before a fork has none of the request lists the fork adds, they are empty
     if (childFork !== parentFork) {
-      return {...this.config.getPostGloasForkTypes(childSlot).ExecutionRequests.defaultValue(), ...parentRequests};
+      const childRequests = this.config.getPostGloasForkTypes(childSlot).ExecutionRequests.defaultValue();
+      if (isForkPostIzar(childFork) && !isForkPostIzar(parentFork)) {
+        // Izar has a new type of builder deposits, those of the parent are legacy ones
+        const {builderDeposits: legacyBuilderDeposits, ...requests} = parentRequests as gloas.ExecutionRequests;
+        return {...childRequests, ...requests, legacyBuilderDeposits};
+      }
+      return {...childRequests, ...parentRequests};
     }
     return parentRequests;
   }
@@ -2284,7 +2287,7 @@ export class BeaconChain implements IBeaconChain {
           });
         }
       }
-      this.opPool.pruneAll(blockResult.block, headState, finalizedState);
+      this.opPool.pruneAll(blockResult.block as SignedBeaconBlock, headState, finalizedState);
     }
 
     if (headState === null) {

@@ -8,10 +8,9 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
-# The leanVM bindings-v0.26.0 tag. Only the signature scheme: no prover, no aggregation.
-lean_xmss = { git = "https://github.com/leanEthereum/leanVM", rev = "5693a0f899bf77f02e59c567e88c8ac22302555a" }
+eth-xmss-vrf = { version = "0.7.0", default-features = false, features = ["std"] }
 
-# leanVM's own release profile, which a git dependency does not bring with it.
+# eth-xmss-vrf's own release profile, which a dependency does not bring with it.
 [profile.release]
 lto = "thin"
 codegen-units = 1

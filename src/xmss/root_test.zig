@@ -20,8 +20,8 @@ fn sha256(bytes: []const u8) [32]u8 {
 }
 
 // Keys and signatures of `py-lean-pq` 0.26.0, the leanVM bindings-v0.26.0 library: the public key of `XmssSecretKey.from_seed_pruned(seed, b)`, and
-// the SHA-256 of its signature at `leaf` and of its `cache_to_bytes()`.
-test "keys, signatures and caches are those of the pyspec's library" {
+// the SHA-256 of its signature at `leaf`.
+test "keys and signatures are those of the pyspec's library" {
     const Vector = struct {
         seed: u8,
         message: u8,
@@ -30,7 +30,6 @@ test "keys, signatures and caches are those of the pyspec's library" {
         leaf: xmss.LeafIndex,
         public_key: []const u8,
         signature_digest: []const u8,
-        cache_digest: []const u8,
     };
     const vectors = [_]Vector{
         .{
@@ -41,7 +40,6 @@ test "keys, signatures and caches are those of the pyspec's library" {
             .leaf = first_leaf + 7,
             .public_key = "e73873869fc0818b71de07e0e09890162e6d4ca1ac0a937f67692b8273d8aa2c3d619fa2bf296e89",
             .signature_digest = "10fb3a4c7f7ac0e1855844288b37072af6339a26bd63715d896529285f7bbee2",
-            .cache_digest = "4af1d0609a4d656e21012f0a020d75e142187bdca5d2d8523169888e2fd44b7f",
         },
         .{
             .seed = 0x34,
@@ -51,7 +49,6 @@ test "keys, signatures and caches are those of the pyspec's library" {
             .leaf = 3,
             .public_key = "13bb80d0acbf1419e2bc24cc8770229036f262b06852db0526b7f3fe67601bc02cf56bb642ccd43e",
             .signature_digest = "9c47332a8b83a735bcfc4820752430841dd68eeef5d59a040ff13d6977add341",
-            .cache_digest = "68a3779a9e4117f550d06fe3fa4dc8a819291da7afe90916ae8156b774904a36",
         },
     };
     for (vectors) |vector| {
@@ -68,10 +65,6 @@ test "keys, signatures and caches are those of the pyspec's library" {
         try std.testing.expectEqual(vector.leaf, xmss.signatureLeafIndex(&signature));
         try std.testing.expectEqualStrings(vector.signature_digest, &std.fmt.bytesToHex(sha256(&signature), .lower));
         try std.testing.expect(xmss.verify(&public_key, &message, &signature));
-
-        const cache = try key.cache(std.testing.allocator);
-        defer std.testing.allocator.free(cache);
-        try std.testing.expectEqualStrings(vector.cache_digest, &std.fmt.bytesToHex(sha256(cache), .lower));
     }
 }
 
@@ -159,7 +152,7 @@ test "a key loaded from its cache signs as the one that built it" {
     const allocator = std.testing.allocator;
     const seed: xmss.Seed = @splat(0x34);
     const message: xmss.Message = @splat(0xf2);
-    var key = try xmss.SecretKey.generatePruned(&seed, 0, 2047);
+    var key = try xmss.SecretKey.generatePruned(&seed, 0, 16383);
     defer key.deinit();
     const public_key = key.publicKey();
 
@@ -168,7 +161,7 @@ test "a key loaded from its cache signs as the one that built it" {
     // The ends of the range, then one 20-byte node for each of the two subtrees.
     try std.testing.expectEqual(@as(usize, 8 + 2 * 20), cache.len);
     try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, cache[0..4], .little));
-    try std.testing.expectEqual(@as(u32, 2047), std.mem.readInt(u32, cache[4..8], .little));
+    try std.testing.expectEqual(@as(u32, 16383), std.mem.readInt(u32, cache[4..8], .little));
 
     var loaded = try xmss.SecretKey.fromCache(&seed, &public_key, cache);
     defer loaded.deinit();
@@ -177,7 +170,7 @@ test "a key loaded from its cache signs as the one that built it" {
     for ([_]xmss.LeafIndex{ 0, 1023, 1024, 2047 }) |leaf| {
         try std.testing.expectEqual(try key.sign(&message, leaf), try loaded.sign(&message, leaf));
     }
-    try std.testing.expectError(error.LeafOutOfRange, loaded.sign(&message, 2048));
+    try std.testing.expectError(error.LeafOutOfRange, loaded.sign(&message, 16384));
 
     var wrong_len: [1]u8 = undefined;
     try std.testing.expectError(error.InvalidCache, key.writeCache(&wrong_len));

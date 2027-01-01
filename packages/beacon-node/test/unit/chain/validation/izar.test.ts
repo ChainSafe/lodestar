@@ -12,7 +12,6 @@ import {
   FAR_FUTURE_EPOCH,
   ForkName,
   MAX_ATTESTATION_SIGNATURES_PER_BLOCK,
-  MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK,
   SLOTS_PER_EPOCH,
   XMSS_DEPOSIT_PREFIX_LENGTH,
   XMSS_PUBKEY_SIZE,
@@ -31,7 +30,7 @@ import {
   getExecutionPayloadEnvelopeSigningRoot,
   getPayloadAttestationDataSigningRoot,
 } from "@lodestar/state-transition";
-import {Epoch, Root, RootHex, Slot, ValidatorIndex, izar, phase0, ssz} from "@lodestar/types";
+import {Epoch, Root, RootHex, Slot, ValidatorIndex, heze, izar, phase0, ssz} from "@lodestar/types";
 import {LodestarError, fromHex, toRootHex} from "@lodestar/utils";
 import {verifyExecutionPayloadEnvelopeSignature} from "../../../../src/chain/blocks/verifyExecutionPayloadEnvelope.js";
 import {IBlsVerifier} from "../../../../src/chain/bls/index.js";
@@ -406,7 +405,7 @@ describe("izar gossip validation", () => {
   });
 
   describe("beacon_block signature counts", () => {
-    it("bounds the attestation and attester slashing signatures of a block", () => {
+    it("bounds the attestation signatures of a block", () => {
       const body = ssz.izar.BeaconBlockBody.defaultValue();
       const attestation = ssz.izar.Attestation.defaultValue();
       attestation.aggregationBits = BitArray.fromBoolArray(
@@ -415,18 +414,7 @@ describe("izar gossip validation", () => {
       body.attestations = [attestation];
       expect(hasValidSignatureCounts(body)).toBe(true);
 
-      const slashing = ssz.izar.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = [0];
-      body.attesterSlashings = [slashing];
-      expect(hasValidSignatureCounts(body)).toBe(false);
-
-      body.attestations = [];
-      slashing.attestation1.attestingIndices = Array.from(
-        {length: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK},
-        (_, i) => i
-      );
-      expect(hasValidSignatureCounts(body)).toBe(true);
-      slashing.attestation2.attestingIndices = [0];
+      body.attestations.push({...attestation, aggregationBits: BitArray.fromBoolArray([true])});
       expect(hasValidSignatureCounts(body)).toBe(false);
     });
   });
@@ -474,19 +462,6 @@ describe("izar gossip validation", () => {
       await expect(
         validateGossipAttesterSlashing(getChain(swappedPubkeyCache), await getSlashing())
       ).resolves.toBeDefined();
-    });
-
-    it("rejects a slashing with more signatures than a block can include", async () => {
-      const slashing = ssz.izar.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = Array.from(
-        {length: MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK},
-        (_, i) => i
-      );
-      slashing.attestation2.attestingIndices = [0];
-      await expectRejectedWithLodestarError(
-        validateGossipAttesterSlashing(getChain(), slashing),
-        AttesterSlashingErrorCode.TOO_MANY_SIGNATURES
-      );
     });
 
     it("rejects a slashing without one signature for each attester", async () => {
@@ -679,16 +654,19 @@ describe("izar gossip validation", () => {
 
     it("does not check the BLS signature of the last payload before izar against an izar anchor state", async () => {
       const izarForkConfig = getIzarConfig(1);
-      const envelope = ssz.heze.SignedExecutionPayloadEnvelope.defaultValue();
-      envelope.message.builderIndex = BUILDER_INDEX_SELF_BUILD;
-      envelope.message.payload.slotNumber = computeStartSlotAtEpoch(1) - 1;
+      const izarSlot = computeStartSlotAtEpoch(1);
       const state = getState(new Uint8Array(XMSS_PUBKEY_SIZE));
-      const verify = (): Promise<boolean> =>
-        verifyExecutionPayloadEnvelopeSignature(izarForkConfig, state, envelope, 10, bls, pubkeyCache);
+      const verify = (
+        envelope: heze.SignedExecutionPayloadEnvelope | izar.SignedExecutionPayloadEnvelope,
+        slotNumber: number
+      ): Promise<boolean> => {
+        envelope.message.builderIndex = BUILDER_INDEX_SELF_BUILD;
+        envelope.message.payload.slotNumber = slotNumber;
+        return verifyExecutionPayloadEnvelopeSignature(izarForkConfig, state, envelope, 10, bls, pubkeyCache);
+      };
 
-      expect(await verify()).toBe(true);
-      envelope.message.payload.slotNumber++;
-      expect(await verify()).toBe(false);
+      expect(await verify(ssz.heze.SignedExecutionPayloadEnvelope.defaultValue(), izarSlot - 1)).toBe(true);
+      expect(await verify(ssz.izar.SignedExecutionPayloadEnvelope.defaultValue(), izarSlot)).toBe(false);
     });
   });
 });

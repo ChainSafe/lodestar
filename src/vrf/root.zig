@@ -4,7 +4,7 @@
 //! followed by the Merkle branch of the slot's leaf.
 //!
 //! `isValidProof` and the hashes are the spec's. `Tree` derives a tree pruned to a range of slots
-//! as leanVM's leanVRF does, which is not the spec's `compute_vrf_root`: see there.
+//! as eth-xmss-vrf's leanVRF does, which is not the spec's `compute_vrf_root`: see there.
 
 const std = @import("std");
 const c = @import("constants");
@@ -139,18 +139,21 @@ const subtree_height = std.math.log2_int(u64, secret_batch_size);
 const kept_heights = c.VRF_TREE_DEPTH - subtree_height + 1;
 const cache_header_size = 8;
 
-/// The VRF tree of `seed` pruned to a range of slots, as leanVRF's `VrfKey::pruned` (leanVM
-/// bindings-v0.24.0-beta.1): a node with a slot of the range below it is the spec's, any other
-/// node is its surrogate. The root depends on the range, and is the spec's `compute_vrf_root`
-/// only for the range of every slot, which takes billions of hashes to build.
+/// The VRF tree of `seed` pruned to a range of slots, as leanVRF's `SecretKey::from_seed`: a node
+/// with a slot of the range below it is the spec's, any other node is its surrogate. The root
+/// depends on the range, and is the spec's `compute_vrf_root` only for the range of every slot,
+/// which takes billions of hashes to build.
 ///
-/// The tree keeps the nodes over the range from its subtrees of `secret_batch_size` leaves up,
-/// and rebuilds one subtree for each proof.
+/// The tree keeps the nodes over the range from its subtrees of `secret_batch_size` leaves up, or
+/// from the height of the cache it was loaded from if that is higher. A proof rebuilds what is
+/// below them around its slot.
 pub const Tree = struct {
     allocator: std.mem.Allocator,
     seed: Seed,
     range: SlotRange,
-    /// The nodes that cover a slot of the range, height by height from `subtree_height` up, each
+    /// The height of the lowest nodes in `nodes`, at least `subtree_height`.
+    base_height: usize,
+    /// The nodes that cover a slot of the range, height by height from `base_height` up, each
     /// height's left to right.
     nodes: []Value,
     /// Where each height's nodes start in `nodes`.
@@ -168,7 +171,7 @@ pub const Tree = struct {
     /// thread alone if no thread can be spawned.
     pub fn initOnThreads(allocator: std.mem.Allocator, seed: *const Seed, range: SlotRange, threads: usize) Error!Tree {
         if (!isValidRange(range)) return error.InvalidRange;
-        var tree = try alloc(allocator, seed, range);
+        var tree = try alloc(allocator, seed, range, subtree_height);
         errdefer tree.deinit();
 
         var build: Build = .{ .seed = seed, .range = range, .roots = tree.nodes[0..range.width(subtree_height)] };
@@ -186,17 +189,16 @@ pub const Tree = struct {
         build.run(&scratch[0]);
         for (workers[0..spawned]) |worker| worker.join();
 
-        tree.hashAboveSubtrees();
+        tree.hashAboveBase();
         return tree;
     }
 
-    pub const CacheError = std.mem.Allocator.Error || error{ InvalidCache, UnsupportedCacheHeight };
+    pub const CacheError = std.mem.Allocator.Error || error{InvalidCache};
 
-    /// The tree of `seed` with `root`, from leanVRF's cache of it (`VrfKey::cache_to_bytes`) instead of hashing its
+    /// The tree of `seed` with `root`, from leanVRF's cache of it (`SecretKey::cache_to_bytes`) instead of hashing its
     /// range: the first and the last slot of the range, 4 little-endian bytes each, then the nodes at one height that
     /// cover the range. Fails with `error.InvalidCache` unless the nodes lead to `root` and the first and the last slot
-    /// open under it, as leanVRF's `from_cache_bytes`. Only a cache at the height of the subtree roots loads, that of
-    /// a range of `2^18 + 1` to `2^20` slots; for others, `error.UnsupportedCacheHeight`.
+    /// open under it, as leanVRF's `from_cache_bytes`.
     pub fn fromCache(allocator: std.mem.Allocator, seed: *const Seed, root: *const Value, cache: []const u8) CacheError!Tree {
         if (cache.len < cache_header_size) return error.InvalidCache;
         const range: SlotRange = .{
@@ -204,15 +206,18 @@ pub const Tree = struct {
             .last = std.mem.readInt(u32, cache[4..8], .little),
         };
         if (!isValidRange(range)) return error.InvalidCache;
-        if (cacheHeight(range) != subtree_height) return error.UnsupportedCacheHeight;
-        const layer = cache[cache_header_size..];
-        if (layer.len != range.width(subtree_height) * @sizeOf(Value)) return error.InvalidCache;
-        const roots = std.mem.bytesAsSlice(Value, layer);
+        const cache_height = cacheHeight(range);
+        if (cache.len != cacheSize(range)) return error.InvalidCache;
+        const layer = try allocator.dupe(Value, std.mem.bytesAsSlice(Value, cache[cache_header_size..]));
+        defer allocator.free(layer);
 
-        var tree = try alloc(allocator, seed, range);
+        const base_height = @max(cache_height, subtree_height);
+        for (cache_height..base_height) |height| hashParents(seed, range, height, layer, layer);
+        var tree = try alloc(allocator, seed, range, base_height);
         errdefer tree.deinit();
-        @memcpy(tree.nodes[0..roots.len], roots);
-        tree.hashAboveSubtrees();
+        const base = tree.nodes[0..range.width(base_height)];
+        @memcpy(base, layer[0..base.len]);
+        tree.hashAboveBase();
         if (!std.mem.eql(u8, &tree.root, root)) return error.InvalidCache;
         // The root pins the nodes, not the range: a wrong one makes a surrogate of a subtree at an end of the range.
         for ([_]u32{ range.first, range.last }) |slot| {
@@ -227,16 +232,19 @@ pub const Tree = struct {
 
     /// The length of `writeCache`'s bytes.
     pub fn cacheLen(self: *const Tree) usize {
-        return cache_header_size + self.range.width(subtree_height) * @sizeOf(Value);
+        return cacheSize(self.range);
     }
 
     /// Writes leanVRF's cache of the tree to `out`, of `cacheLen` bytes, which `fromCache` loads. It holds no secret.
+    /// Fails with `error.UnsupportedCacheHeight` for a range of at most `2^18` slots, the tree doesn't keep the nodes
+    /// of its cache.
     pub fn writeCache(self: *const Tree, out: []u8) error{UnsupportedCacheHeight}!void {
-        if (cacheHeight(self.range) != subtree_height) return error.UnsupportedCacheHeight;
+        const height = cacheHeight(self.range);
+        if (height < self.base_height) return error.UnsupportedCacheHeight;
         std.debug.assert(out.len == self.cacheLen());
         std.mem.writeInt(u32, out[0..4], self.range.first, .little);
         std.mem.writeInt(u32, out[4..8], self.range.last, .little);
-        @memcpy(out[cache_header_size..], std.mem.sliceAsBytes(self.nodes[0..self.range.width(subtree_height)]));
+        @memcpy(out[cache_header_size..], std.mem.sliceAsBytes(self.layerNodes(height)));
     }
 
     pub fn deinit(self: *Tree) void {
@@ -262,7 +270,7 @@ pub const Tree = struct {
             .branch = out[1..][0..subtree_height],
         });
         for (out[1 + subtree_height ..], subtree_height..) |*sibling, height| {
-            sibling.* = self.node(height, (slot >> @intCast(height)) ^ 1);
+            sibling.* = self.node(scratch, height, (slot >> @intCast(height)) ^ 1);
         }
         return out;
     }
@@ -278,11 +286,16 @@ pub const Tree = struct {
         return (height + 1) / 2;
     }
 
-    /// A tree over a valid `range` whose nodes are still to be hashed.
-    fn alloc(allocator: std.mem.Allocator, seed: *const Seed, range: SlotRange) std.mem.Allocator.Error!Tree {
+    /// The length of leanVRF's cache of a tree over a valid `range`.
+    fn cacheSize(range: SlotRange) usize {
+        return cache_header_size + range.width(cacheHeight(range)) * @sizeOf(Value);
+    }
+
+    /// A tree over a valid `range` whose nodes, from `base_height` up, are still to be hashed.
+    fn alloc(allocator: std.mem.Allocator, seed: *const Seed, range: SlotRange, base_height: usize) std.mem.Allocator.Error!Tree {
         var offsets: [kept_heights]usize = undefined;
         var total: usize = 0;
-        for (&offsets, subtree_height..) |*offset, height| {
+        for (offsets[0 .. c.VRF_TREE_DEPTH - base_height + 1], base_height..) |*offset, height| {
             offset.* = total;
             total += range.width(height);
         }
@@ -290,28 +303,53 @@ pub const Tree = struct {
             .allocator = allocator,
             .seed = seed.*,
             .range = range,
+            .base_height = base_height,
             .nodes = try allocator.alloc(Value, total),
             .offsets = offsets,
             .root = undefined,
         };
     }
 
-    /// Hashes the nodes above the subtree roots, and the root.
-    fn hashAboveSubtrees(self: *Tree) void {
-        for (subtree_height + 1..c.VRF_TREE_DEPTH + 1) |height| {
-            const first: u64 = @as(u64, self.range.first) >> @intCast(height);
-            for (self.nodes[self.offsets[height - subtree_height]..][0..self.range.width(height)], first..) |*parent, index| {
-                parent.* = hashNodes(&self.node(height - 1, 2 * index), &self.node(height - 1, 2 * index + 1));
-            }
+    /// Hashes the nodes above those at `base_height`, and the root.
+    fn hashAboveBase(self: *Tree) void {
+        for (self.base_height..c.VRF_TREE_DEPTH) |height| {
+            hashParents(&self.seed, self.range, height, self.layerNodes(height), self.layerNodes(height + 1));
         }
-        self.root = self.nodes[self.offsets[kept_heights - 1]];
+        self.root = self.layerNodes(c.VRF_TREE_DEPTH)[0];
     }
 
-    /// The node at `height` and `index`, `height` at least `subtree_height`.
-    fn node(self: *const Tree, height: usize, index: u64) Value {
+    /// Hashes `layer`, the nodes at `height` that cover the range, to those above them in `parents`, which may be the
+    /// same memory.
+    fn hashParents(seed: *const Seed, range: SlotRange, height: usize, layer: []const Value, parents: []Value) void {
+        const first: u64 = @as(u64, range.first) >> @intCast(height + 1);
+        for (parents[0..range.width(height + 1)], first..) |*parent, index| {
+            const left = layerNode(seed, range, height, layer, 2 * index);
+            const right = layerNode(seed, range, height, layer, 2 * index + 1);
+            parent.* = hashNodes(&left, &right);
+        }
+    }
+
+    /// The node at `height` and `index`, given the nodes at `height` that cover the range.
+    fn layerNode(seed: *const Seed, range: SlotRange, height: usize, layer: []const Value, index: u64) Value {
+        if (!range.covers(height, index)) return computeSurrogate(seed, @intCast(height), index);
+        const first: u64 = @as(u64, range.first) >> @intCast(height);
+        return layer[@intCast(index - first)];
+    }
+
+    /// The kept nodes at `height`, at least `base_height`.
+    fn layerNodes(self: *const Tree, height: usize) []Value {
+        return self.nodes[self.offsets[height - self.base_height]..][0..self.range.width(height)];
+    }
+
+    /// The node at `height` and `index`, `height` at least `subtree_height`. Rebuilds the subtrees below it, with
+    /// `scratch` for their leaves, if the tree doesn't keep it.
+    fn node(self: *const Tree, scratch: *[secret_batch_size]Value, height: usize, index: u64) Value {
+        if (height >= self.base_height) return layerNode(&self.seed, self.range, height, self.layerNodes(height), index);
         if (!self.range.covers(height, index)) return computeSurrogate(&self.seed, @intCast(height), index);
-        const first: u64 = @as(u64, self.range.first) >> @intCast(height);
-        return self.nodes[self.offsets[height - subtree_height] + @as(usize, @intCast(index - first))];
+        if (height == subtree_height) return buildSubtree(&self.seed, self.range, scratch, index, null);
+        const left = self.node(scratch, height - 1, 2 * index);
+        const right = self.node(scratch, height - 1, 2 * index + 1);
+        return hashNodes(&left, &right);
     }
 
     /// Threads `initOnThreads` builds on at most.

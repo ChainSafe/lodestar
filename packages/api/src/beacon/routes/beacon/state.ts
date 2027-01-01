@@ -1,6 +1,6 @@
-import {ContainerType, ValueOf} from "@chainsafe/ssz";
+import {ContainerType, Type, ValueOf} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
-import {MAX_VALIDATORS_PER_COMMITTEE, PTC_SIZE_IZAR} from "@lodestar/params";
+import {ForkName, MAX_VALIDATORS_PER_COMMITTEE, PTC_SIZE_IZAR, isForkPostIzar} from "@lodestar/params";
 import {
   ArrayOf,
   BuilderStatus,
@@ -14,6 +14,7 @@ import {
   electra,
   fulu,
   gloas,
+  izar,
   phase0,
   ssz,
 } from "@lodestar/types";
@@ -31,6 +32,14 @@ import {WireFormat} from "../../../utils/wireFormat.js";
 import {RootResponse, RootResponseType} from "./block.js";
 
 export type StateId = RootHex | Slot | "head" | "genesis" | "finalized" | "justified";
+
+/** The queue of `pending_deposits`, from Izar on `pending_validator_deposits` */
+export type PendingDeposits = electra.PendingDeposits | izar.PendingValidatorDeposits;
+
+export function getPendingDepositsType(fork: ForkName): Type<PendingDeposits> {
+  const type = isForkPostIzar(fork) ? ssz.izar.PendingValidatorDeposits : getPostElectraForkTypes(fork).PendingDeposits;
+  return type as Type<PendingDeposits>;
+}
 
 export type StateArgs = {
   /**
@@ -371,7 +380,7 @@ export type Endpoints = {
     "GET",
     StateArgs,
     {params: {state_id: string}},
-    electra.PendingDeposits,
+    PendingDeposits,
     ExecutionOptimisticFinalizedAndVersionMeta
   >;
 
@@ -704,7 +713,7 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
       method: "GET",
       req: stateIdOnlyReq,
       resp: {
-        data: WithVersion((fork) => getPostElectraForkTypes(fork).PendingDeposits),
+        data: WithVersion(getPendingDepositsType),
         meta: ExecutionOptimisticFinalizedAndVersionCodec,
       },
     },
