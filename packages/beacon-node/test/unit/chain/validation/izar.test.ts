@@ -121,6 +121,22 @@ function slashableValidator(index: ValidatorIndex): phase0.Validator {
   };
 }
 
+function toGossip(attestation: izar.SingleAttestation, subnet = 0): GossipAttestation {
+  const serializedData = ssz.izar.SingleAttestation.serialize(attestation);
+  return {
+    attestation: null,
+    serializedData,
+    attSlot: attestation.data.slot,
+    attDataBase64: getAttDataFromSingleAttestationSerialized(ForkName.izar, serializedData) as string,
+    subnet,
+  };
+}
+
+async function validateGossip(chain: IBeaconChain, attestations: GossipAttestation[]): Promise<(string | null)[]> {
+  const {results} = await validateGossipAttestationsSameAttData(ForkName.izar, chain, attestations);
+  return results.map((result) => (result.err ? (result.err as LodestarError<{code: string}>).type.code : null));
+}
+
 describe("izar gossip validation", () => {
   describe("verifyXmssSignatureSet", () => {
     it("verifies indexed and single sets and rejects keys and signatures of other sizes", async () => {
@@ -208,22 +224,6 @@ describe("izar gossip validation", () => {
       };
       const signature = await sign(attesterIndex, getAttestationDataSigningRoot(chain.config, data), leaf);
       return {committeeIndex: 0, attesterIndex, data, signature};
-    }
-
-    function toGossip(attestation: izar.SingleAttestation, subnet = 0): GossipAttestation {
-      const serializedData = ssz.izar.SingleAttestation.serialize(attestation);
-      return {
-        attestation: null,
-        serializedData,
-        attSlot: attestation.data.slot,
-        attDataBase64: getAttDataFromSingleAttestationSerialized(ForkName.izar, serializedData) as string,
-        subnet,
-      };
-    }
-
-    async function validateGossip(chain: IBeaconChain, attestations: GossipAttestation[]): Promise<(string | null)[]> {
-      const {results} = await validateGossipAttestationsSameAttData(ForkName.izar, chain, attestations);
-      return results.map((result) => (result.err ? (result.err as LodestarError<{code: string}>).type.code : null));
     }
 
     it("accepts attestations on the one subnet and verifies each leanXMSS signature of a batch", async () => {
@@ -399,6 +399,28 @@ describe("izar gossip validation", () => {
         serializedData: null,
       });
       expect(next.validatorCommitteeIndex).toBe(0);
+      expect(getBlockSlotState).toHaveBeenCalledOnce();
+    });
+
+    it("does not upgrade the voted block for a gossip vote with an invalid signature", async () => {
+      const {chain, getBlockSlotState} = getChain();
+      const unsigned = {...(await getAttestation(chain, 10)), signature: new Uint8Array(XMSS_SIGNATURE_SIZE)};
+
+      expect(await validateGossip(chain, [toGossip(unsigned)])).toEqual([AttestationErrorCode.INVALID_SIGNATURE]);
+      expect(getBlockSlotState).not.toHaveBeenCalled();
+    });
+
+    it("ignores a gossip vote for another block until the XMSS keys are loaded", async () => {
+      const {chain, getBlockSlotState} = getChain();
+      const vote = toGossip(await getAttestation(chain, 10));
+      const getXmssPubkey = vi.fn<PubkeyCache["getXmssPubkey"]>(() => undefined);
+      Object.assign(chain, {pubkeyCache: {size: 64, getXmssPubkey}});
+
+      expect(await validateGossip(chain, [vote])).toEqual([AttestationErrorCode.ATTESTER_PUBKEY_NOT_LOADED]);
+      expect(getBlockSlotState).not.toHaveBeenCalled();
+
+      getXmssPubkey.mockImplementation(pubkeyCache.getXmssPubkey);
+      expect(await validateGossip(chain, [vote])).toEqual([null]);
       expect(getBlockSlotState).toHaveBeenCalledOnce();
     });
   });

@@ -74,6 +74,12 @@ async function validateAggregateAndProof(
   const attData = aggregate.data;
   const attSlot = attData.slot;
 
+  // Attestations of Izar are not aggregated, do not regenerate the state across the upgrade for an aggregate that
+  // arrives on the topic of the previous fork
+  if (chain.config.getForkSeq(attSlot) >= ForkSeq.izar) {
+    throw new AttestationError(GossipAction.IGNORE, {code: AttestationErrorCode.AGGREGATES_REMOVED_IN_IZAR});
+  }
+
   let committeeIndex: number | null;
   if (ForkSeq[fork] >= ForkSeq.gloas && chain.config.getForkSeq(attSlot) >= ForkSeq.gloas) {
     // [REJECT] `aggregate.data.index < 2`.

@@ -33,6 +33,8 @@ export enum BlockErrorCode {
   PROPOSAL_SIGNATURE_INVALID = "BLOCK_ERROR_PROPOSAL_SIGNATURE_INVALID",
   /** The `block.proposer_index` is not known. */
   UNKNOWN_PROPOSER = "BLOCK_ERROR_UNKNOWN_PROPOSER",
+  /** The XMSS key of the proposer is not loaded, no Izar upgrade has run yet. */
+  PROPOSER_PUBKEY_NOT_LOADED = "BLOCK_ERROR_PROPOSER_PUBKEY_NOT_LOADED",
   /** A signature in the block is invalid (exactly which is unknown). */
   INVALID_SIGNATURE = "BLOCK_ERROR_INVALID_SIGNATURE",
   /** Block transition returns invalid state root. */
@@ -128,7 +130,12 @@ export type BlockErrorType =
   | {code: BlockErrorCode.BLOCK_SLOT_LIMIT_REACHED}
   | {code: BlockErrorCode.INCORRECT_PROPOSER; slot: Slot; root: RootHex; proposerIndex: ValidatorIndex}
   | {code: BlockErrorCode.PROPOSAL_SIGNATURE_INVALID; slot: Slot; root: RootHex}
-  | {code: BlockErrorCode.UNKNOWN_PROPOSER; slot: Slot; root: RootHex; proposerIndex: ValidatorIndex}
+  | {
+      code: BlockErrorCode.UNKNOWN_PROPOSER | BlockErrorCode.PROPOSER_PUBKEY_NOT_LOADED;
+      slot: Slot;
+      root: RootHex;
+      proposerIndex: ValidatorIndex;
+    }
   | {code: BlockErrorCode.INVALID_SIGNATURE; state: IBeaconStateView}
   | {
       code: BlockErrorCode.INVALID_STATE_ROOT;
