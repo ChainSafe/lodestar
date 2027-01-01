@@ -108,7 +108,8 @@ export class FrequencyStateArchiveStrategy implements StateArchiveStrategy {
     // starting from Mar 2024, the finalized state could be from disk or in memory
     let timer = metrics?.processFinalizedCheckpoint.frequencyStateArchive.startTimer();
     const finalizedHex = {epoch: finalized.epoch, rootHex: finalized.rootHex};
-    // Not cached when the node started from a persisted fork choice, which only builds the states its head needs
+    // Not cached when the node started from a persisted fork choice and the checkpoint is older than the restored states
+    // or off the head chain
     const finalizedStateOrBytes =
       (await this.regen.getCheckpointStateOrBytes(finalizedHex)) ??
       (await this.regen.regenCheckpointState(finalizedHex, RegenCaller.onForkChoiceFinalized));

@@ -527,10 +527,10 @@ export class BeaconChain implements IBeaconChain {
     }
 
     if (restored) {
-      const {baseState, headState} = restored;
-      if (baseState) {
-        blockStateCache.add(baseState);
-        checkpointStateCache.add(baseState.computeAnchorCheckpoint().checkpoint, baseState);
+      const {checkpointStates, headState} = restored;
+      for (const {checkpoint, state} of checkpointStates) {
+        blockStateCache.add(state);
+        checkpointStateCache.add(checkpoint, state);
       }
       blockStateCache.add(headState);
       blockStateCache.setHeadState(headState);
@@ -733,7 +733,7 @@ export class BeaconChain implements IBeaconChain {
       advanceRestoredForkChoice(this.forkChoice, this.clock.currentSlot);
     }
     await this.regen.init();
-    // The restore only built the states of its base and head, and the head may have moved since. Regenerate it before
+    // The restore only built the states of its head chain, and the head may have moved since. Regenerate it before
     // the archive store listens, archiving prunes the fork choice below the new finalized block, which cuts the replay
     // off from its base state.
     const head = this.forkChoice.getHead();

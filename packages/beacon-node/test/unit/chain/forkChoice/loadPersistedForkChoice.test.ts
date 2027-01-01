@@ -111,6 +111,7 @@ describe("loadPersistedForkChoice", () => {
     db.block.has = vi.fn(async (key: Uint8Array) => hotBlocks.has(toHex(key)));
     db.block.get = vi.fn(async (key: Uint8Array) => hotBlocks.get(toHex(key)) ?? null);
     db.blockArchive.getSlotByRoot = vi.fn(async () => null);
+    db.blockArchive.getByRoot = vi.fn(async () => null);
   });
 
   afterEach(async () => {
@@ -190,7 +191,7 @@ describe("loadPersistedForkChoice", () => {
     expect(restored?.head).toEqual({blockRoot: rootB, stateRoot: stateRootB});
     expect(restored?.slot).toBe(finalizedSlot + 4);
     expect(toHex(restored?.headState.hashTreeRoot() ?? new Uint8Array())).toBe(stateRootB);
-    expect(restored?.baseState).toBeNull();
+    expect(restored?.checkpointStates).toEqual([]);
     expect(replayed).toEqual([finalizedSlot + 1]);
   });
 
@@ -316,8 +317,45 @@ describe("loadPersistedForkChoice", () => {
     expect((await load(anchor, lastSlot + 2))?.head.blockRoot).toBe(rootB);
   });
 
-  it("replays from the seed state when the head chain goes through it at its epoch start", async () => {
-    const seedSlot = computeStartSlotAtEpoch(2);
+  it("returns the state of every checkpoint between the finalized state and the head", async () => {
+    // A <- B <- C, at the first slot of epoch 2 <- D, after skipping the first slots of epochs 3 and 4
+    const rootC = root(0xc);
+    const rootD = root(0xd);
+    const slotC = computeStartSlotAtEpoch(2);
+    const slotD = computeStartSlotAtEpoch(4) + 1;
+    const data = snapshot(slotD + 1);
+    for (const [i, [slot, blockRoot, parentRoot]] of (
+      [
+        [slotC, rootC, rootB],
+        [slotD, rootD, rootC],
+      ] as const
+    ).entries()) {
+      hotBlocks.set(blockRoot, block(slot, parentRoot, stateRootB));
+      data.nodes.push({
+        ...generateProtoBlock({slot, blockRoot, parentRoot, stateRoot: stateRootB, ...checkpoints}),
+        parent: i + 1,
+      });
+    }
+    data.voteNextIndices.fill(3);
+    data.voteNextSlots.fill(slotD);
+    // Rebuilding them takes precedence over a seed state, which leaves out the older ones
+    await write({seedState: {epoch: 4, root: rootC, bytesHash: rootC}}, data);
+
+    const restored = await load(anchorState(), slotD + 2);
+
+    expect(replayed).toEqual([finalizedSlot + 1, slotC, slotD]);
+    expect(
+      restored?.checkpointStates.map(({checkpoint, state}) => ({
+        epoch: checkpoint.epoch,
+        root: toHex(checkpoint.root),
+        slot: state.slot,
+      }))
+    ).toEqual([2, 3, 4].map((epoch) => ({epoch, root: rootC, slot: computeStartSlotAtEpoch(epoch)})));
+  });
+
+  it("replays from the seed state when finalized is too far to replay", async () => {
+    const seedEpoch = MAX_EPOCH_TO_PROCESS + 2;
+    const seedSlot = computeStartSlotAtEpoch(seedEpoch);
     const rootC = root(0xc);
     const stateRootC = root(0xc1);
     hotBlocks.set(rootC, block(seedSlot + 1, rootB, stateRootC));
@@ -335,17 +373,17 @@ describe("loadPersistedForkChoice", () => {
     data.voteNextIndices.fill(2);
     data.voteNextSlots.fill(seedSlot + 1);
     const seedBytes = new Uint8Array([1, 2, 3]);
-    const seed = {epoch: 2, root: rootB, bytesHash: hashSeedStateBytes(seedBytes)};
+    const seed = {epoch: seedEpoch, root: rootB, bytesHash: hashSeedStateBytes(seedBytes)};
     await store.writeSeedState(seed, seedBytes);
     await write({seedState: seed}, data);
     const anchor = anchorState();
     const seedStateRoot = root(0xb2);
-    anchor.loadOtherState = () => state({slot: seedSlot, stateRoot: seedStateRoot, epoch: 2, rootHex: rootB});
+    anchor.loadOtherState = () => state({slot: seedSlot, stateRoot: seedStateRoot, epoch: seedEpoch, rootHex: rootB});
 
     const restored = await load(anchor, seedSlot + 3);
 
     expect(toHex(restored?.headState.hashTreeRoot() ?? new Uint8Array())).toBe(stateRootC);
-    expect(toHex(restored?.baseState?.hashTreeRoot() ?? new Uint8Array())).toBe(seedStateRoot);
+    expect(restored?.checkpointStates.map(({state}) => toHex(state.hashTreeRoot()))).toEqual([seedStateRoot]);
     expect(replayed).toEqual([seedSlot + 1]);
 
     // A seed file that does not match its hash is rejected before it is loaded
@@ -384,14 +422,44 @@ describe("loadPersistedForkChoice", () => {
     await write({seedState: {epoch: 2, root: rootC, bytesHash: rootC}}, data);
     const restored = await load();
     expect(restored?.head.blockRoot).toBe(rootB);
-    expect(restored?.baseState).toBeNull();
+    expect(restored?.checkpointStates).toEqual([]);
+  });
+
+  it("rejects a snapshot with a usable seed state when its finalized block does not descend from the anchor", async () => {
+    const warn = vi.spyOn(logger, LogLevel.warn);
+    const seedEpoch = MAX_EPOCH_TO_PROCESS + 2;
+    const seedSlot = computeStartSlotAtEpoch(seedEpoch);
+    const data = snapshot(seedSlot + 2);
+    data.nodes[1] = {...data.nodes[1], slot: seedSlot};
+    data.voteNextSlots.fill(seedSlot);
+    const seedBytes = new Uint8Array([1, 2, 3]);
+    const seed = {epoch: seedEpoch, root: rootB, bytesHash: hashSeedStateBytes(seedBytes)};
+    await store.writeSeedState(seed, seedBytes);
+    await write({seedState: seed}, data);
+    const loadWithSeed = (anchor: IBeaconStateView) => {
+      anchor.loadOtherState = () => state({slot: seedSlot, stateRoot: stateRootB, epoch: seedEpoch, rootHex: rootB});
+      return load(anchor, seedSlot + 3);
+    };
+
+    // anchor Z (epoch 0) <- A
+    const rootZ = root(0x1);
+    hotBlocks.set(rootA, block(finalizedSlot, rootZ, root(0xa1)));
+    expect((await loadWithSeed(anchorState({epoch: 0, rootHex: rootZ, blockSlot: 0})))?.head.blockRoot).toBe(rootB);
+    // A checkpoint synced anchor of another chain
+    expect(await loadWithSeed(anchorState({epoch: 0, rootHex: root(0xd), blockSlot: 0}))).toBeNull();
+    expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.finalizedNotFromAnchor]);
   });
 
   it("falls back to the older generation when the seed state of the newest one is missing", async () => {
     const warn = vi.spyOn(logger, LogLevel.warn);
     await write({generation: 1}, snapshot(finalizedSlot + 2));
-    await write({generation: 2, seedState: {epoch: 1, root: rootA, bytesHash: rootA}}, snapshot(finalizedSlot + 3));
-    expect((await load())?.snapshot.currentSlot).toBe(finalizedSlot + 2);
+    const seedEpoch = MAX_EPOCH_TO_PROCESS + 2;
+    const headSlot = computeStartSlotAtEpoch(seedEpoch) + 1;
+    const data = snapshot(headSlot + 1);
+    data.nodes[1] = {...data.nodes[1], slot: headSlot};
+    data.voteNextSlots.fill(headSlot);
+    await write({generation: 2, seedState: {epoch: seedEpoch, root: rootA, bytesHash: rootA}}, data);
+    expect((await load(anchorState(), headSlot + 2))?.snapshot.currentSlot).toBe(finalizedSlot + 2);
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.noSeedState]);
   });
 
@@ -417,7 +485,7 @@ describe("loadPersistedForkChoice", () => {
     const restored = await load(anchor());
 
     expect(replayed).toEqual([2, finalizedSlot, finalizedSlot + 1]);
-    expect(restored?.baseState?.slot).toBe(finalizedSlot);
+    expect(restored?.checkpointStates.map(({state}) => state.slot)).toEqual([finalizedSlot]);
     expect(toHex(restored?.headState.hashTreeRoot() ?? new Uint8Array())).toBe(stateRootB);
 
     // A replayed archived block whose post-state root differs from the block's rejects the snapshot
