@@ -97,7 +97,7 @@ import {validateLightClientOptimisticUpdate} from "../../chain/validation/lightC
 import {validateGossipPayloadAttestationMessage} from "../../chain/validation/payloadAttestationMessage.js";
 import {validateGossipProposerPreferences} from "../../chain/validation/proposerPreferences.js";
 import {OpSource} from "../../chain/validatorMonitor.js";
-import {hasValidatorPubkey} from "../../chain/xmss.js";
+import {hasValidatorPubkey, isXmssPubkeyNotLoaded} from "../../chain/xmss.js";
 import {Metrics} from "../../metrics/index.js";
 import {getBlobKzgCommitments, getDataColumnSidecarSlot} from "../../util/dataColumns.js";
 import {callAfterIO, callInNextEventLoop} from "../../util/eventLoop.js";
@@ -293,6 +293,10 @@ function getSequentialHandlers(modules: ValidatorFnsModules, options: GossipHand
               root: blockRootHex,
               proposerIndex,
             });
+          }
+          // The signature can not be checked yet, which is not the fault of the peer
+          if (isXmssPubkeyNotLoaded(chain.pubkeyCache, fork, proposerIndex)) {
+            throw e;
           }
           await verifyBlockProposerSignature(chain, signedBlock, blockRootHex);
           chain.seenBlockProposers.observeBlockRoot(

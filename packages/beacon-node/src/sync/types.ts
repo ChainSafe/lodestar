@@ -1,5 +1,4 @@
-import {RootHex, Slot} from "@lodestar/types";
-import {SignedExecutionPayloadEnvelope} from "@lodestar/types/gloas";
+import {RootHex, SignedExecutionPayloadEnvelope, Slot} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {IBlockInput} from "../chain/blocks/blockInput/index.js";
 import {PayloadEnvelopeInput} from "../chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";

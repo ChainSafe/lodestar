@@ -19,8 +19,8 @@ export declare const XMSS_INTEROP_LAST_LEAF: number;
  */
 export declare class XmssSecretKey {
   /**
-   * Resolves with the key of `seed` over the leaves `firstLeaf..=lastLeaf`, generated off the JS thread. leanVM builds
-   * keys over `0..=2^b - 1` only. Takes time in proportion to the leaves: seconds for `2^15`.
+   * Resolves with the key of `seed` over the leaves `firstLeaf..=lastLeaf`, generated off the JS thread. eth-xmss-vrf
+   * builds keys over `0..=2^b - 1` only. Takes time in proportion to the leaves, on up to one thread per CPU.
    */
   static generate(seed: Uint8Array, firstLeaf: number, lastLeaf: number): Promise<XmssSecretKey>;
   /** Resolves with the XMSS key of the interop validator with the 32-byte BLS secret key `blsSecretKey`. */
@@ -71,14 +71,15 @@ export declare const PQ_ROLE: {
 export type PqRoleValue = (typeof PQ_ROLE)[keyof typeof PQ_ROLE];
 
 /**
- * The ERC-8517 account seed at `m/5326/3600/<chainId>/<role>/<account>` of `rootSeed`, the BIP-39 seed of a mnemonic
- * (16 to 64 bytes). The seeds of the ethPandaOps genesis tool and of Prysm's and Lighthouse's validator clients.
+ * The ERC-8517 account seed at `m/5326/3600/<chainId>/<role>/<account>/<generation>` of `rootSeed`, the BIP-39 seed of
+ * a mnemonic (16 to 64 bytes). The first keys of an account are those of generation 0.
  */
 export declare function pqAccountSeed(
   rootSeed: Uint8Array,
   chainId: number,
   role: PqRoleValue,
-  account: number
+  account: number,
+  generation: number
 ): Uint8Array;
 
 /** The seed of the leanXMSS key of an ERC-8517 account seed. */

@@ -3,7 +3,7 @@ import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
 import {ApiOptions} from "../../options.js";
 import {getBlockResponse} from "../beacon/blocks/utils.js";
-import {getStateResponseWithRegen} from "../beacon/state/utils.js";
+import {getStateResponseWithRegen, loadStateViewIfBytes} from "../beacon/state/utils.js";
 import {ApiModules} from "../types.js";
 
 export function getProofApi(
@@ -23,7 +23,8 @@ export function getProofApi(
 
       const res = await getStateResponseWithRegen(chain, sync, stateId);
 
-      const state = res.state instanceof Uint8Array ? chain.getHeadState().loadOtherState(res.state) : res.state;
+      using disposableState = loadStateViewIfBytes(chain, res.state);
+      const state = disposableState.state;
 
       return {
         data: state.createMultiProof(descriptor),

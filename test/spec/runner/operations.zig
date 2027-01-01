@@ -239,7 +239,8 @@ pub fn TestCase(comptime fork: ForkSeq, comptime operation: Operation) type {
                 },
                 .deposit_request => {
                     if (comptime fork.gte(.izar)) {
-                        try state_transition.processDepositRequestIzar(state, &self.op);
+                        // `apply_parent_execution_payload` refunds the request, no operation processes it
+                        return error.InvalidAtFork;
                     } else {
                         try state_transition.processDepositRequest(fork, state, &self.op);
                     }

@@ -68,6 +68,14 @@ export function hasValidatorPubkey(pubkeyCache: PubkeyCache, index: ValidatorInd
 }
 
 /**
+ * Whether validator `index` signs with an XMSS key at `fork` but the cache only has its BLS key. The Izar upgrade loads
+ * the XMSS keys, and a node that is behind at the fork receives Izar blocks before it runs the upgrade
+ */
+export function isXmssPubkeyNotLoaded(pubkeyCache: PubkeyCache, fork: ForkName, index: ValidatorIndex): boolean {
+  return isForkPostIzar(fork) && index < pubkeyCache.size && pubkeyCache.getXmssPubkey(index) === undefined;
+}
+
+/**
  * The public key of an indexed set, which names a validator, or of a single set, which carries the key, e.g. of a
  * builder. Null for other sets, an unknown validator and a key or signature of the wrong size.
  */

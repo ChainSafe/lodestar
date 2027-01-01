@@ -84,6 +84,8 @@ export enum BlockErrorCode {
   WRONG_SIGNATURE_COUNT = "BLOCK_ERROR_WRONG_SIGNATURE_COUNT",
   /** Bid parent block root does not match block parent root */
   BID_PARENT_ROOT_MISMATCH = "BLOCK_ERROR_BID_PARENT_ROOT_MISMATCH",
+  /** Bid parent block hash is neither the parent block's payload nor the payload the parent block builds on */
+  BID_PARENT_BLOCK_HASH_MISMATCH = "BLOCK_ERROR_BID_PARENT_BLOCK_HASH_MISMATCH",
   /** The parent block's execution payload has been verified as invalid */
   PARENT_EXECUTION_INVALID = "BLOCK_ERROR_PARENT_EXECUTION_INVALID",
   /**
@@ -172,6 +174,7 @@ export type BlockErrorType =
       bidParentRoot: RootHex;
       blockParentRoot: RootHex;
     }
+  | {code: BlockErrorCode.BID_PARENT_BLOCK_HASH_MISMATCH; parentRoot: RootHex; parentBlockHash: RootHex}
   | {code: BlockErrorCode.PARENT_EXECUTION_INVALID; parentRoot: RootHex}
   | {code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN; parentRoot: RootHex; parentBlockHash: RootHex}
   | {code: BlockErrorCode.NON_LINEAR_PAYLOAD_ROOTS; parentBlockHash: RootHex; expectedBlockHash: RootHex};

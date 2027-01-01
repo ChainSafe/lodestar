@@ -1,4 +1,5 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {getValidatorApi} from "../../../../../src/api/impl/validator/index.js";
 import {defaultApiOptions} from "../../../../../src/api/options.js";
@@ -8,6 +9,7 @@ import {
   ProposerPreferencesErrorCode,
 } from "../../../../../src/chain/errors/index.js";
 import {validateGossipProposerPreferences} from "../../../../../src/chain/validation/proposerPreferences.js";
+import {Metrics} from "../../../../../src/metrics/index.js";
 import {ApiTestModules, getApiTestModules} from "../../../../utils/api.js";
 
 vi.mock("../../../../../src/chain/validation/proposerPreferences.js", async (importActual) => ({
@@ -18,17 +20,19 @@ vi.mock("../../../../../src/chain/validation/proposerPreferences.js", async (imp
 describe("api/validator - submitProposerPreferences", () => {
   let modules: ApiTestModules;
   let api: ReturnType<typeof getValidatorApi>;
+  const registerLocalValidator = vi.fn();
 
   function signedPreferences(validatorIndex: number) {
     const signed = ssz.gloas.SignedProposerPreferences.defaultValue();
     signed.message.validatorIndex = validatorIndex;
-    signed.message.proposalSlot = 160 + validatorIndex;
+    signed.message.proposalSlot = (5 + validatorIndex) * SLOTS_PER_EPOCH;
     return signed;
   }
 
   beforeEach(() => {
     modules = getApiTestModules();
-    api = getValidatorApi(defaultApiOptions, modules);
+    Object.defineProperty(modules.chain, "validatorMonitor", {value: {registerLocalValidator}});
+    api = getValidatorApi(defaultApiOptions, {...modules, metrics: {} as Metrics});
     vi.spyOn(modules.chain.clock, "currentEpoch", "get").mockReturnValue(5);
     modules.network.publishProposerPreferences = vi.fn().mockResolvedValue(1);
   });
@@ -66,6 +70,14 @@ describe("api/validator - submitProposerPreferences", () => {
     const [epoch, indices] = modules.chain.updateAttachedValidators.mock.calls[0];
     expect(epoch).toBe(5);
     expect([...indices].sort()).toEqual([0, 1]);
+    // Before the custody update, a slow one must not delay the monitoring of an imminent proposal
+    expect(registerLocalValidator.mock.calls.sort()).toEqual([
+      [0, 5],
+      [1, 6],
+    ]);
+    expect(Math.max(...registerLocalValidator.mock.invocationCallOrder)).toBeLessThan(
+      modules.chain.updateAttachedValidators.mock.invocationCallOrder[0]
+    );
     expect(modules.network.publishProposerPreferences).toHaveBeenCalledOnce();
   });
 
@@ -81,5 +93,6 @@ describe("api/validator - submitProposerPreferences", () => {
     await expect(api.submitProposerPreferences({signedProposerPreferences: [signedPreferences(0)]})).rejects.toThrow();
 
     expect(modules.chain.updateAttachedValidators).not.toHaveBeenCalled();
+    expect(registerLocalValidator).not.toHaveBeenCalled();
   });
 });

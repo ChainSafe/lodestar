@@ -44,7 +44,7 @@ pub fn computeExitEpochAndUpdateChurn(
 ) !u64 {
     const state_earliest_exit_epoch = try state.earliestExitEpoch();
     var earliest_exit_epoch = @max(state_earliest_exit_epoch, computeActivationExitEpoch(epoch_cache.epoch));
-    const per_epoch_churn = if (comptime fork.gte(.gloas)) getExitChurnLimit(epoch_cache) else getActivationExitChurnLimit(epoch_cache);
+    const per_epoch_churn = if (comptime fork.gte(.gloas)) getExitChurnLimit(fork, epoch_cache) else getActivationExitChurnLimit(epoch_cache);
 
     const state_exit_balance_to_consume = try state.exitBalanceToConsume();
     // New epoch for exits.

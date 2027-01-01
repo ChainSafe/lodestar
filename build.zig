@@ -80,13 +80,13 @@ fn configureEreVerifier(b: *std.Build, result: zbuild.BuildResult) void {
     }
 }
 
-/// Links `rust/lean_xmss`, a Rust crate that wraps leanVM's leanXMSS, into the `xmss` module. A
+/// Links `rust/lean_xmss`, a Rust crate that wraps eth-xmss-vrf's leanXMSS, into the `xmss` module. A
 /// target with no Rust triple here gets the module with `lean_xmss_available = false`, and fails to
 /// compile it.
 ///
 /// The archive is built once per machine, not per checkout: it lives in Zig's global cache under
 /// a hash of what determines it, and cargo runs only when that archive is missing. Running cargo
-/// needs rustup, which installs the toolchain `rust-toolchain.toml` pins.
+/// needs a C linker for the host and rustup, which installs the toolchain `rust-toolchain.toml` pins.
 fn configureLeanXmss(b: *std.Build, result: zbuild.BuildResult) void {
     const module = result.module("xmss").?;
     const target = module.resolved_target.?;
@@ -98,7 +98,7 @@ fn configureLeanXmss(b: *std.Build, result: zbuild.BuildResult) void {
     module.addOptions("xmss_options", options);
     const rust_triple = triple orelse return;
 
-    // The crate asserts leanVM's sizes against these, which `src/xmss` passes buffers of.
+    // The crate asserts eth-xmss-vrf's sizes against these, which `src/xmss` passes buffers of.
     const constants = @import("src/constants/root.zig");
     const env = [_][]const u8{
         b.fmt("LODESTAR_XMSS_PUBKEY_SIZE={d}", .{constants.XMSS_PUBKEY_SIZE}),
@@ -130,7 +130,7 @@ fn configureLeanXmss(b: *std.Build, result: zbuild.BuildResult) void {
     run.addArgs(&env);
 }
 
-/// A hash of everything that determines the archive: the crate's files, which pin leanVM and the
+/// A hash of everything that determines the archive: the crate's files, which pin eth-xmss-vrf and the
 /// Rust toolchain, the target and cargo's environment. A file added to the crate is added here.
 fn leanXmssArchiveKey(b: *std.Build, crate: []const u8, rust_triple: []const u8, env: []const []const u8) ![32]u8 {
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});

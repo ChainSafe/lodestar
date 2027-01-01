@@ -9,8 +9,10 @@ const BeaconBlock = @import("fork_types").BeaconBlock;
 const EpochCache = @import("../cache/epoch_cache.zig").EpochCache;
 const PqRegistrationPositionsCache = @import("../cache/pq_registration_cache.zig").PqRegistrationPositionsCache;
 const preset = @import("preset").preset;
-const processDepositRequest = @import("./process_deposit_request.zig").processDepositRequest;
-const processDepositRequestIzar = @import("./process_deposit_request.zig").processDepositRequestIzar;
+const deposit_request = @import("./process_deposit_request.zig");
+const processDepositRequest = deposit_request.processDepositRequest;
+const queueLegacyDepositRefund = deposit_request.queueLegacyDepositRefund;
+const processValidatorDepositRequest = deposit_request.processValidatorDepositRequest;
 const processWithdrawalRequest = @import("./process_withdrawal_request.zig").processWithdrawalRequest;
 const processConsolidationRequest = @import("./process_consolidation_request.zig").processConsolidationRequest;
 const processBuilderDepositRequest = @import("./process_builder_deposit_request.zig").processBuilderDepositRequestWithIndex;
@@ -43,18 +45,28 @@ pub fn processParentExecutionPayload(
     const requests = &block.body().inner.parent_execution_requests;
     const is_parent_block_full = std.mem.eql(u8, &bid.parent_block_hash, try parent_bid.getFieldRoot("block_hash"));
     if (!is_parent_block_full) {
-        const pq_empty = if (comptime fork.gte(.heze))
-            requests.validator_pq_registrations.items.len == 0 and requests.builder_pq_registrations.items.len == 0
-        else
-            true;
-        if (requests.deposits.items.len != 0 or
-            requests.withdrawals.items.len != 0 or
-            requests.consolidations.items.len != 0 or
-            requests.builder_deposits.items.len != 0 or
-            requests.builder_exits.items.len != 0 or
-            !pq_empty)
-        {
-            if (comptime fork.gte(.heze)) {
+        const is_empty = inline for (@typeInfo(ForkTypes(fork).ExecutionRequests.Type).@"struct".field_names) |name| {
+            if (@field(requests, name).items.len != 0) break false;
+        } else true;
+        if (!is_empty) {
+            if (comptime fork.gte(.izar)) {
+                try Diagnostics.fail(
+                    diag,
+                    error.ParentExecutionRequestsNotEmpty,
+                    "deposits={d} withdrawals={d} consolidations={d} legacy_builder_deposits={d} builder_exits={d} validator_pq_registrations={d} builder_pq_registrations={d} validator_deposits={d} builder_deposits={d}",
+                    .{
+                        requests.deposits.items.len,
+                        requests.withdrawals.items.len,
+                        requests.consolidations.items.len,
+                        requests.legacy_builder_deposits.items.len,
+                        requests.builder_exits.items.len,
+                        requests.validator_pq_registrations.items.len,
+                        requests.builder_pq_registrations.items.len,
+                        requests.validator_deposits.items.len,
+                        requests.builder_deposits.items.len,
+                    },
+                );
+            } else if (comptime fork.gte(.heze)) {
                 try Diagnostics.fail(
                     diag,
                     error.ParentExecutionRequestsNotEmpty,
@@ -83,8 +95,29 @@ pub fn processParentExecutionPayload(
 
     var requests_root: [32]u8 = undefined;
     if (comptime fork.gte(.izar)) {
-        // The Izar type is the Heze type, a full parent from before the upgrade is checked like any other
-        try ForkTypes(fork).ExecutionRequests.value.hashTreeRoot(requests, &requests_root);
+        const parent_bid_slot = try parent_bid.get("slot");
+        if (computeEpochAtSlot(parent_bid_slot) < config.chain.IZAR_FORK_EPOCH) {
+            if (requests.validator_deposits.items.len != 0 or requests.builder_deposits.items.len != 0) {
+                try Diagnostics.fail(
+                    diag,
+                    error.PreIzarParentDepositsNotEmpty,
+                    "parent_bid_slot={d} validator_deposits={d} builder_deposits={d}",
+                    .{ parent_bid_slot, requests.validator_deposits.items.len, requests.builder_deposits.items.len },
+                );
+            }
+            const heze_requests: ForkTypes(.heze).ExecutionRequests.Type = .{
+                .deposits = requests.deposits,
+                .withdrawals = requests.withdrawals,
+                .consolidations = requests.consolidations,
+                .builder_deposits = requests.legacy_builder_deposits,
+                .builder_exits = requests.builder_exits,
+                .validator_pq_registrations = requests.validator_pq_registrations,
+                .builder_pq_registrations = requests.builder_pq_registrations,
+            };
+            try ForkTypes(.heze).ExecutionRequests.value.hashTreeRoot(&heze_requests, &requests_root);
+        } else {
+            try ForkTypes(fork).ExecutionRequests.value.hashTreeRoot(requests, &requests_root);
+        }
     } else if (comptime fork.gte(.heze)) {
         const parent_bid_slot = try parent_bid.get("slot");
         if (computeEpochAtSlot(parent_bid_slot) < config.chain.HEZE_FORK_EPOCH) {
@@ -160,7 +193,10 @@ pub fn applyParentExecutionPayload(
 
     for (requests.deposits.items, 0..) |*deposit, i| {
         errdefer Diagnostics.fallback(diag, "operation=deposits index={d} parent_slot={d}", .{ i, parent_slot });
-        if (comptime fork.gte(.izar)) try processDepositRequestIzar(state, deposit) else try processDepositRequest(fork, state, deposit);
+        if (comptime fork.gte(.izar))
+            try queueLegacyDepositRefund(state, &deposit.withdrawal_credentials, deposit.amount)
+        else
+            try processDepositRequest(fork, state, deposit);
     }
 
     for (requests.withdrawals.items, 0..) |*withdrawal, i| {
@@ -171,6 +207,12 @@ pub fn applyParentExecutionPayload(
     for (requests.consolidations.items, 0..) |*consolidation, i| {
         errdefer Diagnostics.fallback(diag, "operation=consolidations index={d} parent_slot={d}", .{ i, parent_slot });
         try processConsolidationRequest(fork, io, config, epoch_cache, state, consolidation);
+    }
+
+    if (comptime fork.gte(.izar)) {
+        for (requests.legacy_builder_deposits.items) |*deposit| {
+            try queueLegacyDepositRefund(state, &deposit.withdrawal_credentials, deposit.amount);
+        }
     }
 
     const has_builder_pq_registrations = if (comptime fork == .heze)
@@ -185,14 +227,25 @@ pub fn applyParentExecutionPayload(
         null;
     defer if (indexed_builder) |*indexed| indexed.deinit();
 
-    if (indexed_builder) |*indexed| {
+    // Izar processes builder deposits after the exits, every fork before it processes them first
+    if (comptime fork.lt(.izar)) {
         for (requests.builder_deposits.items, 0..) |*request, i| {
             errdefer Diagnostics.fallback(diag, "operation=builder_deposits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderDepositRequest(fork, config, state, request, indexed);
+            try processBuilderDepositRequest(fork, config, state, request, &indexed_builder.?);
         }
-        for (requests.builder_exits.items, 0..) |*request, i| {
-            errdefer Diagnostics.fallback(diag, "operation=builder_exits index={d} parent_slot={d}", .{ i, parent_slot });
-            try processBuilderExitRequest(fork, config, state, request, indexed);
+    }
+    for (requests.builder_exits.items, 0..) |*request, i| {
+        errdefer Diagnostics.fallback(diag, "operation=builder_exits index={d} parent_slot={d}", .{ i, parent_slot });
+        try processBuilderExitRequest(fork, config, state, request, &indexed_builder.?);
+    }
+    if (comptime fork.gte(.izar)) {
+        for (requests.validator_deposits.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=validator_deposits index={d} parent_slot={d}", .{ i, parent_slot });
+            try processValidatorDepositRequest(state, request);
+        }
+        for (requests.builder_deposits.items, 0..) |*request, i| {
+            errdefer Diagnostics.fallback(diag, "operation=builder_deposits index={d} parent_slot={d}", .{ i, parent_slot });
+            try processBuilderDepositRequest(fork, config, state, request, &indexed_builder.?);
         }
     }
 

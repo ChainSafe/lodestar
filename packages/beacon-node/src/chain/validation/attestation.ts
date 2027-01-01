@@ -392,22 +392,25 @@ async function validateAttestationNoSignatureCheck(
     // -- i.e. `compute_epoch_at_slot(attestation.data.slot) in (get_previous_epoch(state), get_current_epoch(state))`
     verifyPropagationSlotRange(fork, chain, attestationOrCache.attestation.data.slot);
 
-    // [IGNORE] The attestation is for the upgrade epoch or later
-    if (isForkPostIzar(fork) && targetEpoch < chain.config.IZAR_FORK_EPOCH) {
-      throw new AttestationError(GossipAction.IGNORE, {code: AttestationErrorCode.PRE_IZAR_TARGET_EPOCH, targetEpoch});
-    }
-  }
+    if (isForkPostIzar(fork)) {
+      // [IGNORE] The attestation is for the upgrade epoch or later
+      if (targetEpoch < chain.config.IZAR_FORK_EPOCH) {
+        throw new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.PRE_IZAR_TARGET_EPOCH,
+          targetEpoch,
+        });
+      }
 
-  if (isForkPostIzar(fork)) {
-    // [IGNORE] The head state holds the attesting set of the target epoch: the clock disparity admits a target two
-    // epochs before the head state's
-    const headEpoch = computeEpochAtSlot(chain.forkChoice.getHead().slot);
-    if (targetEpoch + 1 < headEpoch) {
-      throw new AttestationError(GossipAction.IGNORE, {
-        code: AttestationErrorCode.TARGET_EPOCH_BEFORE_HEAD_PREVIOUS_EPOCH,
-        targetEpoch,
-        headEpoch,
-      });
+      // [IGNORE] The attested block's state holds the attesting set of the target epoch
+      const block = chain.forkChoice.getBlockDefaultStatus(attData.beaconBlockRoot);
+      // block being null will be handled by `verifyHeadBlockAndTargetRoot`
+      if (block !== null && targetEpoch + 1 < computeEpochAtSlot(block.slot)) {
+        throw new AttestationError(GossipAction.IGNORE, {
+          code: AttestationErrorCode.TARGET_EPOCH_BEFORE_BLOCK_PREVIOUS_EPOCH,
+          targetEpoch,
+          blockEpoch: computeEpochAtSlot(block.slot),
+        });
+      }
     }
   }
 
@@ -658,13 +661,14 @@ export function verifyPropagationSlotRange(fork: ForkName, chain: IBeaconChain, 
     });
   }
 
+  const currentSlot = chain.clock.currentSlot;
+  const withinPastDisparity = currentSlot > 0 && chain.clock.isCurrentSlotGivenGossipDisparity(currentSlot - 1);
+
   // Post deneb the attestations are valid for current as well as previous epoch
   // while pre deneb they are valid for ATTESTATION_PROPAGATION_SLOT_RANGE
   //
   // see: https://github.com/ethereum/consensus-specs/pull/3360
   if (ForkSeq[fork] < ForkSeq.deneb) {
-    const currentSlot = chain.clock.currentSlot;
-    const withinPastDisparity = currentSlot > 0 && chain.clock.isCurrentSlotGivenGossipDisparity(currentSlot - 1);
     const earliestPermissibleSlot = Math.max(
       // Pre-Deneb propagation is time-bounded: an attestation remains valid at the exact old
       // boundary `compute_time_at_slot(slot + range + 1) + MAXIMUM_GOSSIP_CLOCK_DISPARITY`.
@@ -695,9 +699,7 @@ export function verifyPropagationSlotRange(fork: ForkName, chain: IBeaconChain, 
     }
 
     // lower bound for previous epoch is same as epoch of earliestPermissibleSlot
-    const currentEpochWithPastTolerance = computeEpochAtSlot(
-      chain.clock.slotWithPastTolerance(chain.config.MAXIMUM_GOSSIP_CLOCK_DISPARITY / 1000)
-    );
+    const currentEpochWithPastTolerance = computeEpochAtSlot(withinPastDisparity ? currentSlot - 1 : currentSlot);
 
     const earliestPermissiblePreviousEpoch = Math.max(currentEpochWithPastTolerance - 1, 0);
     if (attestationEpoch < earliestPermissiblePreviousEpoch) {

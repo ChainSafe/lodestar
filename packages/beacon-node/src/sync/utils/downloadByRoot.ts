@@ -22,7 +22,7 @@ import {IBeaconChain} from "../../chain/interface.js";
 import {attesterSlashingsDisabledAtSlot} from "../../chain/opPools/utils.js";
 import {hasOneSignaturePerAttester, hasValidSignatureCounts} from "../../chain/validation/block.js";
 import {validateFuluBlockDataColumnSidecars} from "../../chain/validation/dataColumnSidecar.js";
-import {hasValidatorPubkey, verifyXmssSignatureSet} from "../../chain/xmss.js";
+import {hasValidatorPubkey, isXmssPubkeyNotLoaded, verifyXmssSignatureSet} from "../../chain/xmss.js";
 import {INetwork} from "../../network/interface.js";
 import {PeerSyncMeta} from "../../network/peers/peersData.js";
 import {prettyPrintPeerIdStr} from "../../network/util.js";
@@ -334,6 +334,15 @@ export async function fetchAndValidateBlock({
   }
   // Not marked as verified, the block has not passed proposer or ancestry checks yet
   if (!chain.seenBlockInputCache.isVerifiedProposerSignature(slot, blockRootHex, block.signature)) {
+    if (isXmssPubkeyNotLoaded(chain.pubkeyCache, fork, proposerIndex)) {
+      throw new DownloadByRootError({
+        code: DownloadByRootErrorCode.PROPOSER_PUBKEY_NOT_LOADED,
+        peer: prettyPrintPeerIdStr(peerIdStr),
+        slot,
+        blockRoot: blockRootHex,
+        proposerIndex,
+      });
+    }
     const signatureSet = getBlockProposerSignatureSet(chain.config, block);
     const isValid = isForkPostIzar(chain.config.getForkName(slot))
       ? verifyXmssSignatureSet(chain.pubkeyCache, signatureSet)
@@ -493,6 +502,8 @@ export enum DownloadByRootErrorCode {
   /** An attestation or attester slashing of an Izar block does not have one signature for each attester */
   WRONG_SIGNATURE_COUNT = "DOWNLOAD_BY_ROOT_ERROR_WRONG_SIGNATURE_COUNT",
   UNKNOWN_PROPOSER = "DOWNLOAD_BY_ROOT_ERROR_UNKNOWN_PROPOSER",
+  /** The node has not run the Izar upgrade yet, so it can not check the signature of an Izar block */
+  PROPOSER_PUBKEY_NOT_LOADED = "DOWNLOAD_BY_ROOT_ERROR_PROPOSER_PUBKEY_NOT_LOADED",
   PROPOSAL_SIGNATURE_INVALID = "DOWNLOAD_BY_ROOT_ERROR_PROPOSAL_SIGNATURE_INVALID",
   TOO_MANY_KZG_COMMITMENTS = "DOWNLOAD_BY_ROOT_ERROR_TOO_MANY_KZG_COMMITMENTS",
   Z = "DOWNLOAD_BY_ROOT_ERROR_Z",
@@ -553,7 +564,7 @@ export type DownloadByRootErrorType =
       blockRoot: string;
     }
   | {
-      code: DownloadByRootErrorCode.UNKNOWN_PROPOSER;
+      code: DownloadByRootErrorCode.UNKNOWN_PROPOSER | DownloadByRootErrorCode.PROPOSER_PUBKEY_NOT_LOADED;
       peer: string;
       slot: Slot;
       blockRoot: string;

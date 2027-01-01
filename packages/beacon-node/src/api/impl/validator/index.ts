@@ -108,7 +108,7 @@ import {isOptimisticBlock} from "../../../util/forkChoice.js";
 import {getBlockGraffiti, toGraffitiBytes} from "../../../util/graffiti.js";
 import {getLodestarClientVersion} from "../../../util/metadata.js";
 import {ApiOptions} from "../../options.js";
-import {getStateResponseWithRegen} from "../beacon/state/utils.js";
+import {getStateResponseWithRegen, getStateValidatorIndex, loadStateViewIfBytes} from "../beacon/state/utils.js";
 import {ApiError, FailureList, IndexedError, NodeIsSyncing, OnlySupportedByDVT} from "../errors.js";
 import {ApiModules} from "../types.js";
 import {notWhileSyncing} from "../utils.js";
@@ -1296,7 +1296,7 @@ export function getValidatorApi(
         slot,
         parentSlot,
         parentBlockRoot: parentBlockRootHex,
-        parentBlockHash: parentBlock.executionPayloadBlockHash,
+        parentBlockHash: bidParentBlockHash,
         fork,
         builderBoostFactor,
         strictFeeRecipientCheck,
@@ -1701,20 +1701,20 @@ export function getValidatorApi(
         }
       }
 
-      if (!state) {
-        if (epoch >= currentEpoch - 1) {
-          // Cached beacon state stores proposers for previous, current and next epoch. The
-          // requested epoch is within that range, we can use the head state at current epoch
-          state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
-        } else {
-          const res = await getStateResponseWithRegen(chain, sync, startSlot);
+      using disposableState =
+        !state && epoch < currentEpoch - 1
+          ? loadStateViewIfBytes(chain, (await getStateResponseWithRegen(chain, sync, startSlot)).state)
+          : null;
 
-          state = res.state instanceof Uint8Array ? chain.getHeadState().loadOtherState(res.state) : res.state;
-
-          if (state.epoch !== epoch) {
-            throw Error(`Loaded state epoch ${state.epoch} does not match requested epoch ${epoch}`);
-          }
+      if (disposableState) {
+        state = disposableState.state;
+        if (state.epoch !== epoch) {
+          throw Error(`Loaded state epoch ${state.epoch} does not match requested epoch ${epoch}`);
         }
+      } else if (!state) {
+        // Cached beacon state stores proposers for previous, current and next epoch. The
+        // requested epoch is within that range, we can use the head state at current epoch
+        state = await chain.getHeadStateAtCurrentEpoch(RegenCaller.getDuties);
       }
 
       state = getIzarForkEpochDutiesState(state, epoch, head.blockRoot);
@@ -2273,9 +2273,10 @@ export function getValidatorApi(
 
       const filteredRegistrations = registrations.filter((registration) => {
         const {pubkey} = registration.message;
-        const validatorIndex = chain.pubkeyCache.getIndex(pubkey);
-        if (validatorIndex === null || validatorIndex >= headState.validatorCount) return false;
+        const resp = getStateValidatorIndex(pubkey, headState, chain.pubkeyCache);
+        if (!resp.valid) return false;
 
+        const {validatorIndex} = resp;
         const validator = headState.getValidator(validatorIndex);
         const status = getValidatorStatus(validator, headState.getBalance(validatorIndex), currentEpoch);
         return (
@@ -2299,12 +2300,19 @@ export function getValidatorApi(
       const failures: FailureList = [];
       // Preferences submitted here are signed by validators using this node, gossiped ones are not
       const attachedValidatorIndices: ValidatorIndex[] = [];
+      const onAttachedValidator = ({validatorIndex, proposalSlot}: gloas.ProposerPreferences): void => {
+        attachedValidatorIndices.push(validatorIndex);
+        // From Izar a proposer without an attestation duty does not subscribe to a committee subnet
+        if (metrics) {
+          chain.validatorMonitor?.registerLocalValidator(validatorIndex, computeEpochAtSlot(proposalSlot));
+        }
+      };
 
       await Promise.all(
         signedProposerPreferences.map(async (signed, i) => {
           try {
             await validateGossipProposerPreferences(chain, signed);
-            attachedValidatorIndices.push(signed.message.validatorIndex);
+            onAttachedValidator(signed.message);
 
             chain.proposerPreferencesPool.add(signed);
             await network.publishProposerPreferences(signed);
@@ -2320,7 +2328,7 @@ export function getValidatorApi(
             };
 
             if (e instanceof ProposerPreferencesError && e.type.code === ProposerPreferencesErrorCode.ALREADY_KNOWN) {
-              attachedValidatorIndices.push(signed.message.validatorIndex);
+              onAttachedValidator(signed.message);
               logger.debug("Ignoring known signed proposer preferences", logCtx);
               return;
             }
@@ -2432,13 +2440,13 @@ export function getValidatorApi(
         );
       }
 
-      const envelope: ExecutionPayloadEnvelope = {
+      const envelope = {
         payload: executionPayload,
         executionRequests: executionRequests,
         builderIndex: BUILDER_INDEX_SELF_BUILD,
         beaconBlockRoot,
         parentBeaconBlockRoot: parentBlockRoot,
-      };
+      } as ExecutionPayloadEnvelope;
 
       logger.info("Produced execution payload envelope", {
         slot,

@@ -121,6 +121,7 @@ fn initCachedState(
     state: *AnyBeaconState,
     beacon_config: *const c.BeaconConfig,
     deposit_cache: ?*st.BuilderDepositSignatureCacheRc,
+    skip_sync_pubkeys: bool,
 ) !void {
     try cached_state.init(
         allocator,
@@ -131,7 +132,7 @@ fn initCachedState(
             .pubkey_cache = &pubkey.state.cache,
             .builder_deposit_signature_cache = deposit_cache,
         },
-        null,
+        if (skip_sync_pubkeys) .{ .skip_sync_committee_cache = state.forkSeq().lt(.altair), .skip_sync_pubkeys = true } else null,
     );
 }
 
@@ -163,7 +164,7 @@ pub fn createFromBytes(bytes: js.Uint8Array, config: *const BeaconConfig) !Beaco
     errdefer allocator.destroy(cached_state);
 
     const io = js.io();
-    try initCachedState(allocator, cached_state, io, state, &config_rc.instance.config, null);
+    try initCachedState(allocator, cached_state, io, state, &config_rc.instance.config, null, false);
 
     return .{
         .cached_state = cached_state,
@@ -444,15 +445,22 @@ pub fn historicalSummaries(self: *BeaconStateView) !js.Array {
 }
 
 /// Get the pending deposits from the state (Electra+).
-/// Returns: Uint8Array of SSZ serialized PendingDeposits list
+/// Returns: Uint8Array of SSZ serialized PendingDeposits list, from Izar PendingValidatorDeposits
 pub fn pendingDeposits(self: *BeaconStateView) !js.Uint8Array {
     const cached_state = try self.acquireState();
     defer self.finishState();
 
+    if (cached_state.state.forkSeq().gte(.izar)) {
+        var pending_validator_deposits = try cached_state.state.pendingValidatorDeposits();
+        return serializeList(&pending_validator_deposits);
+    }
     var pending_deposits = cached_state.state.pendingDeposits() catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to get pendingDeposits");
     };
+    return serializeList(&pending_deposits);
+}
 
+fn serializeList(pending_deposits: anytype) !js.Uint8Array {
     const size = pending_deposits.serializedSize() catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to get pendingDeposits size");
     };
@@ -468,6 +476,10 @@ pub fn pendingDeposits(self: *BeaconStateView) !js.Uint8Array {
 pub fn pendingDepositsCount(self: *BeaconStateView) !js.Number {
     const cached_state = try self.acquireState();
     defer self.finishState();
+    if (cached_state.state.forkSeq().gte(.izar)) {
+        var pending_validator_deposits = try cached_state.state.pendingValidatorDeposits();
+        return js.Number.from(try pending_validator_deposits.length());
+    }
     var pending_deposits = try cached_state.state.pendingDeposits();
     return js.Number.from(try pending_deposits.length());
 }
@@ -1329,6 +1341,9 @@ pub fn loadOtherState(
     }
 
     const io = js.io();
+    // The loaded state can be from an orphaned branch, only the anchor state adds all of its validators
+    old_cached_state.epoch_cache.addActivatedPubkeys(io, new_state, &diagnostics) catch |err|
+        return throwStfError(&diagnostics, err);
     try initCachedState(
         allocator,
         new_cached_state,
@@ -1336,6 +1351,8 @@ pub fn loadOtherState(
         new_state,
         old_cached_state.config,
         old_cached_state.epoch_cache.builder_deposit_signature_cache,
+        // The cache of XMSS keys can hold keys of several branches
+        new_state.forkSeq().lt(.izar),
     );
     new_cached_state_initialized = true;
 
@@ -1878,7 +1895,7 @@ pub fn getIndicesInPayloadTimelinessCommittee(self: *BeaconStateView, validator_
     return js_types.wrap(js.Array, result);
 }
 
-/// The attesting set of an epoch from Izar: its core in rank order, its orbit
+/// The attesting set of an epoch from Izar: its core and its orbit, both
 /// sorted by index, and how many candidates the orbit was drawn from.
 pub fn getAttestingSet(self: *BeaconStateView, epoch_arg: js.Number) !js.Value {
     const env = js.env();

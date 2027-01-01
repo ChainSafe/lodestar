@@ -9,6 +9,7 @@ import {
   ForkSeq,
   XMSS_DEPOSIT_PREFIX_LENGTH,
   isForkPostGloas,
+  isForkPostIzar,
 } from "@lodestar/params";
 import {
   BeaconBlock,
@@ -37,6 +38,7 @@ import {
   izar,
   phase0,
   rewards,
+  ssz,
   sszTypesFor,
 } from "@lodestar/types";
 import {Checkpoint, Fork} from "@lodestar/types/phase0";
@@ -123,7 +125,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   // electra
   private cachedPendingPartialWithdrawals: electra.PendingPartialWithdrawals | null = null;
   private cachedPendingConsolidations: electra.PendingConsolidations | null = null;
-  private cachedPendingDeposits: electra.PendingDeposits | null = null;
+  private cachedPendingDeposits: electra.PendingDeposits | izar.PendingValidatorDeposits | null = null;
   private cachedPendingDepositsCount: number | null = null;
   private cachedPendingPartialWithdrawalsCount: number | null = null;
   private cachedPendingConsolidationsCount: number | null = null;
@@ -836,9 +838,11 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 
   // ─── electra ─────────────────────────────────────────────────────────────
 
-  get pendingDeposits(): electra.PendingDeposits {
+  get pendingDeposits(): electra.PendingDeposits | izar.PendingValidatorDeposits {
     if (this.cachedPendingDeposits === null) {
-      const type = sszTypesFor(this.forkName as ForkPostElectra).PendingDeposits;
+      const type = isForkPostIzar(this.forkName)
+        ? ssz.izar.PendingValidatorDeposits
+        : sszTypesFor(this.forkName as ForkPostElectra).PendingDeposits;
       this.cachedPendingDeposits = type.deserialize(this.binding.pendingDeposits);
     }
     return this.cachedPendingDeposits;

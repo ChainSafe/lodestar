@@ -1,7 +1,7 @@
 import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {createChainForkConfig} from "@lodestar/config";
-import {MAX_PENDING_DEPOSITS_PER_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -78,7 +78,7 @@ describe("NativeForkChoice attestations", () => {
       },
       signature: new Uint8Array(96),
     });
-    const limit = VALIDATOR_COUNT + MAX_PENDING_DEPOSITS_PER_EPOCH;
+    const limit = VALIDATOR_COUNT + MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR;
 
     forkChoice.onBlock(
       block,
@@ -133,7 +133,7 @@ describe("NativeForkChoice attestations", () => {
     const store = makeStore();
     const forkChoice = createForkChoice(store);
     forkChoice.updateTime(2 * SLOTS_PER_EPOCH);
-    const limit = VALIDATOR_COUNT + 3 * MAX_PENDING_DEPOSITS_PER_EPOCH;
+    const limit = VALIDATOR_COUNT + 3 * MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR;
     const slashing = (validatorIndex: number) => {
       const value = ssz.electra.AttesterSlashing.defaultValue();
       for (const [i, attestation] of [value.attestation1, value.attestation2].entries()) {

@@ -2,7 +2,8 @@ import {afterEach, beforeEach, describe, expect, it} from "vitest";
 import {createChainForkConfig} from "@lodestar/config";
 import {ExecutionStatus, PayloadStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {ssz} from "@lodestar/types";
+import {ForkName} from "@lodestar/params";
+import {gloas, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {migrateExecutionPayloadEnvelopesFromHotToColdDb} from "../../../../src/chain/archiveStore/utils/archiveBlocks.js";
 import {BeaconDb} from "../../../../src/db/beacon.js";
@@ -56,8 +57,8 @@ describe("migrateExecutionPayloadEnvelopesFromHotToColdDb", () => {
       if (archived.headerEnvelope === undefined) throw Error("expected a header entry");
       expect(
         ssz.gloas.SignedExecutionPayloadHeaderEnvelope.equals(
-          archived.headerEnvelope,
-          toSignedHeaderEnvelope(generateSignedExecutionPayloadEnvelope(slot))
+          archived.headerEnvelope as gloas.SignedExecutionPayloadHeaderEnvelope,
+          toSignedHeaderEnvelope<ForkName.gloas>(generateSignedExecutionPayloadEnvelope(slot))
         )
       ).toBe(true);
       expect(

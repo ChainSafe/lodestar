@@ -9,13 +9,16 @@ import {loadConfigYaml} from "../yaml.js";
 const specVersion = pinnedSpecFixtureVersions().consensus;
 
 // Not e2e, but slow. Run with e2e tests
+/** Raised for the core sizes of the orbit measurements */
+const measurementPresetFields: (keyof BeaconPreset)[] = ["ATTESTING_SET_LIMIT", "MAX_ATTESTATION_SIGNATURES_PER_BLOCK"];
+
 /**
  * Fields that we filter from local config when doing comparison.
  * Ideally this should be empty as it is not spec compliant
  */
-const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [];
+const ignoredLocalPresetFields: (keyof BeaconPreset)[] = [...measurementPresetFields];
 
-const ignoredRemotePresetFields: string[] = [];
+const ignoredRemotePresetFields: string[] = [...measurementPresetFields];
 
 describe("Ensure config is synced", () => {
   vi.setConfig({testTimeout: 60 * 1000});

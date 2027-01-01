@@ -280,6 +280,18 @@ describe("ValidatorMonitor", () => {
     // Hook runs on the last slot of epoch 2, so it summarizes epoch 1
     const headSlot = SLOTS_PER_EPOCH * 2;
     const prevEpochSlot = SLOTS_PER_EPOCH + 8;
+    const izarConfig = createChainForkConfig({
+      ...defaultChainConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 0,
+      IZAR_FORK_EPOCH: 0,
+    });
 
     function createMonitorWithMetrics(): {register: RegistryMetricCreator; monitor: ValidatorMonitor} {
       const register = new RegistryMetricCreator();
@@ -357,18 +369,6 @@ describe("ValidatorMonitor", () => {
 
     it("counts only the previous epoch's attesting set from Izar", async () => {
       const register = new RegistryMetricCreator();
-      const izarConfig = createChainForkConfig({
-        ...defaultChainConfig,
-        ALTAIR_FORK_EPOCH: 0,
-        BELLATRIX_FORK_EPOCH: 0,
-        CAPELLA_FORK_EPOCH: 0,
-        DENEB_FORK_EPOCH: 0,
-        ELECTRA_FORK_EPOCH: 0,
-        FULU_FORK_EPOCH: 0,
-        GLOAS_FORK_EPOCH: 0,
-        HEZE_FORK_EPOCH: 0,
-        IZAR_FORK_EPOCH: 0,
-      });
       const logger = getMockedLogger();
       const monitor = createValidatorMonitor(register, izarConfig, genesisTime, logger, {});
       const attestedCore = 1;
@@ -399,6 +399,81 @@ describe("ValidatorMonitor", () => {
         expect.objectContaining({validator: outsideSet})
       );
     });
+
+    it.each([
+      {hasBlock: true, summary: "canonical"},
+      {hasBlock: false, summary: "not_submitted"},
+    ])(
+      "only summarizes the proposal of an Izar proposer without an attestation duty: $summary",
+      async ({hasBlock, summary}) => {
+        const register = new RegistryMetricCreator();
+        const logger = getMockedLogger();
+        const monitor = createValidatorMonitor(register, izarConfig, genesisTime, logger, {});
+        const attester = 1;
+        const proposer = 2;
+        const setSlot = (slot: Slot): void => {
+          vi.setSystemTime(genesisTime * 1000 + slot * izarConfig.SLOT_DURATION_MS);
+        };
+
+        // Proposer preferences are submitted in the epoch before the proposal
+        vi.useFakeTimers();
+        setSlot(0);
+        monitor.registerLocalValidator(proposer, 1);
+        setSlot(SLOTS_PER_EPOCH);
+        monitor.registerLocalValidator(attester);
+        includeAttestation(monitor, attester, true);
+
+        const block = ssz.izar.BeaconBlock.defaultValue();
+        block.slot = prevEpochSlot;
+        block.proposerIndex = proposer;
+        if (hasBlock) {
+          monitor.registerBeaconBlock(OpSource.api, 0, block);
+          monitor.registerImportedBlock(block, {proposerBalanceDelta: 0});
+        }
+
+        const lastSlot = SLOTS_PER_EPOCH * 3 - 1;
+        const headState = createMockHeadState(lastSlot);
+        vi.spyOn(headState, "forkName", "get").mockReturnValue(ForkName.izar);
+        vi.spyOn(headState, "getAttestingSet").mockReturnValue({
+          core: Uint32Array.of(attester),
+          orbit: new Uint32Array(),
+        });
+        vi.spyOn(headState, "getPreviousEpochParticipation").mockReturnValue(0);
+        vi.spyOn(headState, "previousProposers", "get").mockReturnValue(
+          Array.from({length: SLOTS_PER_EPOCH}, (_, i) => (SLOTS_PER_EPOCH + i === prevEpochSlot ? proposer : 0))
+        );
+        vi.spyOn(headState, "getBlockRootAtSlot").mockReturnValue(ssz.izar.BeaconBlock.hashTreeRoot(block));
+        setSlot(lastSlot + 0.5);
+        monitor.onceEveryEndOfEpoch(headState);
+        monitor.scrapeMetrics(lastSlot);
+
+        expect(logger.debug).toHaveBeenCalledWith("Previous epoch block proposal", {
+          validator: proposer,
+          slot: prevEpochSlot,
+          epoch: 1,
+          summary,
+        });
+        expect(logger.debug).not.toHaveBeenCalledWith(
+          "Failed attestation in previous epoch",
+          expect.objectContaining({validator: proposer})
+        );
+        expect(await metricValue(register, "validator_monitor_prev_epoch_on_chain_attester_miss_total")).toBe(0);
+        // Only the attester is observed
+        for (const name of [
+          "validator_monitor_prev_epoch_attestations",
+          "validator_monitor_prev_epoch_attestation_aggregate_inclusions",
+          "validator_monitor_prev_epoch_attestation_block_inclusions",
+          "validator_monitor_prev_epoch_aggregates",
+        ]) {
+          expect(await metricValue(register, name, "count"), name).toBe(1);
+        }
+
+        // Both are pruned an epoch later
+        setSlot(lastSlot + SLOTS_PER_EPOCH + 0.5);
+        monitor.onceEveryEndOfEpoch(headState);
+        expect(monitor.getMonitoredValidatorIndices()).toEqual([]);
+      }
+    );
 
     it("does not count the same epoch twice", async () => {
       const {register, monitor} = createMonitorWithMetrics();

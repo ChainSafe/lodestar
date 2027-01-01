@@ -64,19 +64,10 @@ const skippedGossipTests: RegExp[] = [
   // Lodestar marks the proposer of every imported block as seen, so a block reusing the slot and proposer of
   // its anchor parent is ignored as a repeat proposal before the parent slot check rejects it
   /^gossip_beacon_block\/gossip_beacon_block__reject_slot_not_higher_than_parent$/,
-  // A bid parent block hash that matches neither payload variant of the parent is ignored as an unknown parent
-  // payload instead of rejected
-  /^gossip_beacon_block\/gossip_beacon_block__reject_bid_not_on_parent_execution_head$/,
-  // Lodestar ignores previous epoch attestations exactly MAXIMUM_GOSSIP_CLOCK_DISPARITY after the epoch window
-  // closes, the spec includes that end point
-  /^gossip_beacon_(attestation|aggregate_and_proof)\/.*__accepts_(first|last)_slot_when_epoch_window_closes$/,
   // A slot or epoch above Number.MAX_SAFE_INTEGER fails deserialization, so the message is rejected instead of ignored.
   // The network processor rejects slots >= 2^32 on purpose, see https://github.com/ChainSafe/lodestar/pull/10241
   /^gossip_voluntary_exit\/gossip_voluntary_exit__ignore_far_future_epoch$/,
   /^(gossip_(?:beacon_block|beacon_aggregate_and_proof|sync_committee_message|proposer_preferences))\/\1__ignore_far_future_slot$/,
-  // The vector imports the payload of the parent without sending its envelope on gossip, which the spec does not count
-  // as a known payload. Lodestar knows every imported payload, so the bid is valid instead of ignored.
-  /^gossip_execution_payload_bid\/gossip_execution_payload_bid__ignore_parent_block_hash_unknown$/,
   // The states and blocks of these vectors are of Gloas from before their Gloas fork epoch, Lodestar derives the fork of
   // a state or block from its slot
   /^gossip_proposer_preferences\/gossip_proposer_preferences__(ignore_pre_gloas_epoch|valid_at_gloas_fork_epoch)$/,

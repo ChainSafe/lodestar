@@ -7,7 +7,6 @@ import {
   SYNC_COMMITTEE_SUBNET_SIZE,
 } from "@lodestar/params";
 import {
-  IBeaconStateView,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
   getCurrentEpoch,
@@ -30,11 +29,13 @@ import {ApiError} from "../../errors.js";
 import {ApiModules} from "../../types.js";
 import {assertUniqueItems} from "../../utils.js";
 import {
+  DisposableStateView,
   filterStateValidatorsByStatus,
   getBuilderIndexByPubkey,
   getStateBuilderIndex,
   getStateResponseWithRegen,
   getStateValidatorIndex,
+  loadStateViewIfBytes,
   toValidatorResponse,
 } from "./utils.js";
 
@@ -45,19 +46,16 @@ export function getBeaconStateApi({
 }: Pick<ApiModules, "chain" | "config" | "sync">): ApplicationMethods<routes.beacon.state.Endpoints> {
   async function getState(
     stateId: routes.beacon.StateId
-  ): Promise<{state: IBeaconStateView; executionOptimistic: boolean; finalized: boolean}> {
+  ): Promise<DisposableStateView & {executionOptimistic: boolean; finalized: boolean}> {
     const {state, executionOptimistic, finalized} = await getStateResponseWithRegen(chain, sync, stateId);
 
-    return {
-      state: state instanceof Uint8Array ? chain.getHeadState().loadOtherState(state) : state,
-      executionOptimistic,
-      finalized,
-    };
+    return {...loadStateViewIfBytes(chain, state), executionOptimistic, finalized};
   }
 
   return {
     async getStateRoot({stateId}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       return {
         data: {root: state.hashTreeRoot()},
         meta: {executionOptimistic, finalized},
@@ -65,7 +63,8 @@ export function getBeaconStateApi({
     },
 
     async getStateFork({stateId}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       return {
         data: state.fork,
         meta: {executionOptimistic, finalized},
@@ -73,7 +72,8 @@ export function getBeaconStateApi({
     },
 
     async getStateRandao({stateId, epoch}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const stateEpoch = computeEpochAtSlot(state.slot);
       const usedEpoch = epoch ?? stateEpoch;
 
@@ -90,7 +90,8 @@ export function getBeaconStateApi({
     },
 
     async getStateFinalityCheckpoints({stateId}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       return {
         data: {
           currentJustified: state.currentJustifiedCheckpoint,
@@ -102,7 +103,8 @@ export function getBeaconStateApi({
     },
 
     async getStateValidators({stateId, validatorIds = [], statuses = []}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const currentEpoch = getCurrentEpoch(state);
       const {pubkeyCache} = chain;
 
@@ -159,7 +161,8 @@ export function getBeaconStateApi({
     },
 
     async getStateBuilders({stateId, builderIds = [], statuses = []}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       if (!isStatePostGloas(state)) {
         throw new ApiError(400, `Builders are not supported for pre-gloas state fork=${state.forkName}`);
       }
@@ -215,7 +218,8 @@ export function getBeaconStateApi({
     },
 
     async postStateValidatorIdentities({stateId, validatorIds = []}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const {pubkeyCache} = chain;
 
       let validatorIdentities: routes.beacon.ValidatorIdentities;
@@ -248,7 +252,8 @@ export function getBeaconStateApi({
     },
 
     async getStateValidator({stateId, validatorId}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const {pubkeyCache} = chain;
 
       const resp = getStateValidatorIndex(validatorId, state, pubkeyCache);
@@ -269,7 +274,8 @@ export function getBeaconStateApi({
     },
 
     async getStateValidatorBalances({stateId, validatorIds = []}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
 
       if (validatorIds.length) {
         assertUniqueItems(validatorIds, "Duplicate validator IDs provided");
@@ -308,7 +314,8 @@ export function getBeaconStateApi({
     },
 
     async getEpochCommittees({stateId, ...filters}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
 
       const stateEpoch = computeEpochAtSlot(state.slot);
       const epoch = filters.epoch ?? stateEpoch;
@@ -365,7 +372,8 @@ export function getBeaconStateApi({
      */
     async getEpochSyncCommittees({stateId, epoch}) {
       // TODO: Should pick a state with the provided epoch too
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
 
       // TODO: If possible compute the syncCommittees in advance of the fork and expose them here.
       // So the validators can prepare and potentially attest the first block. Not critical tho, it's very unlikely
@@ -396,7 +404,8 @@ export function getBeaconStateApi({
     },
 
     async getStatePtc({stateId, slot}) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       if (!isStatePostGloas(state)) {
         throw new ApiError(400, `Cannot retrieve PTC for pre-gloas state fork=${state.forkName}`);
       }
@@ -418,7 +427,8 @@ export function getBeaconStateApi({
     },
 
     async getPendingDeposits({stateId}, context) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const fork = state.forkName;
 
       if (!isStatePostElectra(state)) {
@@ -429,14 +439,15 @@ export function getBeaconStateApi({
 
       return {
         data: context?.returnBytes
-          ? sszTypesFor(state.forkName).PendingDeposits.serialize(pendingDeposits)
+          ? routes.beacon.state.getPendingDepositsType(fork).serialize(pendingDeposits)
           : pendingDeposits,
         meta: {executionOptimistic, finalized, version: fork},
       };
     },
 
     async getPendingPartialWithdrawals({stateId}, context) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const fork = state.forkName;
 
       if (!isStatePostElectra(state)) {
@@ -454,7 +465,8 @@ export function getBeaconStateApi({
     },
 
     async getPendingConsolidations({stateId}, context) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const fork = state.forkName;
 
       if (!isStatePostElectra(state)) {
@@ -472,7 +484,8 @@ export function getBeaconStateApi({
     },
 
     async getProposerLookahead({stateId}, context) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const fork = state.forkName;
 
       if (!isStatePostFulu(state)) {
@@ -488,7 +501,8 @@ export function getBeaconStateApi({
     },
 
     async getBuilderPendingPayments({stateId}, context) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const fork = state.forkName;
 
       if (!isStatePostGloas(state)) {
@@ -506,7 +520,8 @@ export function getBeaconStateApi({
     },
 
     async getBuilderPendingWithdrawals({stateId}, context) {
-      const {state, executionOptimistic, finalized} = await getState(stateId);
+      using stateResponse = await getState(stateId);
+      const {state, executionOptimistic, finalized} = stateResponse;
       const fork = state.forkName;
 
       if (!isStatePostGloas(state)) {

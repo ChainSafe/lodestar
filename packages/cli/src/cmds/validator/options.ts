@@ -573,7 +573,7 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
 
   "pq.keystoresDir": {
     description:
-      "Izar only. Directory of ERC-8519 keystores named `0x<xmss pubkey>.json`, in place of `--pq.mnemonicFile`. Requires `--pq.secretsDir`, `--pq.xmssLeaves` and `--pq.vrfSlots`",
+      "Izar only. Directory of ERC-8519 keystores named `0x<xmss pubkey>.json`, with their caches `0x<xmss pubkey>.xmsscache` and `0x<xmss pubkey>.vrfcache` if there are any, in place of `--pq.mnemonicFile`. Requires `--pq.secretsDir`, `--pq.xmssLeaves` and `--pq.vrfSlots`",
     type: "string",
     group: "pq",
   },
@@ -601,7 +601,7 @@ export const validatorOptions: CliCommandOptions<IValidatorCliArgs> = {
 
   "pq.xmssCacheUrl": {
     description:
-      "Izar only. URL or path of the XMSS key cache file of the genesis tool (`<id>.xmss`), to load the keys of `--pq.keystoresDir` from instead of generating them. An http(s) URL must serve range requests",
+      "Izar only. URL or path of a file with the ERC-8519 level 13 XMSS cache of every account of the network, to load the keys of `--pq.keystoresDir` without a `.xmsscache` file of their own from instead of generating them. An http(s) URL must serve range requests",
     type: "string",
     group: "pq",
   },
