@@ -1,19 +1,20 @@
 import {routes} from "@lodestar/api";
 import {CheckpointWithHex, IForkChoice} from "@lodestar/fork-choice";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
-import {GENESIS_SLOT, XMSS_DEPOSIT_PREFIX_LENGTH, XMSS_PUBKEY_SIZE} from "@lodestar/params";
+import {GENESIS_SLOT, XMSS_DEPOSIT_PREFIX_LENGTH, XMSS_PUBKEY_SIZE, isForkPostIzar} from "@lodestar/params";
 import {IBeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {
   BLSPubkey,
   BuilderIndex,
   Epoch,
+  PubkeyHex,
   RootHex,
   Slot,
   ValidatorIndex,
   getValidatorStatus,
   phase0,
 } from "@lodestar/types";
-import {byteArrayEquals, fromHex, isRootHex, toHex} from "@lodestar/utils";
+import {byteArrayEquals, fromHex, isRootHex, toHex, toPubkeyHex} from "@lodestar/utils";
 import {IBeaconChain} from "../../../../chain/index.js";
 import {toDepositFormPubkey} from "../../../../chain/xmss.js";
 import {GENESIS_EPOCH} from "../../../../constants/index.js";
@@ -100,10 +101,28 @@ export async function getStateResponseWithRegen(
         : await chain.getStateOrBytesByCheckpoint(stateId);
 
   if (!res) {
+    if (
+      typeof stateId === "number" &&
+      stateId < chain.forkChoice.getFinalizedBlock().slot &&
+      !chain.opts.serveHistoricalState
+    ) {
+      throw new ApiError(404, "Historical state regen is not enabled, set --serveHistoricalState to fetch this data");
+    }
     throw new ApiError(404, `State not found for id '${inStateId}'`);
   }
 
   return res;
+}
+
+export type DisposableStateView = Disposable & {state: IBeaconStateView};
+
+/** Dispose releases the view only if it was loaded from bytes here, a view passed in may be shared with the chain caches */
+export function loadStateViewIfBytes(chain: IBeaconChain, state: IBeaconStateView | Uint8Array): DisposableStateView {
+  if (!(state instanceof Uint8Array)) {
+    return {state, [Symbol.dispose]: () => {}};
+  }
+  const loadedState = chain.getHeadState().loadOtherState(state);
+  return {state: loadedState, [Symbol.dispose]: () => loadedState.release()};
 }
 
 export function toValidatorResponse(
@@ -182,13 +201,25 @@ export function filterStateValidatorsByStatus(
 ): routes.beacon.ValidatorResponse[] {
   const responses: routes.beacon.ValidatorResponse[] = [];
   const validators = state.getValidatorsByStatus(new Set(statuses), currentEpoch);
+  const uncachedIndices = new Map<PubkeyHex, ValidatorIndex>();
+  for (let i = getFirstUncachedIndex(state, pubkeyCache); i < state.validatorCount; i++) {
+    uncachedIndices.set(toPubkeyHex(state.getValidator(i).pubkey), i);
+  }
   for (const validator of validators) {
-    const validatorIndex = pubkeyCache.getIndex(validator.pubkey);
-    if (validatorIndex !== null && validatorIndex < state.validatorCount) {
+    const validatorIndex = pubkeyCache.getIndex(validator.pubkey) ?? uncachedIndices.get(toPubkeyHex(validator.pubkey));
+    if (validatorIndex !== undefined && validatorIndex < state.validatorCount) {
       responses.push(toValidatorResponse(validatorIndex, validator, state.getBalance(validatorIndex), currentEpoch));
     }
   }
   return responses;
+}
+
+/**
+ * The cache does not have the last validators of the state if they are not activated. It has the XMSS keys of all
+ * validators from Izar.
+ */
+function getFirstUncachedIndex(state: IBeaconStateView, pubkeyCache: PubkeyCache): ValidatorIndex {
+  return isForkPostIzar(state.forkName) ? state.validatorCount : pubkeyCache.size;
 }
 
 type StateValidatorIndexResponse =
@@ -231,7 +262,10 @@ export function getStateValidatorIndex(
   if (pubkey.length !== XMSS_DEPOSIT_PREFIX_LENGTH + XMSS_PUBKEY_SIZE) {
     return {valid: false, code: 400, reason: `Invalid pubkey length ${id.length}`};
   }
-  const validatorIndex = pubkeyCache.getIndex(pubkey);
+  let validatorIndex = pubkeyCache.getIndex(pubkey);
+  for (let i = getFirstUncachedIndex(state, pubkeyCache); validatorIndex === null && i < state.validatorCount; i++) {
+    if (byteArrayEquals(state.getValidator(i).pubkey, pubkey)) validatorIndex = i;
+  }
   if (validatorIndex === null) {
     return {valid: false, code: 404, reason: "Validator pubkey not found in state"};
   }

@@ -635,9 +635,8 @@ export function serializeExecutionRequests(fork: ForkName, executionRequests: Ex
 }
 
 export function deserializeExecutionRequestsFromBytes(fork: ForkName, serialized: Uint8Array[]): ExecutionRequests {
-  const result: ExecutionRequests = (
-    isForkPostElectra(fork) ? sszTypesFor(fork) : ssz.electra
-  ).ExecutionRequests.defaultValue();
+  const types = isForkPostElectra(fork) ? sszTypesFor(fork) : ssz.electra;
+  const result: ExecutionRequests = types.ExecutionRequests.defaultValue();
 
   let prevRequestType: ExecutionRequestType | undefined;
 

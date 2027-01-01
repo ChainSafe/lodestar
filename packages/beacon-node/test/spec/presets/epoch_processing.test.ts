@@ -1,6 +1,6 @@
 import path from "node:path";
 import {expect} from "vitest";
-import {createChainForkConfig} from "@lodestar/config";
+import {ChainConfig, createChainForkConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ACTIVE_PRESET} from "@lodestar/params";
 import {
@@ -14,7 +14,7 @@ import {
   beforeProcessEpoch,
 } from "@lodestar/state-transition";
 import * as epochFns from "@lodestar/state-transition/epoch";
-import {ssz} from "@lodestar/types";
+import {phase0, ssz} from "@lodestar/types";
 import {createCachedBeaconStateTest} from "../../utils/cachedBeaconState.js";
 import {ethereumConsensusSpecsTests} from "../specTestVersioning.js";
 import {expectEqualBeaconState, inputTypeSszTreeViewDU} from "../utils/expectEqualBeaconState.js";
@@ -22,6 +22,8 @@ import {loadSpecTestConfig} from "../utils/loadSpecTestConfig.js";
 import {createSpecTestMetrics, expectNoProgressiveBalancesMismatches} from "../utils/progressiveBalances.js";
 import {specTestIterator} from "../utils/specTestIterator.js";
 import {RunnerType, TestRunnerFn} from "../utils/types.js";
+
+const specTestDir = ethereumConsensusSpecsTests.testsDir(ACTIVE_PRESET);
 
 export type EpochTransitionFn = (state: CachedBeaconStateAllForks, epochTransitionCache: EpochTransitionCache) => void;
 
@@ -71,8 +73,6 @@ type EpochTransitionCacheingTestCase = {
   post: BeaconStateAllForks;
 };
 
-const specTestDir = ethereumConsensusSpecsTests.testsDir(ACTIVE_PRESET);
-
 /**
  * @param fork
  * @param epochTransitionFns Describe with which function to run each directory of tests
@@ -89,9 +89,16 @@ const epochProcessing =
     return {
       testFunction: async (testcase, directoryName, testCaseName) => {
         const stateTB = testcase.pre.clone();
+        const testCaseConfig = loadSpecTestConfig(path.join(specTestDir, directoryName, testCaseName));
+        const forkEpochKey = `${fork.toUpperCase()}_FORK_EPOCH` as keyof ChainConfig;
+        // A vector may schedule the fork after its genesis state, see https://github.com/ethereum/consensus-specs/pull/6107
         const config = createChainForkConfig({
           ...getConfig(fork),
-          ...loadSpecTestConfig(path.join(specTestDir, directoryName, testCaseName)),
+          ...testCaseConfig,
+          [forkEpochKey]: Math.max(
+            (stateTB.fork as phase0.Fork).epoch,
+            (testCaseConfig[forkEpochKey] as number | undefined) ?? 0
+          ),
         });
         const state = createCachedBeaconStateTest(stateTB, config);
         const {metrics, register} = createSpecTestMetrics();

@@ -643,14 +643,13 @@ honest (status, metadata, gossip, all other requests), so a peer can only hold t
 answers against it. The target is a node that syncs: it has to find out which peer lied, ask
 another one, and must not blame the honest peers or keep the wrong data.
 
-| Mode | Requests | Wrong in the answer |
-|---|---|---|
-| `envelopeSignature` | envelopes by range, by root | signature of each envelope |
-| `envelopeGasLimit` | envelopes by range, by root | gas limit of each payload is 1 too high |
-| `missingEnvelope` | envelopes by range | one envelope that is neither the first nor the last of the answer is left out |
-| `blockSignature` | blocks by range, by root, by head | proposer signature of each block |
-| `missingColumns` | columns by range, by root | the first requested column of each block is left out |
-
+| Mode                | Requests                          | Wrong in the answer                                                           |
+| ------------------- | --------------------------------- | ----------------------------------------------------------------------------- |
+| `envelopeSignature` | envelopes by range, by root       | signature of each envelope                                                    |
+| `envelopeGasLimit`  | envelopes by range, by root       | gas limit of each payload is 1 too high                                       |
+| `missingEnvelope`   | envelopes by range                | one envelope that is neither the first nor the last of the answer is left out |
+| `blockSignature`    | blocks by range, by root, by head | proposer signature of each block                                              |
+| `missingColumns`    | columns by range, by root         | the first requested column of each block is left out                          |
 - Only blocks, envelopes and columns of a slot in `--adversarial.activeSlots` are wrong, the
   time of the request does not matter. A range of a single slot gives one wrong chunk in an
   otherwise correct answer. A client can have imported a part of the batch before it fails.

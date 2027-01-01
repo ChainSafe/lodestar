@@ -126,8 +126,8 @@ function applyPendingDeposit(
   const cachedBalances = cache.balances;
 
   if (!isValidatorKnown(state, validatorIndex)) {
-    // Do not create validators with BLS withdrawal credentials, the deposit is skipped without a refund.
-    // Deposits processed before Heze are exempt, so it does not matter whether they are applied before or after the fork
+    // Do not create validators with BLS withdrawal credentials from deposits since Heze, the deposit is skipped
+    // without a refund
     if (
       fork >= ForkSeq.heze &&
       withdrawalCredentials[0] === BLS_WITHDRAWAL_PREFIX &&

@@ -368,11 +368,9 @@ const ValidatorUpgrade = struct {
         defer self.allocator.free(deposits);
         for (deposits) |*deposit| {
             var credentials: *const [32]u8 = &deposit.withdrawal_credentials;
-            if (epoch_cache.pubkey_cache.get(io, deposit.pubkey)) |index| {
-                // The cache can hold validators of other branches
-                if (index < self.validators.len and hasWithdrawalAddress(self.validators[@intCast(index)])) {
-                    credentials = &self.validators[@intCast(index)].withdrawal_credentials;
-                }
+            if (try epoch_cache.getValidatorIndex(io, heze_state, &deposit.pubkey)) |index| {
+                const validator = self.validators[@intCast(index)];
+                if (hasWithdrawalAddress(validator)) credentials = &validator.withdrawal_credentials;
             }
             try queueLegacyDepositRefund(state, credentials, deposit.amount);
         }

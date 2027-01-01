@@ -5,6 +5,7 @@ import {
   computeEpochAtSlot,
   computeWeakSubjectivitySummaryFromStateBytes,
   getCurrentSlot,
+  isStartSlotOfEpoch,
   isWithinWeakSubjectivityPeriodFromSummary,
   readBeaconStateBytesMetadata,
 } from "@lodestar/state-transition";
@@ -206,6 +207,12 @@ function prepareCheckpointInitialization(
       // A supplied checkpoint must match even when the period check is ignored.
       if (expectedCheckpoint !== null) assertStateMatchesCheckpoint(state, expectedCheckpoint);
       assertAnchorStateForkMatchesConfig(config, state);
+      if (!isStartSlotOfEpoch(state.slot)) {
+        throw new StateInitializationError(
+          {code: StateInitializationErrorCode.INVALID_CHECKPOINT_STATE},
+          `Expected a checkpoint state at the start slot of an epoch, got state at slot ${state.slot} from ${source}`
+        );
+      }
       if (isFinalized) {
         const source = useArchived ? "db" : "checkpoint";
         const logData = {

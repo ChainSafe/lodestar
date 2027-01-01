@@ -229,8 +229,12 @@ export declare class ForkChoice {
     latestValidHash: Uint8Array | undefined,
     judged: InvalidJudged
   ): VerdictResult;
-  /** New index of each old block index (`NO_BLOCK` when dropped), `undefined` when nothing was dropped */
-  prune(): Uint32Array | undefined;
+  /**
+   * Drops every block other than `finalizedRoot` and its descendants. `finalizedRoot` is the current finalized block
+   * or an ancestor of it. Throws `UnknownBlock` when the store does not hold it and `NotFinalized` for any other block.
+   * Returns the new index of each old block index (`NO_BLOCK` when dropped), `undefined` when nothing was dropped.
+   */
+  prune(finalizedRoot: Uint8Array): Uint32Array | undefined;
 
   /** Spec `get_head` as a node id */
   getHead(): number;

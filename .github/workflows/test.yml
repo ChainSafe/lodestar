@@ -124,7 +124,7 @@ jobs:
           key: ${{ steps.interop-pubkey-cache.outputs.cache-primary-key }}
 
       - name: Upload coverage data
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: true
@@ -550,6 +550,8 @@ jobs:
 
       - name: Run discovery and network tests
         run: |
+          zig build test:discv5
+          zig build test:discv5 -Doptimize=safe
           zig build test:fault_io
           zig build test:udp
 
@@ -702,6 +704,9 @@ jobs:
         with:
           name: zig-spec-test-generated
           path: test/spec
+      # The mainnet preset has the limits of the orbit measurements, which the vectors don't use
+      - name: Remove the Izar mainnet vectors
+        run: rm -rf test/spec/spec_tests/*/mainnet/tests/mainnet/izar
       - name: Run ssz_static spec tests
         run: |
           zig build test:ssz_static_spec_tests -Dpreset=${{ matrix.preset }} -Doptimize=safe -Dbuild_options.expensive_safety_checks=true
@@ -757,6 +762,9 @@ jobs:
         with:
           name: zig-spec-test-generated
           path: test/spec
+      # The mainnet preset has the limits of the orbit measurements, which the vectors don't use
+      - name: Remove the Izar mainnet vectors
+        run: rm -rf test/spec/spec_tests/*/mainnet/tests/mainnet/izar
       - name: Run spec tests - ${{ matrix.preset }} (${{ matrix.runner }})
         # Filters match test names by substring. Each runner's tests are generated into
         # <runner>_tests.zig, and that file name is part of every test name.

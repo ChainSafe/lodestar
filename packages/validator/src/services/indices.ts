@@ -1,4 +1,5 @@
 import {ApiClient, routes} from "@lodestar/api";
+import {FAR_FUTURE_EPOCH} from "@lodestar/params";
 import {ValidatorIndex} from "@lodestar/types";
 import {Logger, MapDef, toPubkeyHex} from "@lodestar/utils";
 import {Metrics} from "../metrics.js";
@@ -134,6 +135,11 @@ export class IndicesService {
       // Group all validators by status
       const status = statusToSimpleStatusMapping(validator.status);
       allValidatorStatuses.set(status, allValidatorStatuses.getOrDefault(status) + 1);
+
+      // Until a validator has an activation epoch, its index can differ between branches and it has no duties
+      if (validator.validator.activationEpoch === FAR_FUTURE_EPOCH) {
+        continue;
+      }
 
       const pubkeyHex = toPubkeyHex(validator.validator.pubkey);
       if (!this.pubkey2index.has(pubkeyHex)) {

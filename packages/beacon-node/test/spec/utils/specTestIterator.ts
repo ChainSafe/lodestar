@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {beforeEach, describe, it} from "vitest";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName, isForkPostIzar} from "@lodestar/params";
+import {ACTIVE_PRESET, ForkName, PresetName, isForkPostIzar} from "@lodestar/params";
 import {describeDirectorySpecTest} from "@lodestar/spec-test-util";
 import {nativeStateTransition} from "./stateTransition.js";
 import {RunnerType, TestRunner} from "./types.js";
@@ -88,6 +88,8 @@ export const defaultSkipOpts: SkipOpts = {
     // Izar has no JS state transition and the other runners do not handle its handlers or XMSS keys.
     // The native spec runner runs their Izar vectors.
     /^izar\/(?!(ssz_static|networking|fork_choice|fast_confirmation)\/).*/,
+    // The mainnet preset has the limits of the orbit measurements, which the vectors don't use
+    ...(ACTIVE_PRESET === PresetName.mainnet ? [/^izar\/.*/] : []),
     // The gossip runner validates data column sidecars against the bid of their block, which exists from Gloas on
     /^fulu\/networking\/gossip_data_column_sidecar\/.*$/,
   ],

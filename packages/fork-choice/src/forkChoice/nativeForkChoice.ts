@@ -158,7 +158,7 @@ type NativeScores = {weights: BigUint64Array; attestationScores: BigUint64Array;
  *
  * Behaviour that follows the spec the store is written against:
  * - a finalized anchor is both the justified and the finalized checkpoint
- * - `prune` drops every block that does not descend from the finalized block
+ * - `prune` drops every block that does not descend from the given finalized block
  * - the store always applies the proposer boost, so `proposerBoost: false` is rejected
  * - an unfinalized anchor's ancestors are stand-ins known by root and slot only, with no payload:
  *   the safe and finalized block hashes stay zero until the store has imported those blocks
@@ -1263,16 +1263,12 @@ export class NativeForkChoice implements IForkChoice {
     if (finalizedIndex === undefined) {
       throw new ProtoArrayError({code: ProtoArrayErrorCode.FINALIZED_NODE_UNKNOWN, root: finalizedRoot});
     }
-    // A lagging archive job; the job for the current root prunes once its sweep has listed what prune drops
-    if (finalizedRoot !== this.fcStore.finalizedCheckpoint.rootHex) {
-      return [];
-    }
     if (finalizedIndex < this.pruneThreshold) {
       return [];
     }
 
     this.mutated();
-    const remap = this.store.prune();
+    const remap = this.store.prune(fromHex(finalizedRoot));
     if (remap === undefined) {
       return [];
     }
