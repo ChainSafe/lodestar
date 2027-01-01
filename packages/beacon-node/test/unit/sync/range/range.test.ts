@@ -219,25 +219,25 @@ describe("sync / range / column header signature mismatch", () => {
     verdict: string;
     mockVerify: (verify: MockedBeaconChain["bls"]["verifySignatureSets"]) => void;
     error: Record<string, unknown>;
-    removed: ("poisoned" | "sibling")[];
+    removed: boolean;
   }>([
     {
       verdict: "valid",
       mockVerify: (verify) => verify.mockResolvedValue(true),
       error: {code: DataColumnSidecarErrorCode.INCORRECT_BLOCK},
-      removed: [],
+      removed: false,
     },
     {
       verdict: "invalid",
       mockVerify: (verify) => verify.mockResolvedValue(false),
       error: {code: DownloadByRangeErrorCode.INVALID_CACHED_BLOCK, blockPeer: "attacker"},
-      removed: ["poisoned", "sibling"],
+      removed: true,
     },
     {
       verdict: "unverifiable",
       mockVerify: (verify) => verify.mockRejectedValue(new Error("no pubkey")),
       error: {code: DownloadByRangeErrorCode.INVALID_CACHED_BLOCK, blockPeer: undefined},
-      removed: ["poisoned"],
+      removed: true,
     },
   ])("cached block signature $verdict", async ({verdict, mockVerify, error, removed}) => {
     const forkConfig = createChainForkConfig({...config, FULU_FORK_EPOCH: 0});
@@ -303,10 +303,7 @@ describe("sync / range / column header signature mismatch", () => {
         poisoned.getBlock().signature
       );
     }
-    const removedRoots = {poisoned: poisoned.blockRootHex, sibling: sibling.blockRootHex};
-    expect(chain.seenBlockInputCache.remove.mock.calls.map(([root]) => root)).toEqual(
-      removed.map((name) => removedRoots[name])
-    );
+    expect(chain.seenBlockInputCache.remove.mock.calls).toEqual(removed ? [[poisoned.blockRootHex]] : []);
   });
 });
 

@@ -791,7 +791,6 @@ export class Batch {
     }
 
     // remove any downloaded blocks and re-attempt
-    // TODO(fulu): need to remove the bad blocks from the SeenBlockInputCache
     this.state = {status: BatchStatus.AwaitingDownload, blocks: [], payloadEnvelopes: null};
     this.resetRequests();
   }
@@ -803,7 +802,6 @@ export class Batch {
     }
 
     // remove any downloaded blocks and re-attempt
-    // TODO(fulu): need to remove the bad blocks from the SeenBlockInputCache
     this.state = {status: BatchStatus.AwaitingDownload, blocks: [], payloadEnvelopes: null};
     this.resetRequests();
   }
