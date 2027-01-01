@@ -172,6 +172,55 @@ test "Pool" {
     }
 }
 
+test "Pool - commits slots in steps without moving columns, up to capacity" {
+    const allocator = std.testing.allocator;
+    const step = Node.Pool.commit_step;
+    const pool_size = 2 * step + 5;
+    var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = pool_size });
+    defer pool.deinit();
+
+    const payloads_ptr = pool.nodes.items(.payload).ptr;
+    const roots_ptr = pool.nodes.items(.root).ptr;
+    const states_ptr = pool.nodes.items(.state).ptr;
+    try std.testing.expectEqual(step, pool.committed);
+    const reserved_bytes = pool.memoryStats().reserved_bytes;
+
+    var last: Node.Id = undefined;
+    for (0..pool_size) |i| {
+        last = try pool.createLeafFromUint(i);
+        try std.testing.expectEqual(max_depth + i, @as(usize, @backingInt(last)));
+    }
+    try std.testing.expectEqual(pool_size + max_depth, pool.committed);
+    try std.testing.expectEqual(pool.nodes.len, pool.committed);
+    try std.testing.expect(pool.memoryStats().reserved_bytes > reserved_bytes);
+    try std.testing.expectError(error.PoolExhausted, pool.createLeafFromUint(0));
+
+    try std.testing.expectEqual(payloads_ptr, pool.nodes.items(.payload).ptr);
+    try std.testing.expectEqual(roots_ptr, pool.nodes.items(.root).ptr);
+    try std.testing.expectEqual(states_ptr, pool.nodes.items(.state).ptr);
+    try std.testing.expectEqual(pool_size - 1, std.mem.readInt(u64, last.getRoot(&pool)[0..8], .little));
+
+    var ids: [1]Node.Id = undefined;
+    try std.testing.expectError(error.PoolExhausted, pool.alloc(&ids));
+    pool.unref(last);
+    try std.testing.expectEqual(last, try pool.createLeafFromUint(0));
+}
+
+test "Pool - the largest capacity commits only the slots in use" {
+    const allocator = std.testing.allocator;
+    var pool = try Node.Pool.init(.{
+        .page_allocator = allocator,
+        .allocator = allocator,
+        .pool_size = Node.Pool.max_capacity - max_depth,
+    });
+    defer pool.deinit();
+
+    try std.testing.expectEqual(Node.Pool.commit_step, pool.committed);
+    for (0..Node.Pool.commit_step) |i| _ = try pool.createLeafFromUint(i);
+    try std.testing.expectEqual(2 * Node.Pool.commit_step, pool.committed);
+    try std.testing.expectEqual(Node.Pool.max_capacity - max_depth, pool.memoryStats().capacity);
+}
+
 test "Pool - fixed capacity exhausts, reuses slots, and keeps columns stable" {
     const allocator = std.testing.allocator;
     var pool = try Node.Pool.init(.{ .page_allocator = allocator, .allocator = allocator, .pool_size = 3 });

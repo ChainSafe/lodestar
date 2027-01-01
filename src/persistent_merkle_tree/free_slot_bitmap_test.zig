@@ -2,7 +2,6 @@ const std = @import("std");
 const FreeSlotBitmap = @import("FreeSlotBitmap.zig");
 
 test "FreeSlotBitmap - init frees exactly first_free..capacity" {
-    const allocator = std.testing.allocator;
     const word_bits = @bitSizeOf(u64);
     const three_level_capacity = word_bits * word_bits * word_bits;
     const cases = [_]struct { name: []const u8, capacity: u32, first_free: u32 }{
@@ -15,8 +14,8 @@ test "FreeSlotBitmap - init frees exactly first_free..capacity" {
         const capacity = case.capacity;
         const first_free = case.first_free;
         errdefer std.debug.print("case: {s}, capacity: {d}, first_free: {d}\n", .{ case.name, capacity, first_free });
-        var slots = try FreeSlotBitmap.init(allocator, capacity, first_free);
-        defer slots.deinit(allocator);
+        var slots = try FreeSlotBitmap.init(capacity, first_free);
+        defer slots.deinit();
 
         var expected: u32 = first_free;
         while (expected < capacity) : (expected += 1) {
@@ -28,10 +27,9 @@ test "FreeSlotBitmap - init frees exactly first_free..capacity" {
 }
 
 test "FreeSlotBitmap - lowest ignores the order slots were inserted in" {
-    const allocator = std.testing.allocator;
     const capacity = 300_000;
-    var slots = try FreeSlotBitmap.init(allocator, capacity, capacity);
-    defer slots.deinit(allocator);
+    var slots = try FreeSlotBitmap.init(capacity, capacity);
+    defer slots.deinit();
     try std.testing.expectEqual(capacity, slots.lowest());
 
     for ([_]u32{ 299_999, 70_000, 4096, 4095, 64, 63, 200_000, 1 }) |slot| slots.insert(slot);
@@ -45,8 +43,8 @@ test "FreeSlotBitmap - lowest ignores the order slots were inserted in" {
 test "FreeSlotBitmap - matches a plain bit set under random inserts and removes" {
     const allocator = std.testing.allocator;
     const capacity = 70_000;
-    var slots = try FreeSlotBitmap.init(allocator, capacity, 0);
-    defer slots.deinit(allocator);
+    var slots = try FreeSlotBitmap.init(capacity, 0);
+    defer slots.deinit();
     var model = try std.bit_set.Dynamic.initFull(allocator, capacity);
     defer model.deinit(allocator);
 

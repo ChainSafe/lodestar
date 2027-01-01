@@ -76,7 +76,7 @@ fn writePoolMetrics(writer: *std.Io.Writer, comptime prefix: []const u8) !void {
     try writeGauge(
         writer,
         prefix ++ "node_pool_capacity",
-        "Usable slots in the fixed-capacity native PMT node pool",
+        "Usable slots reserved for the native PMT node pool",
         stats.capacity,
     );
     try writeGauge(
@@ -88,7 +88,7 @@ fn writePoolMetrics(writer: *std.Io.Writer, comptime prefix: []const u8) !void {
     try writeGauge(
         writer,
         prefix ++ "node_pool_reserved_bytes",
-        "Bytes requested for the native PMT node columns and free-slot bitmap",
+        "Bytes of committed native PMT node columns and free-slot bitmap",
         stats.reserved_bytes,
     );
     try writeGauge(
