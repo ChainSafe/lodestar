@@ -40,6 +40,7 @@ pub fn processEpoch(
     cache: *EpochTransitionCache,
     diag: ?*Diagnostics,
 ) !void {
+    if (comptime fork.gte(.izar)) return error.UnsupportedFork;
     var step: []const u8 = "process_epoch";
     errdefer Diagnostics.fallback(diag, "step={s} epoch={d} fork={s}", .{ step, cache.current_epoch, @tagName(fork) });
     if (comptime fork.gte(.fulu)) {

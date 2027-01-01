@@ -406,20 +406,6 @@
     LEGACY_DEPOSIT_PUBKEY_DOMAIN: Bytes1 = "0x02"
     </spec>
 
-- name: LEGACY_VRF_ROOT_DOMAIN#izar
-  sources: []
-  spec: |
-    <spec constant_var="LEGACY_VRF_ROOT_DOMAIN" fork="izar" hash="a3745fe0">
-    LEGACY_VRF_ROOT_DOMAIN: Bytes1 = "0x01"
-    </spec>
-
-- name: LEGACY_XMSS_PUBKEY_DOMAIN#izar
-  sources: []
-  spec: |
-    <spec constant_var="LEGACY_XMSS_PUBKEY_DOMAIN" fork="izar" hash="0a008f52">
-    LEGACY_XMSS_PUBKEY_DOMAIN: Bytes1 = "0x00"
-    </spec>
-
 - name: MAX_CONCURRENT_REQUESTS#phase0
   sources:
     - file: packages/params/src/index.ts

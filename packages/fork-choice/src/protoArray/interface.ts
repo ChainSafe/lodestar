@@ -85,7 +85,7 @@ export enum LVHNotAppliedReason {
   Contradiction = "contradiction",
   /** INVALID verdict on a payload that is not in fork choice, with a latest valid hash that is null or unknown */
   UnusableLVH = "unusable_lvh",
-  /** INVALID verdict that covers no node above the latest valid hash or the justified block */
+  /** INVALID verdict that covers no payload above the latest valid hash or the justified block */
   NothingToInvalidate = "nothing_to_invalidate",
   Error = "error",
 }

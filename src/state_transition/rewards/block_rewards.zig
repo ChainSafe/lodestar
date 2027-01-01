@@ -60,6 +60,7 @@ pub fn computeBlockRewards(
     cached: ?ProposerRewards,
     diag: ?*Diagnostics,
 ) !BlockRewards {
+    if (comptime fork.gte(.izar)) return error.UnsupportedFork;
     const body = block.body();
     const fork_state = pre_state.state.castToFork(fork);
     const quotient = comptime whistleblowerRewardQuotient(fork);

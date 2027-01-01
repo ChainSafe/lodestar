@@ -7,7 +7,7 @@ import {
   NotReorgedReason,
   ProtoBlock,
 } from "@lodestar/fork-choice";
-import {ForkPostAltair, ForkPostElectra, ForkSeq, GENESIS_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ForkPostAltair, ForkPostElectra, ForkPreIzar, ForkSeq, GENESIS_EPOCH, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   IBeaconStateView,
   RootCache,
@@ -201,7 +201,7 @@ export async function importBlock(
             postState,
             target,
             attDataRoot,
-            attestation as Attestation<ForkPostElectra>,
+            attestation as Attestation<ForkPostElectra & ForkPreIzar>,
             indexedAttestation
           );
           this.seenBlockAttesters.addIndices(target.epoch, indexedAttestation.attestingIndices);
@@ -270,7 +270,7 @@ export async function importBlock(
 
   // 4.5. Import payload attestations to fork choice (Gloas)
   //
-  if (isGloasBeaconBlock(block.message)) {
+  if (isGloasBeaconBlock(block.message) && "payloadAttestations" in block.message.body) {
     for (const payloadAttestation of block.message.body.payloadAttestations) {
       try {
         // Unlike the spec, set bits are not expanded to every PTC seat of their validator. That would cost ~0.15ms per
@@ -489,7 +489,7 @@ export async function importBlock(
           }),
         });
       }
-      if (this.emitter.listenerCount(routes.events.EventType.voluntaryExit)) {
+      if ("voluntaryExits" in block.message.body && this.emitter.listenerCount(routes.events.EventType.voluntaryExit)) {
         for (const voluntaryExit of block.message.body.voluntaryExits) {
           this.emitter.emit(routes.events.EventType.voluntaryExit, voluntaryExit);
         }

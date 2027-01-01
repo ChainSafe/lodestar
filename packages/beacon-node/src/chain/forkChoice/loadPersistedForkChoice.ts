@@ -11,7 +11,7 @@ import {
   UpdateHeadOpt,
   decodeForkChoiceSnapshot,
 } from "@lodestar/fork-choice";
-import {ACTIVE_PRESET, SLOTS_PER_EPOCH} from "@lodestar/params";
+import {ACTIVE_PRESET, ForkAll, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   ExecutionPayloadStatus,
@@ -329,7 +329,7 @@ async function replayToHeadState(
 }
 
 /** Newly finalized blocks are in the hot DB until the next archive run, and only in the archive after it */
-async function getStoredBlock(db: IBeaconDb, root: Uint8Array): Promise<SignedBeaconBlock | null> {
+async function getStoredBlock(db: IBeaconDb, root: Uint8Array): Promise<SignedBeaconBlock<ForkAll> | null> {
   return (await db.block.get(root)) ?? (await db.blockArchive.getByRoot(root));
 }
 
@@ -339,7 +339,7 @@ async function getStoredBlock(db: IBeaconDb, root: Uint8Array): Promise<SignedBe
  */
 function transitionReplayedBlock(
   state: IBeaconStateView,
-  block: SignedBeaconBlock,
+  block: SignedBeaconBlock<ForkAll>,
   keepSourceCaches: boolean
 ): IBeaconStateView {
   try {

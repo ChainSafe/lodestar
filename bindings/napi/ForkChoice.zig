@@ -518,13 +518,13 @@ pub fn onPayloadInvalid(
     return js.String.from(@tagName(result));
 }
 
-pub fn prune(self: *ForkChoice) !?js.Uint32Array {
+pub fn prune(self: *ForkChoice, finalized_root: js.Uint8Array) !?js.Uint32Array {
     try self.enter();
     const store = &self.inner.store;
     const old_count = store.blockCount();
     const old_roots = try allocator.dupe(Root, store.blocks.items(.root));
     defer allocator.free(old_roots);
-    if (try store.prune() == 0) return null;
+    if (try store.prune(try rootArg(finalized_root)) == 0) return null;
     const remap = try js.Uint32Array.alloc(old_count);
     for (old_roots, try remap.toSlice()) |root, *target| target.* = store.blockIndex(root) orelse NO_INDEX;
     return remap;

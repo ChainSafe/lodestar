@@ -52,7 +52,7 @@ pub fn getBlockProposerSignatureSet(
     return .{
         .pubkey = pubkey,
         .signing_root = signing_root_buf,
-        .signature = signed_block.signature().*,
+        .signature = (try signed_block.signature()).*,
     };
 }
 

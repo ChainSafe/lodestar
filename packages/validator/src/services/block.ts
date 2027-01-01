@@ -314,7 +314,7 @@ export class BlockProposingService {
     this.metrics?.blocksProduced.inc();
 
     // Step 2: Sign and publish the beacon block
-    const signedBlock = await this.validatorStore.signBlock(pubkey, block, slot, this.logger);
+    const signedBlock = await this.validatorStore.signBlock(pubkey, block as BeaconBlock, slot, this.logger);
 
     // Publish the block first so it propagates as soon as possible. This reduces the chance other nodes
     // see the payload envelope before the block over gossip and have to queue it. There's also plenty of
@@ -491,7 +491,9 @@ export class BlockProposingService {
       api: "produceBlockV3",
     };
 
-    const result = parseProduceBlockResponse({data: res.value(), ...meta}, debugLogCtx, builderSelection);
+    // produceBlockV3 is only called before Gloas
+    const data = res.value() as BlockContents<ForkPreGloas> | BlindedBeaconBlock;
+    const result = parseProduceBlockResponse({data, ...meta}, debugLogCtx, builderSelection);
     if (checkFeeRecipient && feeRecipient && isForkPostBellatrix(config.getForkName(slot))) {
       if (!result.executionPayloadBlinded) {
         const block = result.blockContents.block as bellatrix.BeaconBlock;

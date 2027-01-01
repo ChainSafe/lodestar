@@ -23,6 +23,7 @@ import {LoggerNode} from "@lodestar/logger/node";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {
   EFFECTIVE_BALANCE_INCREMENT,
+  ForkAll,
   type ForkPostFulu,
   type ForkPostGloas,
   GENESIS_SLOT,
@@ -982,10 +983,6 @@ export class BeaconChain implements IBeaconChain {
   async getHistoricalStateBySlot(
     slot: number
   ): Promise<{state: Uint8Array; executionOptimistic: boolean; finalized: boolean} | null> {
-    if (!this.opts.serveHistoricalState) {
-      throw Error("Historical state regen is not enabled, set --serveHistoricalState to fetch this data");
-    }
-
     return this.archiveStore.getHistoricalStateBySlot(slot);
   }
 
@@ -1127,7 +1124,7 @@ export class BeaconChain implements IBeaconChain {
 
   async getCanonicalBlockAtSlot(
     slot: Slot
-  ): Promise<{block: SignedBeaconBlock; executionOptimistic: boolean; finalized: boolean} | null> {
+  ): Promise<{block: SignedBeaconBlock<ForkAll>; executionOptimistic: boolean; finalized: boolean} | null> {
     const finalizedBlock = this.forkChoice.getFinalizedBlock();
     if (slot > finalizedBlock.slot) {
       // Unfinalized slot, attempt to find in fork-choice
@@ -1158,7 +1155,7 @@ export class BeaconChain implements IBeaconChain {
 
   async getBlockByRoot(
     root: string
-  ): Promise<{block: SignedBeaconBlock; executionOptimistic: boolean; finalized: boolean} | null> {
+  ): Promise<{block: SignedBeaconBlock<ForkAll>; executionOptimistic: boolean; finalized: boolean} | null> {
     const block = this.forkChoice.getBlockHexDefaultStatus(root);
     if (block) {
       // The finalized block stays in fork-choice and the hot db until the archiver has migrated it
@@ -1916,7 +1913,7 @@ export class BeaconChain implements IBeaconChain {
   async persistInvalidStateRoot(
     preState: IBeaconStateView,
     postState: IBeaconStateView,
-    block: SignedBeaconBlock
+    block: SignedBeaconBlock<ForkAll>
   ): Promise<void> {
     if (!this.opts.persistInvalidSszObjects) {
       return;
@@ -1956,7 +1953,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  async persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock): Promise<void> {
+  async persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock<ForkAll>): Promise<void> {
     if (!this.opts.persistInvalidSszObjects) {
       return;
     }
@@ -2373,7 +2370,7 @@ export class BeaconChain implements IBeaconChain {
           });
         }
       }
-      this.opPool.pruneAll(blockResult.block, headState, finalizedState);
+      this.opPool.pruneAll(blockResult.block as SignedBeaconBlock, headState, finalizedState);
     }
 
     if (headState === null) {
@@ -2519,7 +2516,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  async getBlockRewards(block: BeaconBlock | BlindedBeaconBlock): Promise<rewards.BlockRewards> {
+  async getBlockRewards(block: BeaconBlock<ForkAll> | BlindedBeaconBlock): Promise<rewards.BlockRewards> {
     let preState = this.regen.getPreStateSync(block);
 
     if (preState === null) {
@@ -2530,7 +2527,7 @@ export class BeaconChain implements IBeaconChain {
 
     const proposerRewards = this.regen.getStateSync(toRootHex(block.stateRoot))?.proposerRewards ?? undefined;
 
-    return preState.computeBlockRewards(block, proposerRewards);
+    return preState.computeBlockRewards(block as BeaconBlock | BlindedBeaconBlock, proposerRewards);
   }
 
   async getAttestationsRewards(
@@ -2560,7 +2557,7 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async getSyncCommitteeRewards(
-    block: BeaconBlock | BlindedBeaconBlock,
+    block: BeaconBlock<ForkAll> | BlindedBeaconBlock,
     validatorIds?: (ValidatorIndex | string)[]
   ): Promise<rewards.SyncCommitteeRewards> {
     let preState = this.regen.getPreStateSync(block);
@@ -2574,6 +2571,6 @@ export class BeaconChain implements IBeaconChain {
       throw new Error("Sync committee rewards are not supported before Altair");
     }
 
-    return preState.computeSyncCommitteeRewards(block, validatorIds ?? []);
+    return preState.computeSyncCommitteeRewards(block as BeaconBlock | BlindedBeaconBlock, validatorIds ?? []);
   }
 }

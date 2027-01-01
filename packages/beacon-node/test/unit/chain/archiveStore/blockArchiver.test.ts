@@ -452,6 +452,51 @@ describe("block archiver task", () => {
     expect(pruneSpy).toHaveBeenCalledExactlyOnceWith([]);
   });
 
+  it("deletes the envelope of an orphaned Gloas payload when the finalized checkpoint is before Gloas", async () => {
+    const config = createChainForkConfig({
+      ...defaultConfig,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 4,
+    });
+    const finalized = generateProtoBlock({
+      slot: computeStartSlotAtEpoch(3),
+      blockRoot: toHexString(Buffer.alloc(32, 1)),
+    });
+    const fuluOrphan = generateProtoBlock({
+      slot: computeStartSlotAtEpoch(4) - 1,
+      blockRoot: toHexString(Buffer.alloc(32, 2)),
+      payloadStatus: PayloadStatus.FULL,
+    });
+    const gloasOrphan = generateProtoBlock({
+      slot: computeStartSlotAtEpoch(4),
+      blockRoot: toHexString(Buffer.alloc(32, 3)),
+      parentBlockHash: ZERO_HASH_HEX,
+      payloadStatus: PayloadStatus.FULL,
+    });
+    vi.spyOn(dbStub.block, "getBinary").mockResolvedValue(null);
+    vi.spyOn(dbStub.executionPayloadEnvelope, "batchDelete");
+    vi.spyOn(forkChoiceStub, "getAllAncestorAndNonAncestorBlocksDefaultStatus").mockReturnValue({
+      ancestors: [finalized],
+      nonAncestors: [fuluOrphan, gloasOrphan],
+    });
+
+    await archiveBlocksAndDeleteOrphans(
+      config,
+      dbStub,
+      forkChoiceStub,
+      undefined,
+      logger,
+      {epoch: 3, root: fromHexString(finalized.blockRoot), rootHex: finalized.blockRoot},
+      5,
+      null,
+      false
+    );
+
+    expect(dbStub.executionPayloadEnvelope.batchDelete).toHaveBeenCalledExactlyOnceWith([
+      fromHexString(gloasOrphan.blockRoot),
+    ]);
+  });
+
   it("should delete sidecars only for non-canonical FULL payload variants", async () => {
     const config = createChainForkConfig({
       ...defaultConfig,

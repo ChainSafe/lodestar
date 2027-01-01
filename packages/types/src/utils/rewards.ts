@@ -95,6 +95,8 @@ export type AttestationsReward = ValueOf<typeof AttestationsRewardType>;
 
 /**
  * Rewards info for ideal attestations ie. Maximum rewards could be earned by making timely head, target and source vote.
+ * From Izar these are the rewards of a core validator. Those of an unslashed orbit validator are multiplied by the
+ * orbit's candidate count over its size, so they can exceed the ideal rewards.
  * `effectiveBalance` is in Gwei
  */
 export type IdealAttestationsReward = ValueOf<typeof IdealAttestationsRewardsType>;

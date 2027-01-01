@@ -25,7 +25,7 @@ test "revalidation passes a member that answers through Transport" {
     const started = try driver.step(&pair.transport_a, std.testing.io, .{});
     try std.testing.expect(started.datagram == .none and started.failure == null);
     try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&pair.transport_a.engine.calls));
-    test_support.pauseRevalidation(&pair.transport_a.engine);
+    test_support.pauseRevalidation(pair.transport_a.engine);
     try waitForDatagram(pair.transport_b.sockets.primary());
     const answered = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
     try std.testing.expect(answered.datagram.accepted == .request);
@@ -149,7 +149,7 @@ test "transport fails a call whose handshake is not sent and counts a miss only 
         const started = try driver.step(&pair.transport_a, std.testing.io, .{});
         try std.testing.expect(started.datagram == .none and started.failure == null);
         try std.testing.expectEqual(@as(usize, 1), test_support.callCount(&pair.transport_a.engine.calls));
-        test_support.pauseRevalidation(&pair.transport_a.engine);
+        test_support.pauseRevalidation(pair.transport_a.engine);
         const challenged = try driver.step(&pair.transport_b, std.testing.io, .{ .wait_max = .fromMilliseconds(10) });
         try std.testing.expect(challenged.failure == null and challenged.datagram == .accepted);
         var host = fault_io{ .send = .{ .socket = pair.transport_a.sockets.primary().handle }, .send_failure = send_failure };
@@ -180,17 +180,17 @@ test "discovery ready steps expire calls with no eligible socket and preserve la
     } }, 0, &output);
     var faults: fault_io = .{ .receive = .{} };
     var eligible: [2]bool = @splat(false);
-    const result = try pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), pair.transport_a.receive(faults.io(), &eligible));
+    const result = pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expect(result.failure == null);
     try std.testing.expectEqual(@as(usize, 1), result.expired_calls);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
     try pair.transport_b.sockets.sendTo(std.testing.io, pair.transport_a.sockets.localAddress(), null, &.{0xff}, 1280);
-    const late = try pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), pair.transport_a.receive(faults.io(), &eligible));
+    const late = pair.transport_a.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expect(late.datagram == .none and late.failure == null);
     try std.testing.expectEqual(@as(usize, 0), faults.receive_calls);
     try waitForDatagram(pair.transport_a.sockets.primary());
     eligible = .{ true, false };
-    const next = try pair.transport_a.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), pair.transport_a.receive(std.testing.io, &eligible));
+    const next = pair.transport_a.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), &eligible);
     try std.testing.expect(next.datagram == .rejected and next.failure == null);
     try std.testing.expectEqual(@as(usize, 0), next.expired_calls);
 }
@@ -201,10 +201,13 @@ test "discovery ready steps retain one family mask through the drain" {
     var owned = true;
     defer if (owned) sockets.close(std.testing.io);
     const record = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
+    var engine: Engine = undefined;
+    try engine.init(std.testing.allocator, key, record, .{ .ip_mode = sockets.mode() }, &test_support.seed(0x66));
+    defer engine.deinit(std.testing.allocator);
     var transport: Transport = undefined;
-    try transport.init(std.testing.allocator, std.testing.io, sockets, key, record, .{});
+    transport.init(&engine, sockets);
     owned = false;
-    defer transport.deinit(std.testing.allocator, std.testing.io);
+    defer transport.deinit(std.testing.io);
     const addresses = transport.sockets.localAddresses();
     for (addresses, transport.sockets.values) |address, socket| {
         try transport.sockets.sendTo(std.testing.io, address.?, null, &.{0xff}, 1280);
@@ -212,16 +215,16 @@ test "discovery ready steps retain one family mask through the drain" {
     }
     var faults: fault_io = .{ .receive = .{ .socket = transport.sockets.values[1].?.handle } };
     var eligible: [2]bool = .{ true, false };
-    const first = try transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
+    const first = transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expect(first.datagram == .rejected and first.failure == null);
-    const empty = try transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
+    const empty = transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expect(empty.datagram == .none and empty.failure == null);
     try std.testing.expectEqual([2]bool{ false, false }, eligible);
     const reads = faults.receive_calls;
-    _ = try transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), transport.receive(faults.io(), &eligible));
+    _ = transport.advance(faults.io(), driver.monotonicMilliseconds(faults.io()), &eligible);
     try std.testing.expectEqual(reads, faults.receive_calls);
     eligible = .{ false, true };
-    const next = try transport.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), transport.receive(std.testing.io, &eligible));
+    const next = transport.advance(std.testing.io, driver.monotonicMilliseconds(std.testing.io), &eligible);
     try std.testing.expect(next.datagram == .rejected and next.failure == null);
 }
 
@@ -235,18 +238,25 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
         .challenge_timeout_ms = 1_000,
         .session_idle_timeout_ms = std.math.maxInt(u64),
     };
+    var engines: [node_count]Engine = undefined;
     var transports: [node_count]Transport = undefined;
     var records: [node_count]enr.Record = undefined;
     var initialized: usize = 0;
-    defer for (transports[0..initialized]) |*transport| transport.deinit(std.testing.allocator, io);
-    for (&transports, &records, 0..) |*transport, *record, index| {
+    defer for (transports[0..initialized], engines[0..initialized]) |*transport, *engine| {
+        transport.deinit(io);
+        engine.deinit(std.testing.allocator);
+    };
+    for (&engines, &transports, &records, 0..) |*engine, *transport, *record, index| {
         const key = try keyPair(@intCast(0x31 + index));
         var sockets = try SocketPair.bind(io, .single(.{ .ip4 = .loopback(0) }));
         var owned = true;
         defer if (owned) sockets.close(io);
         record.* = try enr.Record.initTrusted(&key, 1, sockets.localAddress());
-        try transport.init(std.testing.allocator, io, sockets, key, record.*, config);
-        test_support.pauseRevalidation(&transport.engine);
+        var engine_config = config;
+        engine_config.ip_mode = sockets.mode();
+        try engine.init(std.testing.allocator, key, record.*, engine_config, &test_support.seed(@intCast(0x31 + index)));
+        transport.init(engine, sockets);
+        test_support.pauseRevalidation(engine);
         owned = false;
         initialized += 1;
     }
@@ -261,7 +271,7 @@ test "lookup over loopback sockets walks a chain of seeds to its target" {
     }
 
     const origin = &transports[0];
-    try std.testing.expectEqual(@as(usize, 1), try origin.startLookup(target, null, null));
+    try std.testing.expectEqual(@as(usize, 1), try origin.engine.startLookup(target, null, null));
     var finished: ?Engine.LookupResult = null;
     for (0..200) |_| {
         const stepped = try driver.step(origin, io, .{ .wait_max = .fromMilliseconds(5) });

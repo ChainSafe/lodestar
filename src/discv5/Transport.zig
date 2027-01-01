@@ -2,8 +2,8 @@
 //! `OutboundResponse`, send/receive buffers).
 //!
 //! Performs non-blocking UDP sends and receives, never sleeping or reading the clock. On each
-//! event-loop turn, the caller reads a datagram with `receive` and passes it with the current
-//! monotonic timestamp to `advance` (or uses `driver.step` for a standalone loop).
+//! event-loop turn, the caller passes the current monotonic timestamp and its socket readiness to
+//! `advance` (or uses `driver.step` for a standalone loop).
 const std = @import("std");
 const Engine = @import("Engine.zig");
 const OutboundResponse = @import("OutboundResponse.zig");
@@ -12,9 +12,8 @@ const SocketPair = @import("udp").SocketPair;
 const types = @import("types.zig");
 const constants = @import("wire/constants.zig");
 const message = @import("wire/message.zig");
-const KeyPair = @import("identity/crypto.zig").KeyPair;
 
-engine: Engine,
+engine: *Engine,
 sockets: SocketPair,
 send_drops: SocketPair.SendDrops = .{},
 scratch: Engine.Scratch = .{},
@@ -24,7 +23,6 @@ receive_buffer: [constants.packet_size_max]u8 = undefined,
 
 const outbound_poll_max: usize = 300;
 
-pub const InitError = Engine.InitError || std.Io.RandomSecureError;
 pub const Error = Engine.Error || SocketPair.DatagramError ||
     SocketPair.SendError || error{
     DestinationUnreachable,
@@ -41,7 +39,7 @@ pub const Response = struct {
     /// The responder's record, updated by any newer ENR carried in the handshake.
     record: enr.Record,
     /// The validated records at requested distances, in NODES order. Valid until the next
-    /// `advance` call.
+    /// `advance` or `advanceWith` call.
     node_records: []const enr.Record,
     external_address: ?types.Address = null,
 };
@@ -83,20 +81,12 @@ pub const Input = SocketPair.DatagramError!?SocketPair.Datagram;
 
 const Transport = @This();
 
-/// Takes ownership of bound sockets on success.
-pub fn init(self: *Transport, allocator: std.mem.Allocator, io: std.Io, sockets: SocketPair, key: KeyPair, record: enr.Record, config: Engine.Config) InitError!void {
-    var seed: [std.Random.DefaultCsprng.secret_seed_length]u8 = undefined;
-    defer std.crypto.secureZero(u8, &seed);
-    try std.Io.randomSecure(io, &seed);
-    var engine_config = config;
-    if (config.ip_mode) |mode| std.debug.assert(sockets.mode() == .dual or sockets.mode() == mode);
-    engine_config.ip_mode = config.ip_mode orelse sockets.mode();
-    self.* = .{ .engine = undefined, .sockets = sockets };
-    try self.engine.init(allocator, key, record, engine_config, &seed);
+/// Takes ownership of bound sockets.
+pub fn init(self: *Transport, engine: *Engine, sockets: SocketPair) void {
+    self.* = .{ .engine = engine, .sockets = sockets };
 }
 
-pub fn deinit(self: *Transport, allocator: std.mem.Allocator, io: std.Io) void {
-    self.engine.deinit(allocator);
+pub fn deinit(self: *Transport, io: std.Io) void {
     self.sockets.close(io);
     self.* = undefined;
 }
@@ -122,19 +112,6 @@ pub fn startCall(
         self.engine.onSendFailure(started.handle, err != error.DestinationUnreachable);
         return err;
     };
-}
-
-pub fn startLookup(
-    self: *Transport,
-    target: types.NodeId,
-    filter: ?Engine.LookupFilter,
-    query_limit: ?u16,
-) Engine.Error!usize {
-    return self.engine.startLookup(target, filter, query_limit);
-}
-
-pub fn cancelLookup(self: *Transport) ?Engine.LookupResult {
-    return self.engine.cancelLookup();
 }
 
 /// Sends all outbound calls currently due from Engine.
@@ -174,17 +151,14 @@ pub fn transmit(
     };
 }
 
-/// Reads at most one datagram without waiting. The returned payload slices into `receive_buffer`
-/// and is valid until the next `receive` call. Pass this result to `advance` even on failure, so
-/// expiry and outbound still progress.
-pub fn receive(self: *Transport, io: std.Io, ready: *[2]bool) Input {
-    return self.sockets.receiveReadyDatagram(io, &self.receive_buffer, ready);
+/// Steps the protocol once, reading at most one datagram without waiting and only from families
+/// marked `ready`. A family found empty is cleared in `ready`.
+pub fn advance(self: *Transport, io: std.Io, now_ms: u64, ready: *[2]bool) AdvanceResult {
+    return self.advanceWith(io, now_ms, self.sockets.receiveReadyDatagram(io, &self.receive_buffer, ready));
 }
 
-/// Steps the protocol once: the owner calls this each loop turn with the current time and at most
-/// one received datagram. Expires timed-out requests, processes the datagram, sends its replies and
-/// drains outbound revalidation and lookup packets.
-pub fn advance(self: *Transport, io: std.Io, now_ms: u64, input: Input) Error!AdvanceResult {
+/// `advance` over a receive result the caller already has.
+pub fn advanceWith(self: *Transport, io: std.Io, now_ms: u64, input: Input) AdvanceResult {
     var result: AdvanceResult = .{
         .now_ms = now_ms,
         .expired_calls = self.engine.expire(now_ms),
