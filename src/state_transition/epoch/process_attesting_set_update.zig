@@ -10,7 +10,7 @@ const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").Epoc
 const EpochShufflingRc = @import("../utils/epoch_shuffling.zig").EpochShufflingRc;
 const computeEpochShufflingForFork = @import("../utils/epoch_shuffling.zig").computeEpochShufflingForFork;
 const getSeed = @import("../utils/seed.zig").getSeed;
-const getBalanceChurnLimit = @import("../utils/validator.zig").getBalanceChurnLimit;
+const getCoreEntryChurnLimit = @import("../utils/validator.zig").getCoreEntryChurnLimit;
 const isActiveValidator = @import("../utils/validator.zig").isActiveValidator;
 const isInInactivityLeak = @import("inactivity_leak.zig").isInInactivityLeak;
 const attesting_set = @import("../utils/attesting_set.zig");
@@ -41,7 +41,7 @@ pub fn processAttestingSetUpdate(
     var seed: [32]u8 = undefined;
     try getSeed(.izar, state, epoch, c.DOMAIN_ORBIT, &seed);
 
-    const core = try computeCoreIndicesAndUpdateChurn(allocator, config, state, validators, &seed, current_epoch, epoch);
+    const core = try computeCoreIndicesAndUpdateChurn(allocator, config, state, validators, epoch_cache.getEffectiveBalanceIncrements().items, &seed, current_epoch, epoch);
     defer allocator.free(core);
 
     var in_core = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
@@ -91,6 +91,7 @@ fn computeCoreIndicesAndUpdateChurn(
     config: *const BeaconConfig,
     state: *BeaconState(.izar),
     validators: []const Validator,
+    effective_balance_increments: []const u16,
     seed: *const [32]u8,
     current_epoch: u64,
     epoch: u64,
@@ -115,7 +116,9 @@ fn computeCoreIndicesAndUpdateChurn(
         return core;
     }
 
-    var budget = try state.inner.get("core_entry_balance") + try coreEntryChurnLimit(allocator, config, state, validators, current_epoch);
+    // The increments are up to date with the effective balances this epoch transition has set
+    const core_balance_increments = try attesting_set.coreBalanceIncrements(allocator, state, current_epoch, effective_balance_increments);
+    var budget = try state.inner.get("core_entry_balance") + getCoreEntryChurnLimit(config, core_balance_increments);
 
     // The target core is the top of the core and the non-exiting candidates
     var eligible: std.ArrayList(CoreRank) = .empty;
@@ -164,25 +167,4 @@ fn computeCoreIndicesAndUpdateChurn(
     for (admitted.items, core[staying.items.len..]) |rank, *index| index.* = rank.index;
     std.mem.sortUnstable(u64, core, {}, std.sort.asc(u64));
     return core;
-}
-
-/// `get_core_entry_churn_limit`, the exit churn limit of the current epoch's attesting set, with
-/// the effective balances this epoch transition has set.
-fn coreEntryChurnLimit(
-    allocator: Allocator,
-    config: *const BeaconConfig,
-    state: *BeaconState(.izar),
-    validators: []const Validator,
-    current_epoch: u64,
-) !u64 {
-    var current = try attesting_set.readAttestingSet(allocator, state, current_epoch);
-    defer current.deinit(allocator);
-    var total_increments: u64 = 0;
-    for ([_][]const u64{ current.core, current.orbit }) |indices| {
-        for (indices) |index| {
-            if (index >= validators.len) return error.InvalidAttestingSetIndex;
-            total_increments += validators[@intCast(index)].effective_balance / preset.EFFECTIVE_BALANCE_INCREMENT;
-        }
-    }
-    return getBalanceChurnLimit(@max(1, total_increments), config.chain.CHURN_LIMIT_QUOTIENT_GLOAS, config.chain.MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA);
 }

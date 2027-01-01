@@ -15,6 +15,9 @@ pub const CELLS_PER_EXT_BLOB = preset.FIELD_ELEMENTS_PER_EXT_BLOB / preset.FIELD
 pub const KZG_COMMITMENTS_GINDEX = 27;
 pub const KZG_COMMITMENTS_SUBTREE_INDEX = KZG_COMMITMENTS_GINDEX - std.math.pow(usize, 2, preset.KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH);
 
+/// Every validator added during an epoch transition comes from a pending deposit.
+pub const MAX_VALIDATORS_ADDED_PER_EPOCH = @max(preset.MAX_PENDING_DEPOSITS_PER_EPOCH, preset.MAX_PENDING_DEPOSITS_PER_EPOCH_IZAR);
+
 // Misc
 pub const GENESIS_EPOCH = 0;
 

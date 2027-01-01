@@ -445,15 +445,22 @@ pub fn historicalSummaries(self: *BeaconStateView) !js.Array {
 }
 
 /// Get the pending deposits from the state (Electra+).
-/// Returns: Uint8Array of SSZ serialized PendingDeposits list
+/// Returns: Uint8Array of SSZ serialized PendingDeposits list, from Izar PendingValidatorDeposits
 pub fn pendingDeposits(self: *BeaconStateView) !js.Uint8Array {
     const cached_state = try self.acquireState();
     defer self.finishState();
 
+    if (cached_state.state.forkSeq().gte(.izar)) {
+        var pending_validator_deposits = try cached_state.state.pendingValidatorDeposits();
+        return serializeList(&pending_validator_deposits);
+    }
     var pending_deposits = cached_state.state.pendingDeposits() catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to get pendingDeposits");
     };
+    return serializeList(&pending_deposits);
+}
 
+fn serializeList(pending_deposits: anytype) !js.Uint8Array {
     const size = pending_deposits.serializedSize() catch {
         return throwNullAs(js.Uint8Array, "STATE_ERROR", "Failed to get pendingDeposits size");
     };
@@ -469,6 +476,10 @@ pub fn pendingDeposits(self: *BeaconStateView) !js.Uint8Array {
 pub fn pendingDepositsCount(self: *BeaconStateView) !js.Number {
     const cached_state = try self.acquireState();
     defer self.finishState();
+    if (cached_state.state.forkSeq().gte(.izar)) {
+        var pending_validator_deposits = try cached_state.state.pendingValidatorDeposits();
+        return js.Number.from(try pending_validator_deposits.length());
+    }
     var pending_deposits = try cached_state.state.pendingDeposits();
     return js.Number.from(try pending_deposits.length());
 }

@@ -108,7 +108,7 @@ describe("gossip block validation", () => {
   describe("signature counts of an Izar block", () => {
     const xmssSignature = ssz.izar.XMSSSignature.defaultValue();
 
-    /** A block with an attestation of 2 attesters and an attester slashing of 1 and 3 attesters */
+    /** A block with an attestation of 2 attesters */
     function getBlock(): izar.SignedBeaconBlock {
       const signedBlock = ssz.izar.SignedBeaconBlock.defaultValue();
       signedBlock.message.slot = clockSlot;
@@ -116,12 +116,6 @@ describe("gossip block validation", () => {
       attestation.aggregationBits = BitArray.fromBoolArray([true, false, true, false]);
       attestation.signature = [xmssSignature, xmssSignature];
       signedBlock.message.body.attestations = [attestation];
-      const slashing = ssz.izar.AttesterSlashing.defaultValue();
-      slashing.attestation1.attestingIndices = [5];
-      slashing.attestation1.signature = [xmssSignature];
-      slashing.attestation2.attestingIndices = [5, 6, 7];
-      slashing.attestation2.signature = [xmssSignature, xmssSignature, xmssSignature];
-      signedBlock.message.body.attesterSlashings = [slashing];
       return signedBlock;
     }
 
@@ -137,26 +131,18 @@ describe("gossip block validation", () => {
       );
     });
 
-    const signaturesOf: [string, (body: izar.BeaconBlockBody) => Uint8Array[]][] = [
-      ["an attestation", (body) => body.attestations[0].signature],
-      ["attestation1 of an attester slashing", (body) => body.attesterSlashings[0].attestation1.signature],
-      ["attestation2 of an attester slashing", (body) => body.attesterSlashings[0].attestation2.signature],
-    ];
+    it.each([
+      ["one signature short", (signatures: Uint8Array[]) => signatures.pop()],
+      ["one signature extra", (signatures: Uint8Array[]) => signatures.push(xmssSignature)],
+    ])("rejects a block with an attestation that has %s", async (_, change) => {
+      const signedBlock = getBlock();
+      change(signedBlock.message.body.attestations[0].signature);
 
-    for (const [name, getSignatures] of signaturesOf) {
-      it.each([
-        ["one signature short", (signatures: Uint8Array[]) => signatures.pop()],
-        ["one signature extra", (signatures: Uint8Array[]) => signatures.push(xmssSignature)],
-      ])(`rejects a block with ${name} that has %s`, async (_, change) => {
-        const signedBlock = getBlock();
-        change(getSignatures(signedBlock.message.body));
-
-        await expect(validateGossipBlock(izarConfig, chain, signedBlock, ForkName.izar)).rejects.toMatchObject({
-          action: GossipAction.REJECT,
-          type: {code: BlockErrorCode.WRONG_SIGNATURE_COUNT},
-        });
+      await expect(validateGossipBlock(izarConfig, chain, signedBlock, ForkName.izar)).rejects.toMatchObject({
+        action: GossipAction.REJECT,
+        type: {code: BlockErrorCode.WRONG_SIGNATURE_COUNT},
       });
-    }
+    });
   });
 
   it("FUTURE_SLOT", async () => {

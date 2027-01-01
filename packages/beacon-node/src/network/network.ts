@@ -727,7 +727,7 @@ export class Network implements INetwork {
   async sendExecutionPayloadEnvelopesByRange(
     peerId: PeerIdStr,
     request: gloas.ExecutionPayloadEnvelopesByRangeRequest
-  ): Promise<gloas.SignedExecutionPayloadEnvelope[]> {
+  ): Promise<SignedExecutionPayloadEnvelope[]> {
     return collectMaxResponseTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.ExecutionPayloadEnvelopesByRange, [Version.V1], request),
       request.count,
@@ -740,7 +740,7 @@ export class Network implements INetwork {
   async sendExecutionPayloadEnvelopesByRoot(
     peerId: PeerIdStr,
     request: ExecutionPayloadEnvelopesByRootRequest
-  ): Promise<gloas.SignedExecutionPayloadEnvelope[]> {
+  ): Promise<SignedExecutionPayloadEnvelope[]> {
     return collectMaxResponseTyped(
       this.sendReqRespRequest(peerId, ReqRespMethod.ExecutionPayloadEnvelopesByRoot, [Version.V1], request),
       request.length,

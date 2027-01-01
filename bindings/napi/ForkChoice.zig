@@ -12,6 +12,7 @@ const napi = @import("zapi:zapi").napi;
 const js = @import("zapi:zapi").js;
 const ct = @import("consensus_types");
 const preset = @import("preset").preset;
+const MAX_VALIDATORS_ADDED_PER_EPOCH = @import("preset").MAX_VALIDATORS_ADDED_PER_EPOCH;
 const constants = @import("constants");
 const fork_choice = @import("fork_choice");
 const Store = fork_choice.Store;
@@ -369,11 +370,11 @@ fn toSlashingAttestationData(object: napi.Value) !AttestationData {
     };
 }
 
-/// Each epoch transition since finality, plus one ahead of the clock, adds at most `MAX_PENDING_DEPOSITS_PER_EPOCH` validators.
+/// Each epoch transition since finality, plus one ahead of the clock, adds at most `MAX_VALIDATORS_ADDED_PER_EPOCH` validators.
 fn validatorLimit(inner: *const Inner) u64 {
     const store = &inner.store;
     const epochs = @max(1, (store.currentSlot() / preset.SLOTS_PER_EPOCH + 1) -| store.finalized_checkpoint.epoch);
-    return inner.validator_count +| preset.MAX_PENDING_DEPOSITS_PER_EPOCH *| epochs;
+    return inner.validator_count +| MAX_VALIDATORS_ADDED_PER_EPOCH *| epochs;
 }
 
 /// The store sizes its per-validator arrays by the largest index, so indices must be bounded.

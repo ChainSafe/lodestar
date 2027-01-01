@@ -262,7 +262,7 @@ export async function produceBlockBody<T extends BlockType>(
     }
     // parentExecutionRequests fetched once by the entrypoint (isExtendingPayload aligns with the
     // build-on-full decision used to select this bid; default value when building on an empty parent)
-    gloasBody.parentExecutionRequests = parentExecutionRequests;
+    gloasBody.parentExecutionRequests = parentExecutionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>;
     blockBody = gloasBody as AssembledBodyType<T>;
 
     this.logger.verbose("Produced block with builder bid", {
@@ -402,7 +402,7 @@ export async function produceBlockBody<T extends BlockType>(
       );
     }
     // parentExecutionRequests fetched once by the entrypoint (default value when building on an empty parent)
-    gloasBody.parentExecutionRequests = parentExecutionRequests;
+    gloasBody.parentExecutionRequests = parentExecutionRequests as ExecutionRequests<ForkPostGloas & ForkPreIzar>;
     blockBody = gloasBody as AssembledBodyType<T>;
 
     // Store execution payload data required to construct execution payload envelope later
@@ -1092,7 +1092,7 @@ export async function produceCommonBlockBody<T extends BlockType>(
     this.opPool.getSlashingsAndExits(parentStateWithPayload, blockType, this.metrics);
 
   if (isForkPostIzar(fork)) {
-    // Attestations are packed from single attestations, with the signatures the slashings leave
+    // Attestations are packed from single attestations
     const packing = orbitProposal?.startPacking();
     let izarAttestations: izar.Attestation[] | undefined;
     try {
@@ -1101,7 +1101,6 @@ export async function produceCommonBlockBody<T extends BlockType>(
         this.config,
         this.forkChoice,
         parentStateWithPayload,
-        attesterSlashings as unknown as izar.AttesterSlashing[],
         packing?.budget
       );
       endIzarAttestations?.({step: BlockProductionStep.attestations});

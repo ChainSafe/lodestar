@@ -38,7 +38,6 @@ describe("GossipMessageValidator", () => {
         const chain = getMockedBeaconChain({
           config: createBeaconConfig({...chainConfigDef, ATTESTER_SLASHINGS_DISABLED_EPOCH: 0}, Buffer.alloc(32, 0xaa)),
         });
-        const getForkSeq = vi.spyOn(chain.config, "getForkSeq");
         vi.spyOn(chain.opPool, "hasSeenAttesterSlashing");
         const slashing = ssz.electra.AttesterSlashing.defaultValue();
 
@@ -46,7 +45,6 @@ describe("GossipMessageValidator", () => {
           action: GossipAction.IGNORE,
           type: {code: AttesterSlashingErrorCode.DISABLED},
         });
-        expect(getForkSeq).toHaveBeenCalledWith(chain.clock.currentSlot);
         expect(chain.opPool.hasSeenAttesterSlashing).not.toHaveBeenCalled();
         expect(chain.bls.verifySignatureSets).not.toHaveBeenCalled();
       }
