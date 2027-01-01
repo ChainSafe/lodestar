@@ -274,7 +274,7 @@ describe("SyncCommitteeDutiesService", () => {
 
     await clock.tickEpochFns(0, controller.signal);
 
-    expect((await dutiesService.getDutiesAtSlot(slot)).map(({duty}) => duty)).toEqual([toSyncDutySubnet(duties[1])]);
+    expect((await dutiesService.getDutiesAtSlot(slot))?.map(({duty}) => duty)).toEqual([toSyncDutySubnet(duties[1])]);
   });
 
   it("Should remove signer from sync committee duties", async () => {
@@ -373,8 +373,8 @@ describe("SyncCommitteeDutiesService", () => {
 
     const dutySlot = 1;
 
-    // Duties for slot should be empty as node is still syncing
-    expect(await dutiesService.getDutiesAtSlot(dutySlot)).toEqual([]);
+    // Duties for slot should not be fetched as node is still syncing
+    expect(await dutiesService.getDutiesAtSlot(dutySlot)).toBeNull();
 
     // Node is synced now
     api.node.getSyncingStatus.mockResolvedValue(
@@ -468,7 +468,7 @@ describe("SyncCommitteeDutiesService", () => {
     expect(validatorStore.getAllLocalIndices()).toEqual(indices);
 
     // Get duties for the slot
-    const duties = await dutiesService.getDutiesAtSlot(slot);
+    const duties = (await dutiesService.getDutiesAtSlot(slot)) as SyncDutyAndProofs[];
 
     // Verify duties are returned with partial selection proofs
     expect(duties.length).toBe(1);

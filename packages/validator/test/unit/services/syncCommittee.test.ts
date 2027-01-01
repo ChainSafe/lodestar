@@ -5,7 +5,7 @@ import {config as mainnetConfig} from "@lodestar/config/default";
 import {SecretKey} from "@lodestar/native/blst";
 import {ssz} from "@lodestar/types";
 import {ChainHeaderTracker} from "../../../src/services/chainHeaderTracker.js";
-import {ValidatorEventEmitter} from "../../../src/services/emitter.js";
+import {ValidatorEvent, ValidatorEventEmitter} from "../../../src/services/emitter.js";
 import {SyncCommitteeService, SyncCommitteeServiceOpts} from "../../../src/services/syncCommittee.js";
 import {SyncDutyAndProofs} from "../../../src/services/syncCommitteeDuties.js";
 import {SyncingStatusTracker} from "../../../src/services/syncingStatusTracker.js";
@@ -70,6 +70,11 @@ describe("SyncCommitteeService", () => {
   for (const [title, opts] of testContexts) {
     describe(title, () => {
       it("Should produce, sign, and publish a sync committee + contribution", async () => {
+        const {ValidatorEventEmitter: ActualEventEmitter} = await vi.importActual<
+          typeof import("../../../src/services/emitter.js")
+        >("../../../src/services/emitter.js");
+        // No block is received, the message is due at the deadline
+        const emitter = new ActualEventEmitter();
         const clock = new ClockMock();
         const syncCommitteeService = new SyncCommitteeService(
           config,
@@ -143,6 +148,51 @@ describe("SyncCommitteeService", () => {
         expect(api.validator.publishContributionAndProofs).toHaveBeenCalledOnce();
         expect(api.validator.publishContributionAndProofs).toHaveBeenCalledWith({
           contributionAndProofs: [contributionAndProof],
+        });
+        expect(emitter.listenerCount(ValidatorEvent.chainHead)).toBe(0);
+      });
+
+      it("Should perform duties fetched after the slot started", async () => {
+        const {ValidatorEventEmitter: ActualEventEmitter} = await vi.importActual<
+          typeof import("../../../src/services/emitter.js")
+        >("../../../src/services/emitter.js");
+        const slot = 0;
+        const clock = new ClockMock();
+        new SyncCommitteeService(
+          config,
+          loggerVc,
+          api,
+          clock,
+          validatorStore,
+          new ActualEventEmitter(),
+          chainHeaderTracker,
+          syncingStatusTracker,
+          null,
+          opts
+        );
+        const syncCommitteeSignature = ssz.altair.SyncCommitteeMessage.defaultValue();
+
+        validatorStore.getAllLocalIndices.mockReturnValue([0]);
+        validatorStore.pollValidatorIndices.mockResolvedValue([]);
+        validatorStore.hasValidatorIndex.mockReturnValue(true);
+        validatorStore.signSyncCommitteeSignature.mockResolvedValue(syncCommitteeSignature);
+        api.validator.getSyncCommitteeDuties.mockResolvedValue(
+          mockApiResponse({
+            data: [{pubkey: pubkeys[0], validatorIndex: 0, validatorSyncCommitteeIndices: [0]}],
+            meta: {executionOptimistic: false},
+          })
+        );
+        api.validator.prepareSyncCommitteeSubnets.mockResolvedValue(mockApiResponse({}));
+        chainHeaderTracker.getCurrentChainHeadData.mockReturnValue({root: ZERO_HASH, executionOptimistic: false});
+        api.beacon.submitPoolSyncCommitteeSignatures.mockResolvedValue(mockApiResponse({}));
+
+        // At a start of the validator client the tasks of the slot run while the duties are still being fetched
+        const slotTask = clock.tickSlotFns(slot, controller.signal);
+        await clock.tickEpochFns(0, controller.signal);
+        await slotTask;
+
+        expect(api.beacon.submitPoolSyncCommitteeSignatures).toHaveBeenCalledWith({
+          signatures: [syncCommitteeSignature],
         });
       });
 

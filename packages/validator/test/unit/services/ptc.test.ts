@@ -322,17 +322,31 @@ describe("PtcService", () => {
     );
     const waitForCanonicalPayload = vi.fn().mockResolvedValue(undefined);
     ptcService["waitForCanonicalPayload"] = waitForCanonicalPayload;
+    validatorStore.getAllLocalIndices.mockReturnValue([0]);
+    api.validator.getPtcDuties.mockResolvedValue(
+      mockApiResponse({data: [], meta: {dependentRoot: ZERO_HASH_HEX, executionOptimistic: false}})
+    );
 
+    await clock.tickEpochFns(0, controller.signal);
     await clock.tickSlotFns(1, controller.signal);
 
     expect(waitForCanonicalPayload).not.toHaveBeenCalled();
     expect(api.validator.producePayloadAttestationData).not.toHaveBeenCalled();
   });
 
-  it("Should perform duties of the first Gloas slot polled after the slot started", async () => {
+  it.each([
+    ["first Gloas slot", 1, true],
+    ["slot the validator client starts in", 0, true],
+    ["slot the validator client starts in, without a payload,", 0, false],
+  ])("Should perform duties of the %s polled after the slot started", async (_, gloasForkEpoch, hasPayload) => {
     const clock = new ClockMock();
-    const config = createChainForkConfig({...defaultConfig, GLOAS_FORK_EPOCH: 1});
+    const config = createChainForkConfig({
+      ...defaultConfig,
+      GLOAS_FORK_EPOCH: gloasForkEpoch,
+      SLOT_DURATION_MS: hasPayload ? 12_000 : 1000,
+    });
     const slot = SLOTS_PER_EPOCH;
+    vi.spyOn(clock, "getCurrentSlot").mockReturnValue(slot);
     const ptcService = new PtcService(
       config,
       loggerVc,
@@ -350,7 +364,7 @@ describe("PtcService", () => {
       validatorIndex: 0,
       pubkey: pubkeys[0],
     };
-    const payloadAttestationData = ssz.gloas.PayloadAttestationData.defaultValue();
+    const payloadAttestationData = {...ssz.gloas.PayloadAttestationData.defaultValue(), slot};
     const payloadAttestationMessage: gloas.PayloadAttestationMessage = {
       validatorIndex: duty.validatorIndex,
       data: payloadAttestationData,
@@ -378,9 +392,10 @@ describe("PtcService", () => {
     // Slot task starts before duties of the epoch are polled
     const slotTask = clock.tickSlotFns(slot, controller.signal);
     await clock.tickEpochFns(1, controller.signal);
-    onPayloadAvailable();
+    if (hasPayload) onPayloadAvailable();
     await slotTask;
 
+    expect(validatorStore.signPayloadAttestation).toHaveBeenCalledWith(duty, payloadAttestationData, slot, loggerVc);
     expect(api.beacon.submitPayloadAttestationMessages).toHaveBeenCalledWith({
       payloadAttestationMessages: [payloadAttestationMessage],
     });

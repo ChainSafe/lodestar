@@ -77,8 +77,8 @@ export class SyncCommitteeService {
 
       // Fetch info first so a potential delay is absorbed by the sleep() below.
       // This signs selection proofs, so keep it after the optimistic-node gate above.
-      const dutiesAtSlot = await this.dutiesService.getDutiesAtSlot(slot);
-      if (dutiesAtSlot.length === 0) {
+      let dutiesAtSlot = await this.dutiesService.getDutiesAtSlot(slot);
+      if (dutiesAtSlot?.length === 0) {
         return;
       }
 
@@ -86,10 +86,21 @@ export class SyncCommitteeService {
       // especially with lodestar, it's very busy at ATTESTATION_DUE_BPS of the slot
       // see https://github.com/ChainSafe/lodestar/issues/4608
       const syncMessageDueMs = this.config.getSyncMessageDueMs(fork);
-      await Promise.race([
-        sleep(syncMessageDueMs - this.clock.msFromSlot(slot), signal),
-        this.emitter.waitForBlockSlot(slot),
-      ]);
+      const blockReceived = new AbortController();
+      try {
+        await Promise.race([
+          sleep(syncMessageDueMs - this.clock.msFromSlot(slot), signal),
+          this.emitter.waitForBlockSlot(slot, blockReceived.signal),
+        ]);
+      } finally {
+        blockReceived.abort();
+      }
+
+      // The duties can be fetched after the slot started, e.g. after a restart
+      dutiesAtSlot ??= await this.dutiesService.getDutiesAtSlot(slot);
+      if (!dutiesAtSlot?.length) {
+        return;
+      }
       this.metrics?.syncCommitteeStepCallProduceMessage.observe(this.clock.secFromSlot(slot) - syncMessageDueMs / 1000);
 
       const head = await this.getHeadForSyncCommitteeMessage(slot);

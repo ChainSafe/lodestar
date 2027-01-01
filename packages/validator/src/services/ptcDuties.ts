@@ -71,15 +71,15 @@ export class PtcDutiesService {
     }
   }
 
-  /** Returns all PTC duties for the given slot. */
-  getDutiesAtSlot(slot: Slot): routes.validator.PtcDuty[] {
+  /** Returns all PTC duties for the given slot, or `null` if the duties of its epoch are not fetched yet */
+  getDutiesAtSlot(slot: Slot): routes.validator.PtcDuty[] | null {
     const epoch = computeEpochAtSlot(slot);
-    const duties: routes.validator.PtcDuty[] = [];
     const epochDuties = this.dutiesByIndexByEpoch.get(epoch);
     if (epochDuties === undefined) {
-      return duties;
+      return null;
     }
 
+    const duties: routes.validator.PtcDuty[] = [];
     for (const duty of epochDuties.dutiesByIndex.values()) {
       if (duty.slot === slot) {
         duties.push(duty);
