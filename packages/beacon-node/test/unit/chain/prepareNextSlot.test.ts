@@ -216,11 +216,13 @@ describe("PrepareNextSlot scheduler", () => {
     forkChoiceStub.getConfirmedBlock.mockReturnValue({
       ...zeroProtoBlock,
       slot: SLOTS_PER_EPOCH - 3,
+      stateRoot: toRootHex(new Uint8Array(32).fill(0x33)),
       parentBlockHash: safeBlockHash,
     } as ProtoBlock);
     forkChoiceStub.getFinalizedBlock.mockReturnValue({
       ...zeroProtoBlock,
       slot: SLOTS_PER_EPOCH - 3,
+      stateRoot: toRootHex(new Uint8Array(32).fill(0x33)),
       parentBlockHash: finalizedBlockHash,
     } as ProtoBlock);
     forkChoiceStub.getFinalizedCheckpoint.mockReturnValue({
