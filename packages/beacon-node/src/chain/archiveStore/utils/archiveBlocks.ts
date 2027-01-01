@@ -265,8 +265,8 @@ export async function archiveBlocks(
 
 /**
  * Hot DB data of non-canonical blocks and payloads found by `archiveBlocks()`. Deleted separately with
- * `deleteOrphanedBlocks()` once fork choice is pruned, so the last persisted fork choice never references a
- * deleted block.
+ * `deleteOrphanedBlocks()` after trying to persist the pruned fork choice, since a persisted fork choice that
+ * references a deleted block can not be restored.
  */
 export type OrphanedBlocks = {
   /** Non-canonical block nodes, whose block is deleted */

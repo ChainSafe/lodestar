@@ -85,6 +85,10 @@ export class ForkChoiceSnapshotStore {
     return {snapshots, errors};
   }
 
+  async clear(): Promise<void> {
+    for (const slot of [0, 1]) await rm(this.slotPath(slot), {force: true});
+  }
+
   private slotPath(slot: number): string {
     return path.join(this.dir, `slot_${slot}.ldfc`);
   }

@@ -9,6 +9,7 @@ import {
   ForkChoiceSnapshotError,
   ForkChoiceSnapshotErrorCode,
   ForkChoiceStore,
+  LVHInvalidJudged,
   PayloadStatus,
   ProtoArray,
   decodeForkChoiceSnapshot,
@@ -107,16 +108,95 @@ describe("fork choice snapshot", () => {
       root: dRoot,
       payloadStatus: PayloadStatus.EMPTY,
     });
-    expect(restored.getHead()).toEqual(head);
-    expect(restored.getAllNodes()).toEqual(original.getAllNodes());
+    expect(restored.getHead()).toEqual({...head, executionStatus: ExecutionStatus.Syncing});
+    expect(restored.getAllNodes()).toEqual(
+      original.getAllNodes().map((node) => ({...node, executionStatus: ExecutionStatus.Syncing}))
+    );
     expect(restored.getTime()).toBe(currentSlot);
     expect(restored.getJustifiedCheckpoint()).toEqual(original.getJustifiedCheckpoint());
     expect(restored.getFinalizedCheckpoint()).toEqual(original.getFinalizedCheckpoint());
     expect(restored.getPTCVotes(bRoot)).toEqual(original.getPTCVotes(bRoot));
-    expect(restored.getBlockHex(bRoot, PayloadStatus.FULL)?.executionStatus).toBe(ExecutionStatus.Valid);
     // D holds 5 votes, the equivocating validator's vote is left out
     const dWeight = restored.getAllNodes().find((n) => n.blockRoot === dRoot && n.payloadStatus === 0)?.weight;
     expect(dWeight).toBe(BigInt(5 * BALANCE_INCREMENT) * 1_000_000_000n);
+  });
+
+  it("lets the execution engine judge every block again", () => {
+    const protoArray = ProtoArray.initialize(
+      toProtoBlock(0, toHex(Buffer.alloc(32)), false, {executionPayloadBlockHash: payloadHash(0)}),
+      0
+    );
+    const addBlock = (
+      slot: Slot,
+      parentRoot: RootHex,
+      executionStatus: ExecutionStatus.Valid | ExecutionStatus.Syncing
+    ) =>
+      protoArray.onBlock(
+        toProtoBlock(slot, parentRoot, false, {
+          executionPayloadBlockHash: payloadHash(slot),
+          targetRoot: jRoot,
+          executionStatus,
+        }),
+        currentSlot,
+        null
+      );
+    // J <- B <- C
+    //        <- D, which has the most votes
+    addBlock(1, jRoot, ExecutionStatus.Valid);
+    addBlock(2, bRoot, ExecutionStatus.Valid);
+    addBlock(3, bRoot, ExecutionStatus.Syncing);
+    const store = makeStore();
+    store.currentSlot = currentSlot;
+    const original = new ForkChoice(gloasConfig, store, protoArray, VALIDATOR_COUNT, null);
+    original.onAttestation(vote(2, cRoot, [0, 1]), "0xc");
+    original.onAttestation(vote(3, dRoot, [2, 3, 4]), "0xd");
+    const invalidateD = (forkChoice: ForkChoice) =>
+      forkChoice.validateLatestHash({
+        executionStatus: ExecutionStatus.Invalid,
+        latestValidExecHash: payloadHash(1),
+        invalidateFromBlockRoot: dRoot,
+        invalidateFromBlockHash: payloadHash(3),
+        judged: LVHInvalidJudged.FromBlock,
+      });
+    expect(invalidateD(original)).toEqual({applied: true});
+    original.updateHead();
+    expect(original.getHead().blockRoot).toBe(cRoot);
+
+    const restored = restore(encodeForkChoiceSnapshot(original.captureSnapshot()));
+
+    const head = restored.getHead();
+    expect([head.blockRoot, head.executionStatus]).toEqual([dRoot, ExecutionStatus.Syncing]);
+    // The same verdict moves the head away again
+    expect(invalidateD(restored)).toEqual({applied: true});
+    restored.updateHead();
+    expect(restored.getHead().blockRoot).toBe(cRoot);
+    // C was Valid before, an engine that no longer agrees can invalidate it
+    expect(
+      restored.validateLatestHash({
+        executionStatus: ExecutionStatus.Invalid,
+        latestValidExecHash: payloadHash(1),
+        invalidateFromBlockRoot: cRoot,
+        invalidateFromBlockHash: payloadHash(2),
+        judged: LVHInvalidJudged.FromBlock,
+      })
+    ).toEqual({applied: true});
+    restored.updateHead();
+    expect(restored.getHead().blockRoot).toBe(bRoot);
+  });
+
+  it("validates the restored head and its ancestors with one verdict", () => {
+    const restored = restore(encodeForkChoiceSnapshot(build().captureSnapshot()));
+
+    expect(
+      restored.validateLatestHash({
+        executionStatus: ExecutionStatus.Valid,
+        latestValidExecHash: payloadHash(1),
+        blockRoot: cRoot,
+      })
+    ).toEqual({applied: true});
+
+    // D is on another branch, but its EMPTY parent carries the payload of J
+    expect(restored.getAllNodes().map((node) => node.executionStatus)).toEqual(Array(8).fill(ExecutionStatus.Valid));
   });
 
   it("is not affected by updates after the capture", () => {

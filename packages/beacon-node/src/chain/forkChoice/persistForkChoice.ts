@@ -8,6 +8,8 @@ export enum PersistForkChoiceReason {
   shutdown = "shutdown",
   finalized = "finalized",
   nonFinality = "non_finality",
+  /** The chain advanced past a restored fork choice */
+  restored = "restored",
 }
 
 type ForkChoicePersisterModules = {

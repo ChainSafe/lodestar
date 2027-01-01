@@ -1,6 +1,7 @@
 import {BeaconConfig} from "@lodestar/config";
 import {
   CheckpointWithHex,
+  ExecutionStatus,
   ForkChoice,
   ForkChoiceOpts,
   ForkChoiceSnapshot,
@@ -64,6 +65,7 @@ export enum ForkChoiceRestoreResult {
   finalizedNotFromAnchor = "finalized_not_from_anchor",
   tooFarFromAnchor = "too_far_from_anchor",
   missingFinalizedNode = "missing_finalized_node",
+  invalidJustified = "invalid_justified",
   restoreFailed = "restore_failed",
   /** The head is too far from the finalized state, and from any usable persisted checkpoint state */
   tooFarToRegen = "too_far_to_regen",
@@ -86,6 +88,9 @@ class RestoreRejected extends Error {
 /**
  * Load the newest persisted fork choice that is consistent with the DB and the anchor state. Returns null, after
  * logging why, when none is usable, so the node starts from the anchor state as without persistence.
+ *
+ * Each one is used once. They are removed first, and the chain persists again once it advances past the restored fork
+ * choice, so a start that crashes or gets stuck before that is followed by one from the anchor state.
  */
 export async function loadPersistedForkChoice(
   modules: LoadModules & {metrics: Metrics | null}
@@ -93,6 +98,14 @@ export async function loadPersistedForkChoice(
   const {store, logger, metrics} = modules;
   const timer = metrics?.forkChoiceSnapshot.restoreDuration.startTimer();
   const {snapshots, errors} = await store.readAll();
+  try {
+    await store.clear();
+  } catch (e) {
+    logger.warn("Ignoring persisted fork choice that could not be removed", {}, e as Error);
+    metrics?.forkChoiceSnapshot.restoreResult.inc({result: ForkChoiceRestoreResult.restoreFailed});
+    timer?.();
+    return null;
+  }
   for (const error of errors) {
     logger.warn("Ignoring unreadable persisted fork choice", {}, error);
     metrics?.forkChoiceSnapshot.restoreResult.inc({result: ForkChoiceRestoreResult.unreadable});
@@ -166,6 +179,18 @@ async function validateSnapshot(
   }
   if (!snapshot.nodes.some((node) => node.blockRoot === finalized.rootHex)) {
     throw new RestoreRejected(ForkChoiceRestoreResult.missingFinalizedNode, {root: finalized.rootHex});
+  }
+  // The head must descend from the justified block, which no later verdict can invalidate. Only the anchor state can
+  // lead to another branch. A Gloas block's own payload, on its FULL node, is not part of the checkpoint.
+  const justifiedRoots = [snapshot.justified.checkpoint.rootHex, snapshot.unrealizedJustified.checkpoint.rootHex];
+  const invalidJustified = snapshot.nodes.find(
+    (node) =>
+      node.executionStatus === ExecutionStatus.Invalid &&
+      justifiedRoots.includes(node.blockRoot) &&
+      (node.parentBlockHash === null || node.payloadStatus !== PayloadStatus.FULL)
+  );
+  if (invalidJustified) {
+    throw new RestoreRejected(ForkChoiceRestoreResult.invalidJustified, {root: invalidJustified.blockRoot});
   }
 
   // Restore and advance a throwaway fork choice the same way the chain will, to find the head and fall back here on

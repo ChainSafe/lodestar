@@ -173,6 +173,9 @@ export class ProtoArray {
   /**
    * Rebuild a proto array from `toSnapshot()` output. Weights and best child links start empty, the next
    * `applyScoreChanges()` recomputes them for every node.
+   *
+   * Execution engine verdicts are not kept, every post-merge node becomes Syncing. A wrong verdict would otherwise
+   * outlive the faulty engine: a Valid node can never be invalidated, and nothing can be imported on an Invalid one.
    */
   static fromSnapshot(
     snapshot: Pick<ForkChoiceSnapshot, "nodes" | "ptcVotes">,
@@ -213,7 +216,9 @@ export class ProtoArray {
       }
 
       protoArray.nodes.push({
-        ...node,
+        ...(node.executionStatus === ExecutionStatus.PreMerge
+          ? node
+          : {...node, executionStatus: ExecutionStatus.Syncing}),
         weight: 0n,
         attestationScore: 0n,
         bestChild: undefined,

@@ -2,6 +2,7 @@ import {generateKeyPair} from "@libp2p/crypto/keys";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
+import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {SecretKey} from "@lodestar/native/blst";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
@@ -89,7 +90,9 @@ describe("chain restored from a persisted fork choice", () => {
   const checkpointEpoch = 2;
 
   /** Import a block at each slot, shut down, and restore the chain from disk */
-  async function restartAfter(slots: number[]): Promise<{chain: BeaconChain; roots: Map<number, string>}> {
+  async function restartAfter(
+    slots: number[]
+  ): Promise<{chain: BeaconChain; roots: Map<number, string>; clock: ClockStopped}> {
     const genesisState = generateState({slot: 0}, chainConfig, true);
     genesisState.genesisTime = 0;
     const config = createBeaconConfig(chainConfig, genesisState.genesisValidatorsRoot);
@@ -118,21 +121,11 @@ describe("chain restored from a persisted fork choice", () => {
             RegenCaller.precomputeEpoch
           );
         }
-        const block = buildSignedBlock(config, headState, slot);
-        const blockRootHex = toRootHex(ssz.phase0.BeaconBlock.hashTreeRoot(block.message));
-        roots.set(slot, blockRootHex);
+        const blockInput = buildBlockInput(config, headState, slot);
+        roots.set(slot, blockInput.blockRootHex);
         clock.setSlot(slot);
         clock.emit(ClockEvent.slot, slot);
-        await chain.processBlock(
-          BlockInputPreData.createFromBlock({
-            block,
-            blockRootHex,
-            forkName: ForkName.phase0,
-            source: BlockInputSource.gossip,
-            seenTimestampSec: 0,
-            daOutOfRange: false,
-          })
-        );
+        await chain.processBlock(blockInput);
       }
       const lastPersistedEpoch = computeEpochAtSlot(headSlot) - DEFAULT_MAX_CP_STATE_EPOCHS_IN_MEMORY;
       if (lastPersistedEpoch >= 0) {
@@ -161,7 +154,7 @@ describe("chain restored from a persisted fork choice", () => {
 
     const restarted = await createChain(config, anchorState, clock, restored);
     await restarted.init();
-    return {chain: restarted, roots};
+    return {chain: restarted, roots, clock};
   }
 
   /** Pre-state of a block that forks off the restored chain after the block at `parentSlot` */
@@ -200,6 +193,39 @@ describe("chain restored from a persisted fork choice", () => {
     });
   }
 
+  it("only persists a restored fork choice again once the execution engine validated a new head", async () => {
+    const headSlot = 2;
+    const {chain, clock} = await restartAfter([1, headSlot]);
+    const store = new ForkChoiceSnapshotStore(dataDir);
+    const nextSlot = (): boolean => clock.emit(ClockEvent.slot, headSlot + 1);
+    clock.setSlot(headSlot + 1);
+    try {
+      nextSlot();
+      await chain.persistToDisk();
+      expect((await store.readAll()).snapshots, "persisted without a new head").toEqual([]);
+
+      await chain.processBlock(buildBlockInput(chain.config, chain.getHeadState(), headSlot + 1));
+      const setHeadStatus = (executionStatus: ExecutionStatus): ProtoBlock =>
+        Object.assign(chain.forkChoice.getHead(), {executionStatus}) as ProtoBlock;
+      setHeadStatus(ExecutionStatus.Syncing);
+      const persist = vi.spyOn(chain, "persistForkChoice");
+      nextSlot();
+      expect(persist).not.toHaveBeenCalled();
+      await chain.persistToDisk();
+      expect((await store.readAll()).snapshots, "persisted an unvalidated head").toEqual([]);
+
+      setHeadStatus(ExecutionStatus.Valid);
+      persist.mockClear();
+      nextSlot();
+      nextSlot();
+      expect(persist).toHaveBeenCalledTimes(1);
+      await persist.mock.results[0].value;
+      expect((await store.readAll()).snapshots).toHaveLength(1);
+    } finally {
+      await chain.close();
+    }
+  });
+
   it("keeps the checkpoint states between finality and a head too far from it to replay", async () => {
     const headEpoch = MAX_EPOCH_TO_PROCESS + 5;
     const slots = Array.from({length: headEpoch}, (_, i) => computeStartSlotAtEpoch(i + 1));
@@ -220,6 +246,18 @@ describe("chain restored from a persisted fork choice", () => {
     }
   });
 });
+
+function buildBlockInput(config: BeaconConfig, parentState: IBeaconStateView, slot: number): BlockInputPreData {
+  const block = buildSignedBlock(config, parentState, slot);
+  return BlockInputPreData.createFromBlock({
+    block,
+    blockRootHex: toRootHex(ssz.phase0.BeaconBlock.hashTreeRoot(block.message)),
+    forkName: ForkName.phase0,
+    source: BlockInputSource.gossip,
+    seenTimestampSec: 0,
+    daOutOfRange: false,
+  });
+}
 
 function buildSignedBlock(config: BeaconConfig, parentState: IBeaconStateView, slot: number): phase0.SignedBeaconBlock {
   const preState = parentState.processSlots(slot, {dontTransferCache: true});

@@ -242,6 +242,8 @@ export class BeaconChain implements IBeaconChain {
   private lastCatchUpFcuEpoch: Epoch | null = null;
   private readonly forkChoicePersister: ForkChoicePersister;
   private readonly isForkChoiceRestored: boolean;
+  /** Slot of the restored fork choice, until the chain advances past it. Fork choice is not persisted before. */
+  private restoredSlot: Slot | null;
   private readonly restoredPersistedCheckpoints: CheckpointHex[];
   private readonly finalizedEpochBeforeInit: Epoch;
 
@@ -555,6 +557,7 @@ export class BeaconChain implements IBeaconChain {
         logger
       );
     this.isForkChoiceRestored = restored !== null;
+    this.restoredSlot = restored?.snapshot.currentSlot ?? null;
     this.restoredPersistedCheckpoints = restored?.persistedCheckpoints ?? [];
     this.finalizedEpochBeforeInit = restored?.snapshot.finalized.epoch ?? forkChoice.getFinalizedCheckpoint().epoch;
     this.forkChoicePersister = new ForkChoicePersister({
@@ -747,11 +750,13 @@ export class BeaconChain implements IBeaconChain {
       // Reached before the archive store listened
       this.emitter.emit(ChainEvent.forkChoiceFinalized, finalized);
     }
+    await this.loadFromDisk();
     if (this.isForkChoiceRestored) {
-      // Point the EL at the restored head right away instead of waiting for the next imported block
+      // Point the EL at the restored head right away instead of waiting for the next imported block. Last, since an
+      // INVALID verdict can move the head to a block without a cached state, and loadFromDisk() and Network.init() need
+      // the head state.
       this.notifyHeadToExecutionEngine(this.forkChoice.getHead());
     }
-    await this.loadFromDisk();
   }
 
   async close(): Promise<void> {
@@ -875,6 +880,10 @@ export class BeaconChain implements IBeaconChain {
       this.logger.warn("Not persisting fork choice after a failed hot DB write", {reason});
       return null;
     }
+    if (!this.isForkChoiceProven()) {
+      this.logger.info("Not persisting fork choice without a new head validated by the execution engine", {reason});
+      return null;
+    }
     try {
       const finalized = await this.forkChoicePersister.persist(
         this.forkChoice,
@@ -889,6 +898,16 @@ export class BeaconChain implements IBeaconChain {
       this.logger.error("Error persisting fork choice", {reason}, e as Error);
       return null;
     }
+  }
+
+  /**
+   * Whether the execution engine validated the head and, after a restore, it is a block imported since. A fork choice
+   * the node is stuck on is therefore not persisted again, and the next start is from the finalized state.
+   */
+  private isForkChoiceProven(): boolean {
+    const {slot, executionStatus} = this.forkChoice.getHead();
+    if (this.restoredSlot !== null && slot <= this.restoredSlot) return false;
+    return executionStatus === ExecutionStatus.Valid || executionStatus === ExecutionStatus.PreMerge;
   }
 
   async drainUnfinalizedWrites(): Promise<boolean> {
@@ -2204,6 +2223,17 @@ export class BeaconChain implements IBeaconChain {
     this.processHeadChange(prevHead, this.forkChoice.getHead());
     this.metrics?.clockSlot.set(slot);
 
+    if (this.restoredSlot !== null && this.isForkChoiceProven()) {
+      const {slot: headSlot, blockRoot: headRoot} = this.forkChoice.getHead();
+      this.logger.info("Resumed from the restored fork choice", {
+        restoredSlot: this.restoredSlot,
+        headSlot,
+        headRoot,
+      });
+      this.restoredSlot = null;
+      void this.persistForkChoice(PersistForkChoiceReason.restored, true);
+    }
+
     this.attestationPool.prune(slot);
     this.aggregatedAttestationPool.prune(slot);
     this.proposerTracker.prune(slot);
@@ -2294,6 +2324,14 @@ export class BeaconChain implements IBeaconChain {
 
     // Range sync sends one fcU per head epoch while catching up, the blocks after it in that epoch reach the EL here
     if (this.lastCatchUpFcuEpoch !== null) this.notifyHeadToExecutionEngine(this.forkChoice.getHead());
+
+    if (this.restoredSlot !== null) {
+      const {slot: headSlot, blockRoot: headRoot, executionStatus} = this.forkChoice.getHead();
+      this.logger.warn(
+        "No new head validated by the execution engine since restoring fork choice, a restart starts from the finalized state",
+        {restoredSlot: this.restoredSlot, headSlot, headRoot, executionStatus}
+      );
+    }
 
     // Finalization persists fork choice on its own, without it the crash window would grow with non-finality
     const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;

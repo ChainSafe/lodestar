@@ -4,10 +4,10 @@ import path from "node:path";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {config as chainConfig} from "@lodestar/config/default";
-import {ForkChoiceSnapshot, PayloadStatus, encodeForkChoiceSnapshot} from "@lodestar/fork-choice";
+import {ExecutionStatus, ForkChoiceSnapshot, PayloadStatus, encodeForkChoiceSnapshot} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ACTIVE_PRESET, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {DataAvailabilityStatus, IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {SignedBeaconBlock, ssz} from "@lodestar/types";
 import {LogLevel, fromHex, toHex} from "@lodestar/utils";
 import {
@@ -218,6 +218,19 @@ describe("loadPersistedForkChoice", () => {
     expect(replayed).toEqual([finalizedSlot + 1]);
   });
 
+  it("uses a snapshot only once, even if it is not rejected", async () => {
+    await write();
+    await write({generation: 2});
+    expect(await load()).not.toBeNull();
+    expect(await store.readAll()).toEqual({snapshots: [], errors: []});
+  });
+
+  it("does not use a snapshot that can not be removed", async () => {
+    await write();
+    store.clear = () => Promise.reject(Error("read-only file system"));
+    expect(await load()).toBeNull();
+  });
+
   it("returns null without a snapshot", async () => {
     expect(await load()).toBeNull();
   });
@@ -283,12 +296,33 @@ describe("loadPersistedForkChoice", () => {
     const warn = vi.spyOn(logger, LogLevel.warn);
     await write();
     expect(await load(anchorState({epoch: 2, rootHex: rootB}))).toBeNull();
+    await write();
     expect(await load(anchorState({epoch: 1, rootHex: root(0xd)}))).toBeNull();
     expect(rejections(warn)).toEqual([
       ForkChoiceRestoreResult.finalizedNotFromAnchor,
       ForkChoiceRestoreResult.finalizedNotFromAnchor,
     ]);
   });
+
+  it.each(["justified", "unrealizedJustified"] as const)(
+    "rejects a snapshot whose %s block is invalid",
+    async (name) => {
+      const warn = vi.spyOn(logger, LogLevel.warn);
+      const data = snapshot();
+      data[name] = {...data[name], checkpoint: {epoch: 2, root: fromHex(rootB), rootHex: rootB}};
+      data.nodes[1] = {
+        ...data.nodes[1],
+        executionPayloadBlockHash: root(0xb2),
+        executionPayloadNumber: 1,
+        executionPayloadGasLimit: 30_000_000,
+        executionStatus: ExecutionStatus.Invalid,
+        dataAvailabilityStatus: DataAvailabilityStatus.Available,
+      };
+      await write({}, data);
+      expect(await load()).toBeNull();
+      expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.invalidJustified]);
+    }
+  );
 
   it("rejects a snapshot whose head is too far from the finalized state to replay", async () => {
     const warn = vi.spyOn(logger, LogLevel.warn);
@@ -336,6 +370,7 @@ describe("loadPersistedForkChoice", () => {
     // A rejected snapshot leaves nothing behind for the start from the anchor
     hotBlocks.set(rootE, block(slotE, rootD, root(0xff)));
     liveStates = new Set([anchor]);
+    await write({}, data);
     expect(await load(anchor, slotE + 2)).toBeNull();
     expect(liveStates).toEqual(new Set([anchor]));
   });
@@ -388,6 +423,7 @@ describe("loadPersistedForkChoice", () => {
       if (bytes[0] === headEpoch - 1) throw Error("corrupt");
       return loadOtherState(bytes, ...args);
     };
+    await write({}, data);
     const fromOlder = await load(anchor, headSlot + 2);
     expect(fromOlder?.checkpointStates.map(({checkpoint}) => checkpoint.epoch)).toEqual([
       headEpoch - 2,
@@ -400,6 +436,7 @@ describe("loadPersistedForkChoice", () => {
     // A wrong state fails the head state root, and is released
     hotBlocks.set(rootC, block(headSlot, rootB, root(0xff)));
     liveStates = new Set([anchor]);
+    await write({}, data);
     expect(await load(anchor, headSlot + 2)).toBeNull();
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.replayFailed]);
     expect(liveStates).toEqual(new Set([anchor]));
@@ -457,6 +494,7 @@ describe("loadPersistedForkChoice", () => {
     expect((await load(fromZ, headSlot + 3))?.head.blockRoot).toBe(rootB);
     // A checkpoint synced anchor of another chain
     const fromOther = anchorLoadingStates({epoch: 0, rootHex: root(0xd), blockSlot: 0});
+    await write({}, data);
     expect(await load(fromOther, headSlot + 3)).toBeNull();
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.finalizedNotFromAnchor]);
   });
@@ -510,6 +548,7 @@ describe("loadPersistedForkChoice", () => {
     const transition = bad.stateTransition.bind(bad);
     bad.stateTransition = (input, opts, modules) =>
       Object.assign(transition(input, opts, modules), {hashTreeRoot: () => Buffer.alloc(32, 0)});
+    await write({}, data);
     expect(await load(bad)).toBeNull();
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.replayFailed]);
     expect(liveStates).toEqual(new Set([bad]));
@@ -517,6 +556,7 @@ describe("loadPersistedForkChoice", () => {
     bad.stateTransition = () => {
       throw Error("invalid block");
     };
+    await write({}, data);
     expect(await load(bad)).toBeNull();
     expect(liveStates).toEqual(new Set([bad]));
   });

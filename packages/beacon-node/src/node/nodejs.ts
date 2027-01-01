@@ -24,7 +24,7 @@ import {byteArrayEquals, defer, sleep, toRootHex} from "@lodestar/utils";
 import {ProcessShutdownCallback} from "@lodestar/validator";
 import {BeaconRestApiServer, getApi} from "../api/index.js";
 import {getDataColumnSidecarsMinEpoch} from "../chain/archiveStore/utils/archiveBlocks.js";
-import {loadPersistedForkChoice} from "../chain/forkChoice/loadPersistedForkChoice.js";
+import {RestoredForkChoice, loadPersistedForkChoice} from "../chain/forkChoice/loadPersistedForkChoice.js";
 import {ForkChoiceSnapshotStore} from "../chain/forkChoice/snapshotStore.js";
 import {BeaconChain, IBeaconChain, initBeaconMetrics} from "../chain/index.js";
 import {DbCPStateDatastore} from "../chain/stateCache/datastore/db.js";
@@ -239,24 +239,35 @@ export class BeaconNode {
 
     await db.init();
 
-    const restoredForkChoice =
+    const forkChoiceSnapshotStore = new ForkChoiceSnapshotStore(dataDir);
+    let restoredForkChoice: RestoredForkChoice | null = null;
+    if (
+      opts.chain.ignorePersistedForkChoice ||
+      opts.chain.nativeForkChoice ||
       // A start from an unfinalized state deliberately does not resume the previous fork choice
-      opts.chain.ignorePersistedForkChoice || opts.chain.nativeForkChoice || !isAnchorStateFinalized
-        ? null
-        : await loadPersistedForkChoice({
-            config,
-            forkChoiceOpts: opts.chain,
-            store: new ForkChoiceSnapshotStore(dataDir),
-            cpStateDatastore:
-              (opts.chain.nHistoricalStatesFileDataStore ?? true)
-                ? new FileCPStateDatastore(dataDir)
-                : new DbCPStateDatastore(db),
-            db,
-            anchorState,
-            currentSlot: clock.currentSlot,
-            logger: logger.child({module: LoggerModule.chain}),
-            metrics,
-          });
+      !isAnchorStateFinalized ||
+      // The mock only knows the payload of the anchor state
+      opts.executionEngine.mode === "mock"
+    ) {
+      await forkChoiceSnapshotStore.clear().catch((e) => {
+        logger.warn("Failed to remove the persisted fork choice", {}, e);
+      });
+    } else {
+      restoredForkChoice = await loadPersistedForkChoice({
+        config,
+        forkChoiceOpts: opts.chain,
+        store: forkChoiceSnapshotStore,
+        cpStateDatastore:
+          (opts.chain.nHistoricalStatesFileDataStore ?? true)
+            ? new FileCPStateDatastore(dataDir)
+            : new DbCPStateDatastore(db),
+        db,
+        anchorState,
+        currentSlot: clock.currentSlot,
+        logger: logger.child({module: LoggerModule.chain}),
+        metrics,
+      });
+    }
 
     // Prune hot db repos
     // TODO: Should this call be awaited?

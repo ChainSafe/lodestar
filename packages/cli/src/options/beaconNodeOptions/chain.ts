@@ -364,7 +364,7 @@ Will double processing times. Use only for debugging purposes.",
 
   "chain.ignorePersistedForkChoice": {
     description:
-      "Start from the finalized state instead of resuming from the fork choice persisted on the previous shutdown. Use it to recover from a bad head, e.g. after an EL bug",
+      "Start from the finalized state and discard the fork choice persisted by the previous run instead of resuming from it. Use it to recover from a bad head, e.g. after an EL bug",
     type: "boolean",
     default: defaultOptions.chain.ignorePersistedForkChoice,
     group: "chain",

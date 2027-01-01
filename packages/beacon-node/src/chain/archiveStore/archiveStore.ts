@@ -302,7 +302,7 @@ export class ArchiveStore {
       const prunedBlocks = this.chain.forkChoice.prune(finalized.rootHex);
       timer?.({source: ArchiveStoreTask.ForkchoicePrune});
 
-      // Before deleting orphans, so the persisted fork choice never references a deleted block
+      // Before deleting orphans, since a persisted fork choice that references a deleted block can not be restored
       timer = this.metrics?.processFinalizedCheckpoint.durationByTask.startTimer();
       await this.chain.persistForkChoice(PersistForkChoiceReason.finalized);
       timer?.({source: ArchiveStoreTask.PersistForkChoice});
