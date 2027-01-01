@@ -459,35 +459,154 @@ fn shouldApplyProposerBoost(store: *Store) !bool {
     return true;
 }
 
+/// Additional weight added back for equivocating validators in `block`'s slot committees
+/// (spec `is_head_weak`).
+fn equivocatingHeadWeight(store: *Store, block: BlockIndex) !u64 {
+    if (store.equivocating_indices.count() == 0) return 0;
+    var extra: u64 = 0;
+    var members: std.ArrayList(store_mod.ValidatorIndex) = .empty;
+    defer members.deinit(store.allocator);
+    try store.provider.slotCommitteeMembers(store.allocator, store.blockRoot(block), store.blockSlot(block), &members);
+    const increments = store.justified_balances.effective_balance_increments;
+    var unknown: std.ArrayList(store_mod.ValidatorIndex) = .empty;
+    defer unknown.deinit(store.allocator);
+    for (members.items) |member| {
+        if (!store.isEquivocating(member)) continue;
+        const increment = if (member < increments.len) increments[member] else 0;
+        if (increment == 0) {
+            try unknown.append(store.allocator, member);
+        } else {
+            extra += @as(u64, increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
+        }
+    }
+    if (unknown.items.len > 0) {
+        const state_increments = try store.allocator.alloc(u16, unknown.items.len);
+        defer store.allocator.free(state_increments);
+        if (try store.provider.stateBalanceIncrements(store.allocator, store.blockRoot(block), unknown.items, state_increments)) {
+            for (state_increments) |increment| extra += @as(u64, increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
+        }
+    }
+    return extra;
+}
+
 /// Spec `is_head_weak`. Needs the attestation scores from `compute`.
 pub fn isHeadWeak(store: *Store, block: BlockIndex) !bool {
     const reorg_threshold = store.committeeFraction(store.config.chain.REORG_HEAD_WEIGHT_THRESHOLD);
-    var head_weight = attestationScore(store, Store.pendingNode(block));
-    if (store.equivocating_indices.count() > 0) {
-        var members: std.ArrayList(store_mod.ValidatorIndex) = .empty;
-        defer members.deinit(store.allocator);
-        try store.provider.slotCommitteeMembers(store.allocator, store.blockRoot(block), store.blockSlot(block), &members);
-        const increments = store.justified_balances.effective_balance_increments;
-        var unknown: std.ArrayList(store_mod.ValidatorIndex) = .empty;
-        defer unknown.deinit(store.allocator);
-        for (members.items) |member| {
-            if (!store.isEquivocating(member)) continue;
-            const increment = if (member < increments.len) increments[member] else 0;
-            if (increment == 0) {
-                try unknown.append(store.allocator, member);
-            } else {
-                head_weight += @as(u64, increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
+    const head_weight = attestationScore(store, Store.pendingNode(block)) + try equivocatingHeadWeight(store, block);
+    return head_weight < reorg_threshold;
+}
+
+pub const ProjectedReorgWeights = struct {
+    head_weight: u64,
+    parent_weight: u64,
+};
+
+const SubtreeRelation = enum {
+    none,
+    parent,
+    head,
+};
+
+fn classifyVoteNode(
+    store: *const Store,
+    vote_node: NodeId,
+    head_block: BlockIndex,
+    parent_block: BlockIndex,
+) SubtreeRelation {
+    if (vote_node == NO_NODE) return .none;
+    if (!store.head_cache.flags.items[vote_node].exists) return .none;
+    const slots = store.blocks.items(.slot);
+    const parents = store.blocks.items(.parent);
+    const parent_slot = slots[parent_block];
+    var cur = nodeAt(vote_node).block;
+    var steps: usize = 0;
+    while (steps < store.blocks.len) : (steps += 1) {
+        if (cur == head_block) return .head;
+        if (cur == parent_block) return .parent;
+        if (slots[cur] <= parent_slot) return .none;
+        const next = parents[cur];
+        if (next == NO_BLOCK) return .none;
+        cur = next;
+    }
+    unreachable;
+}
+
+/// Read-only projection of `is_head_weak` and `is_parent_strong` weights at `proposal_slot`
+/// if all queued votes with `slot < proposal_slot` were applied without mutating the store.
+/// Requires `ensureComputed` to have run (`!store.head_cache.dirty`).
+pub fn projectedReorgWeights(
+    store: *Store,
+    head_block: BlockIndex,
+    parent_block: BlockIndex,
+    proposal_slot: store_mod.Slot,
+) !ProjectedReorgWeights {
+    std.debug.assert(!store.head_cache.dirty);
+    std.debug.assert(store.blocks.items(.parent)[head_block] == parent_block);
+
+    var head_weight = attestationScore(store, Store.pendingNode(head_block));
+    var parent_weight = attestationScore(store, Store.pendingNode(parent_block));
+
+    if (store.queued_count > 0) {
+        const queued = store.queued_votes.items;
+        const latest = store.latest_votes.items;
+        const applied = store.head_cache.applied_votes.items;
+        const messages = store.distinct_votes.messages.items;
+        const vote_nodes = store.distinct_votes.nodes.items;
+        std.debug.assert(queued.len <= latest.len);
+        std.debug.assert(applied.len <= latest.len);
+
+        var validators = store.queued_validators.iterator(.{});
+        for (0..store.queued_count) |_| {
+            const validator_index = validators.next().?;
+            const queued_id = queued[validator_index];
+            std.debug.assert(queued_id != NO_VOTE);
+            if (store.isEquivocating(validator_index)) continue;
+
+            const queued_msg = messages[queued_id];
+            if (queued_msg.slot >= proposal_slot) continue;
+
+            const latest_id = latest[validator_index];
+            const is_newer = latest_id == NO_VOTE or blk: {
+                const latest_slot = messages[latest_id].slot;
+                break :blk if (store.config.forkSeq(queued_msg.slot).gte(.gloas))
+                    queued_msg.slot > latest_slot
+                else
+                    computeEpochAtSlot(queued_msg.slot) > computeEpochAtSlot(latest_slot);
+            };
+            if (!is_newer) continue;
+
+            const message_weight = voteWeight(store, validator_index);
+            if (message_weight == 0) continue;
+
+            const applied_id = if (validator_index < applied.len) applied[validator_index] else NO_VOTE;
+            if (applied_id != NO_VOTE) {
+                switch (classifyVoteNode(store, vote_nodes[applied_id], head_block, parent_block)) {
+                    .head => {
+                        head_weight -= message_weight;
+                        parent_weight -= message_weight;
+                    },
+                    .parent => {
+                        parent_weight -= message_weight;
+                    },
+                    .none => {},
+                }
             }
-        }
-        if (unknown.items.len > 0) {
-            const state_increments = try store.allocator.alloc(u16, unknown.items.len);
-            defer store.allocator.free(state_increments);
-            if (try store.provider.stateBalanceIncrements(store.allocator, store.blockRoot(block), unknown.items, state_increments)) {
-                for (state_increments) |increment| head_weight += @as(u64, increment) * preset.EFFECTIVE_BALANCE_INCREMENT;
+
+            switch (classifyVoteNode(store, vote_nodes[queued_id], head_block, parent_block)) {
+                .head => {
+                    head_weight += message_weight;
+                    parent_weight += message_weight;
+                },
+                .parent => {
+                    parent_weight += message_weight;
+                },
+                .none => {},
             }
         }
     }
-    return head_weight < reorg_threshold;
+
+    head_weight += try equivocatingHeadWeight(store, head_block);
+    return .{ .head_weight = head_weight, .parent_weight = parent_weight };
 }
 
 /// Spec `is_parent_strong`.

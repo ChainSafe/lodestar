@@ -1,7 +1,7 @@
 import {MetricsRegisterExtra} from "@lodestar/utils";
 import {FastConfirmationMetrics, getFastConfirmationMetrics} from "./forkChoice/fastConfirmation/metrics.js";
 import {UpdateHeadOpt} from "./forkChoice/forkChoice.js";
-import {NotReorgedReason} from "./forkChoice/interface.js";
+import {NotReorgedReason, ProposerHeadPredictionResult} from "./forkChoice/interface.js";
 
 export type ForkChoiceMetrics = ReturnType<typeof getForkChoiceMetrics> & FastConfirmationMetrics;
 
@@ -72,6 +72,11 @@ export function getForkChoiceMetrics(register: MetricsRegisterExtra) {
         name: "beacon_fork_choice_not_reorged_reason_total",
         help: "Reason why the current head is not re-orged out",
         labelNames: ["reason"],
+      }),
+      proposerHeadPrediction: register.counter<{result: ProposerHeadPredictionResult}>({
+        name: "beacon_fork_choice_proposer_head_prediction_total",
+        help: "Accuracy of predictProposerHead against getProposerHead",
+        labelNames: ["result"],
       }),
       ptcQuorum: register.counter<{verdict: "true" | "false"}>({
         name: "beacon_fork_choice_ptc_quorum_total",

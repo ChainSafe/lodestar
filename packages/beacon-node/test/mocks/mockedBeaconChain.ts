@@ -90,6 +90,7 @@ vi.mock("@lodestar/fork-choice", async (importActual) => {
       onAttestation: vi.fn(),
       getPtcQuorum: vi.fn(),
       shouldBuildOnFull: vi.fn(),
+      isProposerEquivocation: vi.fn().mockReturnValue(false),
       getCanonicalPayloadCounts: vi.fn(),
     };
   });
@@ -224,6 +225,7 @@ vi.mock("../../src/chain/chain.js", async (importActual) => {
       getBlockByRoot: vi.fn(),
       recomputeForkChoiceHead: vi.fn(),
       predictProposerHead: vi.fn(),
+      getPredictedEpochBoundaryProposerHeadRoot: vi.fn(),
       getHeadStateAtCurrentEpoch: vi.fn(),
       getHeadStateAtEpoch: vi.fn(),
       getHeadState: vi.fn(),

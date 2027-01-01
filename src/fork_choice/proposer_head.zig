@@ -76,6 +76,56 @@ pub fn decide(store: *Store, head: ForkChoiceNode, slot: Slot, time_into_slot_ms
     return .{ .reorg = parent_node };
 }
 
+/// Predict `get_proposer_head` before the slot ends, projecting queued votes with
+/// `slot < head.slot + 1` onto `is_head_weak` and `is_parent_strong` without mutating
+/// the store's clock, queue, or latest votes.
+/// - `current_slot` is the caller's slot (`head.slot` during the head's slot, or `head.slot + 1`
+///   if already in the proposal slot).
+/// - Block-only checks run before any queue scan so timely non-equivocating heads return O(1).
+pub fn predict(store: *Store, head: ForkChoiceNode, current_slot: Slot, time_into_slot_ms: u64) !Decision {
+    const slots = store.blocks.items(.slot);
+    const parent = store.blocks.items(.parent)[head.block];
+    if (parent == NO_BLOCK) return error.UnknownParent;
+    const parent_node: ForkChoiceNode = .{ .block = parent, .payload_status = store.blocks.items(.parent_payload_status)[head.block] };
+
+    const proposal_slot = slots[head.block] + 1;
+    const current_time_ok = slots[head.block] == current_slot or
+        (proposal_slot == current_slot and isProposingOnTimeAtSlot(store, time_into_slot_ms, current_slot));
+
+    var projected: ?head_mod.ProjectedReorgWeights = null;
+    if (current_time_ok and isProposerEquivocation(store, head.block)) {
+        try head_mod.ensureComputed(store);
+        const weights = try head_mod.projectedReorgWeights(store, head.block, parent, proposal_slot);
+        const head_threshold = store.committeeFraction(store.config.chain.REORG_HEAD_WEIGHT_THRESHOLD);
+        if (weights.head_weight < head_threshold) return .{ .reorg = parent_node };
+        projected = weights;
+    }
+
+    if (!isHeadLate(store, head.block)) return .{ .keep = .head_timely };
+    if (!(store.config.forkSeq(proposal_slot).gte(.fulu) or isShufflingStable(proposal_slot))) return .{ .keep = .shuffling_not_stable };
+    if (!isFfgCompetitive(store, head.block, parent)) return .{ .keep = .not_ffg_competitive };
+    if (!isFinalizationOkForPrediction(store, proposal_slot)) return .{ .keep = .finalization_not_ok };
+    if (slots[parent] + 1 != slots[head.block]) return .{ .keep = .parent_not_previous_slot };
+    if (!current_time_ok) {
+        return .{ .keep = if (proposal_slot == current_slot) .not_proposing_on_time else .not_proposing_next_slot };
+    }
+
+    const weights = projected orelse blk: {
+        try head_mod.ensureComputed(store);
+        break :blk try head_mod.projectedReorgWeights(store, head.block, parent, proposal_slot);
+    };
+    const head_threshold = store.committeeFraction(store.config.chain.REORG_HEAD_WEIGHT_THRESHOLD);
+    if (weights.head_weight >= head_threshold) return .{ .keep = .head_not_weak };
+    // Pre-Gloas aggregates are due at 6667 bps (same as prepareNextSlot), so non-proposing nodes
+    // lack slot N's aggregates at prediction time; enforce the parent-strong gate from Gloas on
+    // (aggregates due at 5000 bps).
+    if (store.config.forkSeq(slots[head.block]).gte(.gloas)) {
+        const parent_threshold = store.committeeFraction(store.config.chain.REORG_PARENT_WEIGHT_THRESHOLD);
+        if (weights.parent_weight <= parent_threshold) return .{ .keep = .parent_not_strong };
+    }
+    return .{ .reorg = parent_node };
+}
+
 /// Spec `is_head_late`.
 pub fn isHeadLate(store: *const Store, block: BlockIndex) bool {
     return !store.blocks.items(.timely)[block][store_mod.ATTESTATION_TIMELINESS_INDEX];
@@ -98,9 +148,26 @@ pub fn isFinalizationOk(store: *const Store, slot: Slot) bool {
     return epochs_since_finalization <= store.config.chain.REORG_MAX_EPOCHS_SINCE_FINALIZATION;
 }
 
+/// Mirrors `isFinalizationOk` at `proposal_slot`, accounting for the unrealized finalized
+/// checkpoint pull-up that `on_tick` runs when crossing into a new epoch. Thresholds and weights
+/// still use the current justified balances so they stay consistent with applied scores.
+fn isFinalizationOkForPrediction(store: *const Store, proposal_slot: Slot) bool {
+    const finalized_epoch = if (computeEpochAtSlot(proposal_slot) > store.currentEpoch())
+        @max(store.finalized_checkpoint.epoch, store.unrealized_finalized_checkpoint.epoch)
+    else
+        store.finalized_checkpoint.epoch;
+    const epochs_since_finalization = computeEpochAtSlot(proposal_slot) -| finalized_epoch;
+    return epochs_since_finalization <= store.config.chain.REORG_MAX_EPOCHS_SINCE_FINALIZATION;
+}
+
 /// Spec `is_proposing_on_time`, at `time_into_slot_ms` instead of the store's time.
 pub fn isProposingOnTime(store: *const Store, time_into_slot_ms: u64) bool {
     return time_into_slot_ms <= store.proposerReorgCutoffMs();
+}
+
+fn isProposingOnTimeAtSlot(store: *const Store, time_into_slot_ms: u64, slot: Slot) bool {
+    const cutoff = store.config.getSlotComponentDurationMs(store.config.forkSeq(slot), store.config.chain.PROPOSER_REORG_CUTOFF_BPS);
+    return time_into_slot_ms <= cutoff;
 }
 
 /// Spec `is_proposer_equivocation`.
@@ -112,4 +179,8 @@ pub fn isProposerEquivocation(store: *const Store, block: BlockIndex) bool {
         if (slot == slots[block] and proposer == proposers[block]) matching += 1;
     }
     return matching > 1;
+}
+
+test {
+    _ = @import("proposer_head_test.zig");
 }

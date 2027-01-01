@@ -376,12 +376,65 @@ describe("ForkChoice", () => {
     expect(() => forkChoice.onBlock(summary(0x0a, new Uint8Array(4), 0))).toThrow("InvalidRootLength");
     expect(() => forkChoice.onExecutionPayload(ANCHOR, 9)).toThrow("InvalidExecutionStatus");
     expect(() => forkChoice.shouldBuildOnFull(pendingNode(0), 1)).toThrow("PendingHeadNode");
+    expect(() => forkChoice.predictProposerHead(3, 0, 0)).toThrow("InvalidNodeId");
     expect(
       () =>
         new ForkChoice(new bindings.BeaconConfig(chainConfig, new Uint8Array(32)), 0, summary(1, root(0), 0), {
           justifiedBalances: () => new Uint16Array(0),
         } as unknown as StateProvider)
     ).toThrow("InvalidProvider");
+  });
+
+  it("predicts proposer head using queued weights without mutating the store", () => {
+    const gloasChainConfig = {
+      ...chainConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+    };
+    const parentHash = root(0x33);
+    const gloasSummary = (tag: number, parent: Uint8Array, slot: number, arrivalMsIntoSlot = 0): BlockSummary =>
+      summary(tag, parent, slot, {
+        arrivalMsIntoSlot,
+        bidParentBlockHash: parentHash,
+        executionStatus: ExecutionStatus.Syncing,
+        payloadBlockHash: root(0x40 + tag),
+      });
+    const forkChoice = new ForkChoice(
+      new bindings.BeaconConfig(gloasChainConfig, new Uint8Array(32)),
+      0,
+      gloasSummary(1, root(0), 0),
+      {
+        justifiedBalances: () => new Uint16Array(VALIDATOR_COUNT).fill(32),
+        slotCommitteeMembers: () => new Uint32Array(0),
+      }
+    );
+    const lateMs = gloasChainConfig.SLOT_DURATION_MS - 1;
+    forkChoice.onTick(forkChoice.timeAtSlotMs(1));
+    const parentBlock = forkChoice.onBlock(gloasSummary(2, ANCHOR, 1, 0));
+    forkChoice.onTick(forkChoice.timeAtSlotMs(2));
+    const headBlock = forkChoice.onBlock(gloasSummary(3, root(2), 2, lateMs));
+
+    const headNode = headBlock * 3 + PayloadStatus.Empty;
+    const parentNode = parentBlock * 3 + PayloadStatus.Empty;
+
+    // Gloas: no parent votes yet -> parent_not_strong.
+    expect(forkChoice.predictProposerHead(headNode, 2, lateMs)).toBe("parent_not_strong");
+
+    // 4 validators attest to parent at slot 1 (applied) -> parent is > 160%, head is weak -> predicts reorg.
+    forkChoice.onAttestation(1, 0, root(2), 0, ANCHOR, Uint32Array.from([0, 1, 2, 3]), false);
+    expect(forkChoice.predictProposerHead(headNode, 2, lateMs)).toBe(parentNode);
+
+    // Validators queue votes for head at slot 2 -> head is >= 20% -> flips to head_not_weak without draining queue.
+    forkChoice.onAttestation(2, 0, root(3), 0, ANCHOR, Uint32Array.from([4, 5]), false);
+    const queuedBefore = forkChoice.queuedVoteCount;
+    expect(forkChoice.predictProposerHead(headNode, 2, lateMs)).toBe("head_not_weak");
+    expect(forkChoice.queuedVoteCount).toBe(queuedBefore);
+    expect(forkChoice.currentSlot).toBe(2);
   });
 
   describe("fast confirmation", () => {

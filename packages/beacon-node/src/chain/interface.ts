@@ -291,7 +291,10 @@ export interface IBeaconChain {
   recomputeForkChoiceHead(caller: ForkchoiceCaller, headState?: IBeaconStateView): ProtoBlock;
 
   /** When proposerBoostReorg is enabled, predict (as of the current slot) the head block a proposer would build on next slot */
-  predictProposerHead(): ProtoBlock;
+  predictProposerHead(prepareSlot: Slot): ProtoBlock;
+
+  /** O(1) lookup of the predicted proposer head root for an epoch-boundary bid, falling back to fork choice prediction */
+  getPredictedEpochBoundaryProposerHeadRoot(bidSlot: Slot, headRoot: RootHex, isEquivocation: boolean): RootHex;
 
   /** When proposerBoostReorg is enabled and we are proposing a block, this is called to determine which head block to build on */
   getProposerHead(slot: Slot): ProtoBlock;
