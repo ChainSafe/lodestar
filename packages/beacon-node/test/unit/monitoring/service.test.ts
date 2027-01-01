@@ -194,12 +194,13 @@ describe("monitoring / service", () => {
 
     it("should properly handle errors if remote service is unreachable", async () => {
       const differentPort = Number(remoteServiceUrl.port) - 1;
-      const endpoint = `http://127.0.0.1:${differentPort}/`;
+      const origin = `http://127.0.0.1:${differentPort}`;
+      const endpoint = `${origin}/api/v1/client/metrics?apikey=secret`;
       service = new MonitoringService("beacon", {endpoint}, {register, logger});
 
       await service.send();
 
-      assertError({message: `Request to ${endpoint} failed, reason: connect ECONNREFUSED ${new URL(endpoint).host}`});
+      assertError({message: `Request to ${origin} failed, reason: connect ECONNREFUSED 127.0.0.1:${differentPort}`});
     });
 
     it("should abort pending requests if timeout is reached", async () => {

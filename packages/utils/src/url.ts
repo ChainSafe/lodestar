@@ -43,9 +43,9 @@ export function toAsciiHttpUrl(urlStr: string): string | null {
 
 /**
  * Sanitize URL to prevent leaking user credentials in logs or metrics
- *
- * Note: `urlStr` must be a valid URL
  */
 export function toPrintableUrl(urlStr: string): string {
-  return new URL(urlStr).origin;
+  const url = URL.parse(urlStr);
+  // `origin` is `null` for unknown schemes
+  return url?.host ? `${url.protocol}//${url.host}` : "invalid URL";
 }

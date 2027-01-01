@@ -1,3 +1,5 @@
+import {toPrintableUrl} from "./url.js";
+
 /**
  * Native fetch with transparent and consistent error handling
  *
@@ -29,32 +31,49 @@ export class FetchError extends Error {
   cause?: FetchErrorCause;
 
   constructor(url: string | URL, e: unknown) {
+    const printableUrl = toPrintableUrl(url.toString());
+
     if (isNativeFetchFailedError(e)) {
-      super(`Request to ${url.toString()} failed, reason: ${e.cause.message}`);
+      super(`Request to ${printableUrl} failed, reason: ${e.cause.message}`);
       this.type = "failed";
       this.code = e.cause.code || "ERR_FETCH_FAILED";
-      this.cause = e.cause;
+      this.cause = removeUrl(e.cause);
     } else if (isNativeFetchInputError(e)) {
-      // For input errors the e.message is more detailed
-      super(e.message);
+      // Do not use e.message as it contains the full URL
+      super("Failed to parse URL");
       this.type = "input";
       this.code = e.cause.code || "ERR_INVALID_INPUT";
-      this.cause = e.cause;
+      this.cause = removeUrl(e.cause);
     } else if (isNativeFetchAbortError(e)) {
-      super(`Request to ${url.toString()} was aborted`);
+      super(`Request to ${printableUrl} was aborted`);
       this.type = "aborted";
       this.code = "ERR_ABORTED";
     } else if (isNativeFetchTimeoutError(e)) {
-      super(`Request to ${url.toString()} timed out`);
+      super(`Request to ${printableUrl} timed out`);
       this.type = "timeout";
       this.code = "ERR_TIMEOUT";
     } else {
-      super((e as Error).message);
+      // If fetch rejects the URL itself, e.message contains the full URL
+      const parsedUrl = URL.parse(url);
+      if (!parsedUrl?.host) {
+        super("Failed to parse URL");
+      } else if (parsedUrl.username || parsedUrl.password) {
+        super(`Request to ${printableUrl} failed, reason: URL includes credentials`);
+      } else {
+        super((e as Error).message);
+      }
       this.type = "unknown";
       this.code = "ERR_UNKNOWN";
     }
     this.name = this.constructor.name;
   }
+}
+
+// Errors thrown by `new URL()` contain the full URL as `input` and `base`
+function removeUrl<T extends FetchErrorCause>(cause: T): T {
+  delete cause.input;
+  delete cause.base;
+  return cause;
 }
 
 type NativeFetchError = TypeError & {
@@ -114,6 +133,7 @@ type NativeFetchFailedError = NativeFetchError & {
 type NativeFetchInputError = NativeFetchError & {
   cause: {
     input: unknown;
+    base?: unknown;
   };
 };
 
