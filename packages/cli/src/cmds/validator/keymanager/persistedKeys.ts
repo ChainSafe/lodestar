@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {Keystore} from "@chainsafe/bls-keystore";
 import {DeletionStatus, ImportStatus, PubkeyHex, SignerDefinition} from "@lodestar/api/keymanager";
+import {MapDef} from "@lodestar/utils";
 import {ProposerConfig} from "@lodestar/validator";
 import {
   getPubkeyHexFromKeystore,
@@ -42,6 +43,8 @@ type PathArgs = {
  * - Imported remote key definitions are stored in a separate directory from imported keystores
  */
 export class PersistedKeysBackend implements IPersistedKeysBackend {
+  private remoteKeyFiles?: MapDef<PubkeyHex, Set<string>>;
+
   constructor(private readonly paths: PathArgs) {}
 
   writeProposerConfig(pubkeyHex: PubkeyHex, proposerConfig: ProposerConfig | null): void {
@@ -58,6 +61,19 @@ export class PersistedKeysBackend implements IPersistedKeysBackend {
         // Default JSON serialization can't handle BigInt
         JSON.stringify(proposerConfig, (_key, value) => (typeof value === "bigint" ? value.toString() : value))
       );
+
+      const filenames = this.getProposerConfigFilenames(pubkeyHex);
+      const hasExactName = filenames.includes(pubkeyHex);
+      for (const filename of filenames) {
+        if (filename === pubkeyHex) continue;
+        const filepath = path.join(this.paths.proposerDir, filename);
+        if (hasExactName) {
+          unlinkSyncMaybe(filepath);
+        } else {
+          // A case-insensitive filesystem may have kept the old spelling for the file we just wrote.
+          fs.renameSync(filepath, proposerDirPath);
+        }
+      }
     } else {
       this.deleteProposerConfig(pubkeyHex);
     }
@@ -65,9 +81,15 @@ export class PersistedKeysBackend implements IPersistedKeysBackend {
 
   deleteProposerConfig(pubkeyHex: PubkeyHex): void {
     if (fs.existsSync(this.paths.proposerDir)) {
-      const {proposerDirPath} = this.getValidatorPaths(pubkeyHex);
-      unlinkSyncMaybe(proposerDirPath);
+      for (const filename of this.getProposerConfigFilenames(pubkeyHex)) {
+        unlinkSyncMaybe(path.join(this.paths.proposerDir, filename));
+      }
     }
+  }
+
+  private getProposerConfigFilenames(pubkeyHex: PubkeyHex): string[] {
+    const key = pubkeyHex.toLowerCase();
+    return fs.readdirSync(this.paths.proposerDir).filter((filename) => filename.toLowerCase() === key);
   }
 
   readProposerConfigs(): {[index: string]: ProposerConfig} {
@@ -84,7 +106,7 @@ export class PersistedKeysBackend implements IPersistedKeysBackend {
 
   deleteProposerConfigs(): void {
     for (const pubkey of fs.readdirSync(this.paths.proposerDir)) {
-      this.deleteProposerConfig(pubkey);
+      unlinkSyncMaybe(path.join(this.paths.proposerDir, pubkey));
     }
   }
 
@@ -152,7 +174,9 @@ export class PersistedKeysBackend implements IPersistedKeysBackend {
 
   /** Returns true if some component was actually deleted */
   deleteKeystore(pubkey: PubkeyHex): boolean {
-    const {dirpath, keystoreFilepath, passphraseFilepath} = this.getValidatorPaths(pubkey);
+    const {dirpath, keystoreFilepath, passphraseFilepath} = this.getValidatorPaths(
+      this.getPersistedKeystorePubkey(pubkey)
+    );
 
     // Attempt to delete everything, retaining each status
     const deletedKeystore = unlinkSyncMaybe(keystoreFilepath);
@@ -198,21 +222,45 @@ export class PersistedKeysBackend implements IPersistedKeysBackend {
     }
 
     fs.mkdirSync(path.dirname(definitionFilepath), {recursive: true});
-    writeRemoteSignerDefinition(definitionFilepath, {
-      pubkey,
-      url,
-      readonly: false,
-    });
+    try {
+      writeRemoteSignerDefinition(definitionFilepath, {
+        pubkey,
+        url,
+        readonly: false,
+      });
+    } catch (e) {
+      // A failed write may have created a partial file.
+      this.remoteKeyFiles = undefined;
+      throw e;
+    }
+    this.remoteKeyFiles?.getOrDefault(pubkey.toLowerCase()).add(pubkey);
 
     return true;
   }
 
   /** Returns true if it was actually deleted */
   deleteRemoteKey(pubkey: PubkeyHex): boolean {
-    const {definitionFilepath} = this.getDefinitionPaths(pubkey);
+    const {remoteKeysDir} = this.paths;
+    if (!fs.existsSync(remoteKeysDir)) {
+      this.remoteKeyFiles = undefined;
+      return false;
+    }
 
-    // Attempt to delete everything, retaining each status
-    return unlinkSyncMaybe(definitionFilepath);
+    if (!this.remoteKeyFiles) {
+      const files = new MapDef<PubkeyHex, Set<string>>(() => new Set());
+      for (const filename of fs.readdirSync(remoteKeysDir)) {
+        files.getOrDefault(filename.toLowerCase()).add(filename);
+      }
+      this.remoteKeyFiles = files;
+    }
+
+    const key = pubkey.toLowerCase();
+    let deleted = false;
+    for (const filename of this.remoteKeyFiles.get(key) ?? []) {
+      deleted = unlinkSyncMaybe(this.getDefinitionPaths(filename).definitionFilepath) || deleted;
+    }
+    this.remoteKeyFiles.delete(key);
+    return deleted;
   }
 
   private getDefinitionPaths(pubkey: PubkeyHex): {definitionFilepath: string} {
@@ -221,6 +269,16 @@ export class PersistedKeysBackend implements IPersistedKeysBackend {
     return {
       definitionFilepath: path.join(this.paths.remoteKeysDir, pubkey),
     };
+  }
+
+  /** Keystores are persisted under the spelling of their own pubkey field, which does not have to be lower case */
+  private getPersistedKeystorePubkey(pubkey: PubkeyHex): PubkeyHex {
+    const {keystoresDir} = this.paths;
+    if (fs.existsSync(path.join(keystoresDir, pubkey)) || !fs.existsSync(keystoresDir)) {
+      return pubkey;
+    }
+    const lowerCase = pubkey.toLowerCase();
+    return fs.readdirSync(keystoresDir).find((dirname) => dirname.toLowerCase() === lowerCase) ?? pubkey;
   }
 
   private getValidatorPaths(pubkey: PubkeyHex): {

@@ -55,7 +55,8 @@ describe("External signer sync", () => {
 
   it("should add remote signer for newly discovered public key from external signer", async () => {
     const pubkey = pubkeys[0];
-    externalSignerGetKeysStub.mockResolvedValueOnce([pubkey]);
+    const mixedCasePubkey = pubkey.replace(/[a-f]/, (c) => c.toUpperCase());
+    externalSignerGetKeysStub.mockResolvedValueOnce([mixedCasePubkey]);
 
     pollExternalSignerPubkeys(config, loggerVc, controller.signal, validatorStore, opts);
 
@@ -64,7 +65,7 @@ describe("External signer sync", () => {
     expect(validatorStore.hasSomeValidators()).toBe(true);
     expect(validatorStore.getSigner(pubkey)).toEqual<SignerRemote>({
       type: SignerType.Remote,
-      pubkey: pubkey,
+      pubkey: mixedCasePubkey,
       url: externalSignerUrl,
     });
   });
@@ -122,6 +123,22 @@ describe("External signer sync", () => {
 
     expect(validatorStore.hasSomeValidators()).toBe(true);
     expect(validatorStore.votingPubkeys()).toEqual(pubkeys);
+  });
+
+  it("should keep a registered signer when the external signer returns a mixed-case pubkey", async () => {
+    const pubkey = pubkeys[0];
+    await validatorStore.addSigner({type: SignerType.Remote, pubkey, url: externalSignerUrl});
+    const addSigner = vi.spyOn(validatorStore, "addSigner");
+    const removeSigner = vi.spyOn(validatorStore, "removeSigner");
+    externalSignerGetKeysStub.mockResolvedValueOnce([pubkey.replace(/[a-f]/, (c) => c.toUpperCase())]);
+
+    pollExternalSignerPubkeys(config, loggerVc, controller.signal, validatorStore, opts);
+    await waitForFetchInterval();
+
+    expect(externalSignerGetKeysStub).toHaveBeenCalledWith(externalSignerUrl);
+    expect(addSigner).not.toHaveBeenCalled();
+    expect(removeSigner).not.toHaveBeenCalled();
+    expect(validatorStore.votingPubkeys()).toEqual([pubkey]);
   });
 
   it("should not remove local signer if public key is not present on external signer", async () => {

@@ -261,7 +261,13 @@ export class ValidatorStore {
   ): Promise<ValidatorStore> {
     const validatorStore = new ValidatorStore(modules, valProposerConfig);
 
-    await Promise.all(initialSigners.map((signer) => validatorStore.addSigner(signer, valProposerConfig)));
+    const proposerConfig: ValidatorProposerConfig["proposerConfig"] = {};
+    for (const [pubkeyHex, config] of Object.entries(valProposerConfig.proposerConfig ?? {})) {
+      proposerConfig[pubkeyHex.toLowerCase()] = config;
+    }
+    const lookupConfig = {...valProposerConfig, proposerConfig};
+
+    await Promise.all(initialSigners.map((signer) => validatorStore.addSigner(signer, lookupConfig)));
 
     return validatorStore;
   }
@@ -665,9 +671,9 @@ export class ValidatorStore {
 
   getRemoteSignerPubkeys(signerUrl: string): PubkeyHex[] {
     const pubkeysHex = [];
-    for (const {signer} of this.validators.values()) {
+    for (const [pubkeyHex, {signer}] of this.validators) {
       if (signer.type === SignerType.Remote && signer.url === signerUrl) {
-        pubkeysHex.push(signer.pubkey);
+        pubkeysHex.push(pubkeyHex);
       }
     }
     return pubkeysHex;
@@ -1253,6 +1259,6 @@ function getSignerPubkeyHex(signer: Signer): PubkeyHex {
       if (!isValidatePubkeyHex(signer.pubkey)) {
         throw Error(`Bad format in RemoteSigner.pubkey ${signer.pubkey}`);
       }
-      return signer.pubkey;
+      return signer.pubkey.toLowerCase();
   }
 }
