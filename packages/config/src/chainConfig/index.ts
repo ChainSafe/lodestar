@@ -14,20 +14,25 @@ export {NotEqualParamsError, assertEqualParams} from "./params.js";
 export * from "./types.js";
 
 /**
- * Create an `ChainConfig`, filling in missing values with preset defaults
+ * Create an `ChainConfig`, filling in missing values with `defaults`, the preset defaults if not set
  */
-export function createChainConfig(input: Partial<ChainConfig>): ChainConfig {
+export function createChainConfig(
+  input: Partial<ChainConfig>,
+  defaults: ChainConfig = defaultChainConfig
+): ChainConfig {
   const config = {
-    // Set the config first with default preset values
-    ...defaultChainConfig,
+    // Set the config first with default values
+    ...defaults,
     // Override with input
     ...input,
   };
 
-  // Set SLOT_DURATION_MS if SECONDS_PER_SLOT is provided but SLOT_DURATION_MS is not.
+  // Set SLOT_DURATION_MS if SECONDS_PER_SLOT is provided but SLOT_DURATION_MS is not, and the other way around.
   // This is to provide backward compatibility until Gloas is live
   if (input.SLOT_DURATION_MS === undefined) {
     config.SLOT_DURATION_MS = config.SECONDS_PER_SLOT * 1000;
+  } else if (input.SECONDS_PER_SLOT === undefined) {
+    config.SECONDS_PER_SLOT = config.SLOT_DURATION_MS / 1000;
   }
 
   if (config.SLOT_DURATION_MS <= 0 || config.SLOT_DURATION_MS % 1000 !== 0) {

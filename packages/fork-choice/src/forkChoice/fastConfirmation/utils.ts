@@ -463,6 +463,8 @@ function ensureVoteMaps(
     if (weight === 0) continue;
     const msg = ctx.getLatestMessage(i);
     if (!msg) continue;
+    // Optimistic sync: the weight of an invalidated node must not be applied to its ancestors
+    if (msg.executionStatus === ExecutionStatus.Invalid) continue;
     voteMap.set(msg.root, (voteMap.get(msg.root) ?? 0) + weight);
   }
 

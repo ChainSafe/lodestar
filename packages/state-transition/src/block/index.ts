@@ -1,4 +1,4 @@
-import {ForkPostGloas, ForkPreHeze, ForkSeq} from "@lodestar/params";
+import {ForkPostGloas, ForkPreHeze, ForkPreIzar, ForkSeq} from "@lodestar/params";
 import {BeaconBlock, BlindedBeaconBlock, Slot, altair, capella} from "@lodestar/types";
 import {BeaconStateTransitionMetrics} from "../metrics.js";
 import {
@@ -63,7 +63,7 @@ export function processBlock(
   // processBlockHeader and processExecutionPayloadBid so subsequent steps see the updated state.
   if (fork >= ForkSeq.gloas) {
     const timer = metrics?.processBlockStepTime.startTimer({step: BlockProcessStep.processParentExecutionPayload});
-    processParentExecutionPayload(state as CachedBeaconStateGloas, block as BeaconBlock<ForkPostGloas>);
+    processParentExecutionPayload(state as CachedBeaconStateGloas, block as BeaconBlock<ForkPostGloas & ForkPreIzar>);
     timer?.();
   }
 

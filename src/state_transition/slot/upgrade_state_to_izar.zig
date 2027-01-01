@@ -457,9 +457,8 @@ fn upgradePendingDeposits(
     defer deposits.deinit(allocator);
     for (pre_deposits) |pre| {
         var deposit = pre;
-        const validator_index = epoch_cache.pubkey_cache.get(io, pre.pubkey);
-        if (validator_index != null and validator_index.? < validators.len) {
-            deposit.pubkey = izar.padXmssPubkey(&validators[@intCast(validator_index.?)].pubkey);
+        if (try epoch_cache.getValidatorIndex(io, heze_state, &pre.pubkey)) |validator_index| {
+            deposit.pubkey = izar.padXmssPubkey(&validators[@intCast(validator_index)].pubkey);
         } else if (!izar.isLegacyPubkey(&pre.pubkey)) {
             // Not a valid deposit in Heze. It could create the validator that a deposit behind it is refunded through
             continue;

@@ -228,7 +228,7 @@ fn findDepositValidatorIndex(
     state: *BeaconState(fork),
     deposit: *const PendingDeposit,
 ) !?types.primitive.ValidatorIndex.Type {
-    if (comptime fork.lt(.izar)) return izar.findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey);
+    if (comptime fork.lt(.izar)) return epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
     const pubkey = izar.computeDepositPubkey(&deposit.pubkey, &deposit.withdrawal_credentials);
     return izar.findXmssValidatorIndex(io, epoch_cache, state, &pubkey);
 }
@@ -272,7 +272,7 @@ fn checkNewValidatorSignatures(
 
     var to_check: BoundedArray(usize, preset.MAX_PENDING_DEPOSITS_PER_EPOCH) = .{};
     for (deposits, 0..) |deposit, index| {
-        const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
+        const validator_index = try epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
         if (try isValidatorKnown(fork, state, validator_index)) continue;
         to_check.appendAssumeCapacity(index);
     }

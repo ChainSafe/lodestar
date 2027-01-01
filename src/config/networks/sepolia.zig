@@ -1,4 +1,3 @@
-const std = @import("std");
 const ChainConfig = @import("../ChainConfig.zig");
 const BeaconConfig = @import("../BeaconConfig.zig");
 const b = @import("hex").hexToBytesComptime;
@@ -23,6 +22,8 @@ pub const chain_config = mainnet.chain_config.merge(.{
     .BELLATRIX_FORK_VERSION = b(4, "0x90000071"),
     .BELLATRIX_FORK_EPOCH = 100,
     .TERMINAL_TOTAL_DIFFICULTY = 17000000000000000,
+    .TERMINAL_BLOCK_HASH = b(32, "0xd07cce9785d39c0dd2409b7d8e69d6bff26a69a0fa5308ac781c63ffe2a37bc1"),
+    .TERMINAL_BLOCK_HASH_ACTIVATION_EPOCH = 3599,
     .CAPELLA_FORK_VERSION = b(4, "0x90000072"),
     .CAPELLA_FORK_EPOCH = 56832,
     .DENEB_FORK_VERSION = b(4, "0x90000073"),
@@ -32,8 +33,9 @@ pub const chain_config = mainnet.chain_config.merge(.{
     .FULU_FORK_VERSION = b(4, "0x90000075"),
     .FULU_FORK_EPOCH = 272640,
     .GLOAS_FORK_VERSION = b(4, "0x90000076"),
-    .GLOAS_FORK_EPOCH = std.math.maxInt(u64),
+    .GLOAS_FORK_EPOCH = 353024,
     .HEZE_FORK_VERSION = b(4, "0x90000077"),
+    .IZAR_FORK_VERSION = b(4, "0x90000078"),
 
     // Deposit contract
     .DEPOSIT_CHAIN_ID = 11155111,

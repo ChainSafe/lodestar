@@ -47,7 +47,8 @@ pub fn computeLegacyXmssPubkey(pubkey: *const BLSPubkey) XmssPubkey {
     return pubkey[0..40].*;
 }
 
-/// The validator of `state` that a deposit or request naming `pubkey` is for. From Izar a BLS public key names none.
+/// The validator of `state` that a request naming `pubkey` is for. From Izar a BLS public key names none. Before Izar
+/// only validators that were activated are found, use `EpochCache.getValidatorIndex` for the others.
 pub fn findValidatorIndex(
     comptime fork: ForkSeq,
     io: std.Io,
