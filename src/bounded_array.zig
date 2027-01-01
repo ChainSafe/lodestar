@@ -29,6 +29,15 @@ pub fn BoundedArray(comptime T: type, comptime capacity_: u32) type {
             return self.buffer[0..self.count];
         }
 
+        pub fn unusedCapacitySlice(self: *Self) []T {
+            return self.buffer[self.count..];
+        }
+
+        pub fn resize(self: *Self, new_len: usize) error{Overflow}!void {
+            if (new_len > capacity) return error.Overflow;
+            self.count = @intCast(new_len);
+        }
+
         pub fn full(self: *const Self) bool {
             return self.count == capacity;
         }

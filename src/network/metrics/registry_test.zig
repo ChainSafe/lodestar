@@ -21,7 +21,7 @@ test "metrics registry rejects duplicate families and histogram sample collision
         .kind = .counter,
         .help = "Conflicting sample",
     }));
-    encoder.count = 0;
+    encoder.descriptors.clear();
     _ = try encoder.family(.{ .name = "duration_sum", .kind = .gauge, .help = "Sum" });
     try std.testing.expectError(error.DuplicateMetric, encoder.family(.{
         .name = "duration",
@@ -46,7 +46,7 @@ test "metrics registry escapes labels, bounds families and propagates writer exh
         "# HELP value Line\\npath\\\\\n# TYPE value gauge\nvalue{client=\"a\\\"\\nb\\\\\"} 1\n",
         writer.buffered(),
     );
-    encoder.count = family_capacity;
+    encoder.descriptors.count = family_capacity;
     try std.testing.expectError(error.MetricCapacity, encoder.family(.{
         .name = "full",
         .kind = .gauge,
