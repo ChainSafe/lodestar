@@ -1879,7 +1879,9 @@ pub const Store = struct {
     /// Drops every block other than `finalized_root` and its descendants and returns how many it
     /// dropped. `finalized_root` is the current finalized block or an ancestor of it. Block indices
     /// held by callers are invalid afterwards. Latest messages for dropped blocks keep their slot
-    /// but lose their block.
+    /// but lose their block. Unlike the spec, which never drops blocks, a later vote for a dropped
+    /// block is refused, so the validator's previous vote keeps its weight until its next accepted
+    /// vote or until a prune drops that block.
     pub fn prune(self: *Store, finalized_root: Root) !usize {
         const finalized = self.blockIndex(finalized_root) orelse return error.UnknownBlock;
         const latest_finalized = self.blockIndex(self.finalized_checkpoint.root) orelse return error.UnknownBlock;
