@@ -13,6 +13,7 @@ import {
 import {DataAvailabilityStatus, isStatePostGloas} from "@lodestar/state-transition";
 import {isErrorAborted, toRootHex} from "@lodestar/utils";
 import {ExecutionPayloadStatus} from "../../execution/index.js";
+import {callInNextEventLoop} from "../../util/eventLoop.js";
 import {isQueueErrorAborted} from "../../util/queue/index.js";
 import {BuilderBanReason} from "../builderCircuitBreaker.js";
 import {BeaconChain} from "../chain.js";
@@ -328,6 +329,11 @@ export async function importExecutionPayload(
     }
     throw e;
   }
+
+  callInNextEventLoop(() => {
+    this.reprocessController.onPayloadImported(blockRootHex);
+  });
+
   const head = this.forkChoice.getHead();
   this.processHeadChange(prevHead, head);
 

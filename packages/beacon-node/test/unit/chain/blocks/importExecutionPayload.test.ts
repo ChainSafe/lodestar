@@ -21,6 +21,7 @@ import {ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {ExecutionInvalidSource, ForkchoiceCaller} from "../../../../src/chain/forkChoice/index.js";
 import {PayloadEnvelopeInput} from "../../../../src/chain/seenCache/seenPayloadEnvelopeInput.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
+import {nextEventLoop} from "../../../../src/util/eventLoop.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
 
@@ -221,6 +222,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
     );
     const notifyForkchoiceUpdate = vi.fn().mockResolvedValue(null);
     const updateHeadState = vi.fn();
+    const onPayloadImported = vi.fn();
     const chain: BeaconChain = Object.assign(Object.create(BeaconChain.prototype), {
       config,
       opts: {},
@@ -243,6 +245,7 @@ describe("chain / blocks / importExecutionPayload head", () => {
         push: vi.fn().mockResolvedValue(undefined),
       },
       onNewHead: vi.fn(),
+      reprocessController: {onPayloadImported},
     });
     const payloadInput = {
       blockRootHex: bRoot,
@@ -258,8 +261,18 @@ describe("chain / blocks / importExecutionPayload head", () => {
       getSampledColumnsWithSource: () => [],
     } as unknown as PayloadEnvelopeInput;
 
-    return {chain, forkChoice, payloadInput, headEvents, notifyForkchoiceUpdate, updateHeadState};
+    return {chain, forkChoice, payloadInput, headEvents, notifyForkchoiceUpdate, updateHeadState, onPayloadImported};
   }
+
+  it("notifies payload waiters in the next event loop", async () => {
+    const {chain, payloadInput, onPayloadImported} = setup(cSlot, false);
+
+    await importExecutionPayload.call(chain, payloadInput, DataAvailabilityStatus.Available, {validSignature: true});
+    expect(onPayloadImported).not.toHaveBeenCalled();
+
+    await nextEventLoop();
+    expect(onPayloadImported).toHaveBeenCalledExactlyOnceWith(bRoot);
+  });
 
   it("emits head_v2 when the head moves to the FULL variant of the same block", async () => {
     const {chain, forkChoice, payloadInput, headEvents, notifyForkchoiceUpdate, updateHeadState} = setup(bSlot, false);
