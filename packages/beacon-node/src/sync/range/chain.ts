@@ -164,7 +164,7 @@ export class SyncChain {
    * The reqresp SelfRateLimiter independently enforces backoff at the protocol level as a safety net.
    */
   private readonly rateLimitedPeers = new Map<PeerIdStr, number>();
-  private rateLimitBackoffTimeout: NodeJS.Timeout | undefined;
+  private backoffTimeout: NodeJS.Timeout | undefined;
 
   private readonly logger: Logger;
   private readonly config: ChainForkConfig;
@@ -172,6 +172,8 @@ export class SyncChain {
   private readonly metrics: Metrics | null;
   private readonly custodyConfig: CustodyConfig;
   private readonly parentPayload: ParentPayload | undefined;
+  /** Timestamp (ms) until which no batch is requested, the chain only collects peers */
+  private backoffUntilMs: number;
 
   constructor(
     initialBatchEpoch: Epoch,
@@ -179,7 +181,8 @@ export class SyncChain {
     syncType: RangeSyncType,
     fns: SyncChainFns,
     modules: SyncChainModules,
-    parentPayload: ParentPayload | undefined
+    parentPayload: ParentPayload | undefined,
+    backoffUntilMs = 0
   ) {
     const {config, clock, custodyConfig, logger, metrics} = modules;
     this.firstBatchEpoch = initialBatchEpoch;
@@ -197,6 +200,7 @@ export class SyncChain {
     this.metrics = metrics;
     this.custodyConfig = custodyConfig;
     this.parentPayload = parentPayload;
+    this.backoffUntilMs = backoffUntilMs;
     this.logger = logger;
     this.logId = `${syncType}-${nextChainId++}`;
 
@@ -237,8 +241,8 @@ export class SyncChain {
       Math.floor((localFinalizedEpoch - this.lastEpochWithProcessBlocks) / EPOCHS_PER_BATCH) * EPOCHS_PER_BATCH;
     this.advanceChain(lastEpochWithProcessBlocksAligned);
 
-    // stopSyncing() cleared the retry timer, but peers can still be in rate limit backoff
-    this.scheduleRateLimitBackoffRetry();
+    // stopSyncing() cleared the retry timer, but the chain or its peers can still be in backoff
+    this.scheduleBackoffRetry();
 
     // Potentially download new batches and process pending
     this.triggerBatchDownloader();
@@ -250,7 +254,7 @@ export class SyncChain {
    */
   stopSyncing(): void {
     this.status = SyncChainStatus.Stopped;
-    this.clearRateLimitBackoffTimer();
+    this.clearBackoffTimer();
     this.logger.debug("SyncChain stopSyncing", {id: this.logId});
   }
 
@@ -259,7 +263,7 @@ export class SyncChain {
    */
   remove(): void {
     this.logger.debug("SyncChain remove", {id: this.logId});
-    this.clearRateLimitBackoffTimer();
+    this.clearBackoffTimer();
     this.batchProcessor.end(new ErrorAborted("SyncChain"));
   }
 
@@ -410,7 +414,7 @@ export class SyncChain {
 
       throw e;
     } finally {
-      this.clearRateLimitBackoffTimer();
+      this.clearBackoffTimer();
     }
   }
 
@@ -434,15 +438,15 @@ export class SyncChain {
     }
   }
 
-  private scheduleRateLimitBackoffRetry(): void {
-    this.clearRateLimitBackoffTimer();
+  private scheduleBackoffRetry(): void {
+    this.clearBackoffTimer();
 
-    if (this.status !== SyncChainStatus.Syncing || this.rateLimitedPeers.size === 0) {
+    if (this.status !== SyncChainStatus.Syncing) {
       return;
     }
 
     const now = Date.now();
-    let retryAt: number | null = null;
+    let retryAt = this.backoffUntilMs > now ? this.backoffUntilMs : null;
     for (const [peerId, rateLimitedUntil] of this.rateLimitedPeers.entries()) {
       if (rateLimitedUntil <= now) {
         this.rateLimitedPeers.delete(peerId);
@@ -455,22 +459,22 @@ export class SyncChain {
       return;
     }
 
-    this.rateLimitBackoffTimeout = setTimeout(
+    this.backoffTimeout = setTimeout(
       () => {
-        this.rateLimitBackoffTimeout = undefined;
+        this.backoffTimeout = undefined;
         // Must run before the downloader, it drops expired peers without triggering a download. If it ran
         // after, a backoff expiring in between would leave the peer idle with no retry scheduled.
-        this.scheduleRateLimitBackoffRetry();
+        this.scheduleBackoffRetry();
         this.triggerBatchDownloader();
       },
       Math.max(0, retryAt - now)
     );
   }
 
-  private clearRateLimitBackoffTimer(): void {
-    if (this.rateLimitBackoffTimeout !== undefined) {
-      clearTimeout(this.rateLimitBackoffTimeout);
-      this.rateLimitBackoffTimeout = undefined;
+  private clearBackoffTimer(): void {
+    if (this.backoffTimeout !== undefined) {
+      clearTimeout(this.backoffTimeout);
+      this.backoffTimeout = undefined;
     }
   }
 
@@ -484,6 +488,12 @@ export class SyncChain {
     }
 
     const now = Date.now();
+    if (now < this.backoffUntilMs) {
+      return;
+    }
+    // Must not apply again if the system clock steps back
+    this.backoffUntilMs = 0;
+
     const peersSyncInfo: PeerSyncInfo[] = [];
     for (const [peerId, target] of this.peerset.entries()) {
       // Skip peers that are currently in rate-limit backoff
@@ -644,7 +654,7 @@ export class SyncChain {
         if (rateLimitedUntilMs !== null) {
           // Peer rate-limited us — don't count as a failed download attempt and mark peer for backoff
           this.rateLimitedPeers.set(peer.peerId, rateLimitedUntilMs);
-          this.scheduleRateLimitBackoffRetry();
+          this.scheduleBackoffRetry();
           batch.downloadingRateLimited();
           this.triggerBatchDownloader();
         } else if (

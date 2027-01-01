@@ -3,7 +3,7 @@ import {StrictEventEmitter} from "strict-event-emitter-types";
 import {BeaconConfig} from "@lodestar/config";
 import {isForkPostGloas} from "@lodestar/params";
 import {IBeaconStateViewGloas, computeStartSlotAtEpoch, isStatePostGloas} from "@lodestar/state-transition";
-import {Epoch, Status, fulu, ssz} from "@lodestar/types";
+import {Epoch, Slot, Status, fulu, ssz} from "@lodestar/types";
 import {Logger, byteArrayEquals, prettyPrintIndices, toHex, toRootHex} from "@lodestar/utils";
 import {IBlockInput} from "../../chain/blocks/blockInput/types.js";
 import {PayloadError, PayloadErrorCode} from "../../chain/blocks/importExecutionPayload.js";
@@ -21,6 +21,7 @@ import {verifyBlockProposerSignature} from "../../chain/validation/block.js";
 import {Metrics} from "../../metrics/index.js";
 import {INetwork} from "../../network/index.js";
 import {PeerIdStr} from "../../util/peerId.js";
+import {FAILED_CHAIN_BACKOFF_MS, MAX_FAILED_CHAIN_BACKOFF_MS} from "../constants.js";
 import {
   DownloadByRangeError,
   DownloadByRangeErrorCode,
@@ -101,6 +102,11 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
   private readonly logger: Logger;
   /** There is a single chain per type, 1 finalized sync, 1 head sync */
   private readonly chains = new Map<RangeSyncType, SyncChain>();
+  /** Number of chains that failed in a row without advancing the head */
+  private failedChains = 0;
+  private failedChainHeadSlot: Slot = -1;
+  /** Timestamp (ms) until which a new chain requests no batches */
+  private chainBackoffUntilMs = 0;
 
   private opts?: RangeSyncOpts;
 
@@ -422,6 +428,19 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
 
   /** Convenience method for `SyncChain` */
   private onSyncChainEnd: SyncChainFns["onEnd"] = (err, target) => {
+    if (err !== null) {
+      // The next chain starts as soon as the peers of this one are re-statused. It likely fails the same way if the
+      // head did not advance since the last failed chain, so wait longer each time instead of sending the same requests
+      // in a loop.
+      const headSlot = this.chain.forkChoice.getHead().slot;
+      this.failedChains = headSlot > this.failedChainHeadSlot ? 0 : this.failedChains + 1;
+      this.failedChainHeadSlot = headSlot;
+      this.chainBackoffUntilMs =
+        this.failedChains === 0
+          ? 0
+          : Date.now() + Math.min(FAILED_CHAIN_BACKOFF_MS * 2 ** (this.failedChains - 1), MAX_FAILED_CHAIN_BACKOFF_MS);
+    }
+
     this.update(this.chain.forkChoice.getFinalizedCheckpoint().epoch);
     this.emit(RangeSyncEvent.completedChain);
 
@@ -479,7 +498,8 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
           custodyConfig: this.chain.custodyConfig,
           metrics: this.metrics,
         },
-        parentPayload
+        parentPayload,
+        this.chainBackoffUntilMs
       );
       this.chains.set(syncType, syncChain);
 
@@ -490,6 +510,7 @@ export class RangeSync extends (EventEmitter as {new (): RangeSyncEmitter}) {
         targetSlot: syncChain.target.slot,
         targetRoot: toRootHex(syncChain.target.root),
         peer,
+        backoffMs: Math.max(0, this.chainBackoffUntilMs - Date.now()),
       });
     }
 

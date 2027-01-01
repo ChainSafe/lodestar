@@ -15,6 +15,13 @@ export const MAX_BATCH_DOWNLOAD_ATTEMPTS = 5;
 export const RATE_LIMITED_PEER_BACKOFF_MS = 5_000;
 
 /**
+ * Backoff before a new SyncChain requests batches if the head did not advance between the last two failed chains. It
+ * doubles with every further failed chain until the head advances.
+ */
+export const FAILED_CHAIN_BACKOFF_MS = 5_000;
+export const MAX_FAILED_CHAIN_BACKOFF_MS = 30_000;
+
+/**
  * Consider a batch faulty once its failed processing attempts EXCEED this number, i.e. the batch is
  * processed up to `MAX_BATCH_PROCESSING_ATTEMPTS + 1` times before teardown (the check is `>`, same
  * convention as `MAX_BATCH_DOWNLOAD_ATTEMPTS`).
