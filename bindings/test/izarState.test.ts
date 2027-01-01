@@ -4,6 +4,7 @@ import {
   BUILDER_INDEX_SELF_BUILD,
   DOMAIN_BEACON_ATTESTER,
   MAX_COMMITTEES_PER_SLOT,
+  XMSS_PUBKEY_SIZE,
 } from "@lodestar/params";
 import {
   computeDomain,
@@ -146,8 +147,29 @@ describe("Izar native state view", () => {
 
       const xmssPubkey = value.validators[1].pubkey;
       expect(pubkeyCache.getXmssPubkey(1)).toEqual(xmssPubkey);
-      expect(pubkeyCache.getIndex(new Uint8Array([...new Uint8Array(8), ...xmssPubkey]))).toBe(1);
+      expect(state.getValidatorIndex(new Uint8Array([...new Uint8Array(8), ...xmssPubkey]))).toBe(1);
+      expect(state.getValidatorIndex(new Uint8Array(48).fill(0xaa))).toBeUndefined();
     } finally {
+      state.release();
+    }
+  });
+
+  it("finds the validators of a loaded state from another branch by XMSS public key", () => {
+    const value = createIzarState();
+    const otherBranch = createIzarState();
+    otherBranch.validators[1].pubkey = new Uint8Array(XMSS_PUBKEY_SIZE).fill(0x43);
+    const padded = (xmssPubkey: Uint8Array): Uint8Array => new Uint8Array([...new Uint8Array(8), ...xmssPubkey]);
+    pubkeyCache.ensureCapacity(value.validators.length);
+    const config = new bindings.BeaconConfig(izarConfig, value.genesisValidatorsRoot);
+    const state = bindings.BeaconStateView.createFromBytes(ssz.izar.BeaconState.serialize(value), config);
+    const loaded = state.loadOtherState(ssz.izar.BeaconState.serialize(otherBranch));
+    try {
+      expect(loaded.getValidatorIndex(padded(otherBranch.validators[1].pubkey))).toBe(1);
+      expect(loaded.getValidatorIndex(padded(value.validators[1].pubkey))).toBeUndefined();
+      expect(state.getValidatorIndex(padded(value.validators[1].pubkey))).toBe(1);
+      expect(state.getValidatorIndex(padded(otherBranch.validators[1].pubkey))).toBeUndefined();
+    } finally {
+      loaded.release();
       state.release();
     }
   });

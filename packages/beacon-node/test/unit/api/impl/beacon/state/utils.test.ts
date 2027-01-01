@@ -1,5 +1,5 @@
 import {Mock, describe, expect, it, vi} from "vitest";
-import {fromHexString, toHexString} from "@chainsafe/ssz";
+import {toHexString} from "@chainsafe/ssz";
 import {ExecutionStatus, IForkChoice} from "@lodestar/fork-choice";
 import {type PubkeyCache} from "@lodestar/native/pubkeys";
 import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, XMSS_PUBKEY_SIZE} from "@lodestar/params";
@@ -37,53 +37,51 @@ describe("beacon state api utils", () => {
 
   describe("getStateValidatorIndex", () => {
     const state = new BeaconStateView(generateCachedAltairState());
-    const pubkeyCache = state.cachedState.epochCtx.pubkeyCache;
 
     it("should return valid: false on invalid input", () => {
       // "invalid validator id number"
-      expect(getStateValidatorIndex("foo", state, pubkeyCache).valid).toBe(false);
+      expect(getStateValidatorIndex("foo", state).valid).toBe(false);
       // "invalid hex"
-      expect(getStateValidatorIndex("0xfoo", state, pubkeyCache).valid).toBe(false);
+      expect(getStateValidatorIndex("0xfoo", state).valid).toBe(false);
       // "negative validator index"
-      expect(getStateValidatorIndex("-1", state, pubkeyCache).valid).toBe(false);
-      expect(getStateValidatorIndex(-1, state, pubkeyCache).valid).toBe(false);
+      expect(getStateValidatorIndex("-1", state).valid).toBe(false);
+      expect(getStateValidatorIndex(-1, state).valid).toBe(false);
     });
 
     it("should return valid: false on validator indices / pubkeys not in the state", () => {
       // "validator id not in state"
-      expect(getStateValidatorIndex(String(state.validatorCount), state, pubkeyCache).valid).toBe(false);
+      expect(getStateValidatorIndex(String(state.validatorCount), state).valid).toBe(false);
       // "validator pubkey not in state"
       expect(
         getStateValidatorIndex(
           "0xa99af0913a2834ef4959637e8d7c4e17f0b63adc587d36ab43510452db3102d0771a4554ea4118a33913827d5ee80b76",
-          state,
-          pubkeyCache
+          state
         ).valid
       ).toBe(false);
     });
 
     it("should return valid: true on validator indices / pubkeys in the state", () => {
       const index = state.validatorCount - 1;
-      const resp1 = getStateValidatorIndex(String(index), state, pubkeyCache);
+      const resp1 = getStateValidatorIndex(String(index), state);
       if (resp1.valid) {
         expect(resp1.validatorIndex).toBe(index);
       } else {
         expect.fail("validator index should be found - validator index as string input");
       }
-      const resp2 = getStateValidatorIndex(index, state, pubkeyCache);
+      const resp2 = getStateValidatorIndex(index, state);
       if (resp2.valid) {
         expect(resp2.validatorIndex).toBe(index);
       } else {
         expect.fail("validator index should be found - validator index as number input");
       }
       const pubkey = state.getValidator(index).pubkey;
-      const resp3 = getStateValidatorIndex(pubkey, state, pubkeyCache);
+      const resp3 = getStateValidatorIndex(pubkey, state);
       if (resp3.valid) {
         expect(resp3.validatorIndex).toBe(index);
       } else {
         expect.fail("validator index should be found - Uint8Array input");
       }
-      const resp4 = getStateValidatorIndex(toHexString(pubkey), state, pubkeyCache);
+      const resp4 = getStateValidatorIndex(toHexString(pubkey), state);
       if (resp4.valid) {
         expect(resp4.validatorIndex).toBe(index);
       } else {
@@ -95,38 +93,29 @@ describe("beacon state api utils", () => {
       const toDepositForm = (byte: string): string =>
         `0x${"00".repeat(48 - XMSS_PUBKEY_SIZE)}${byte.repeat(XMSS_PUBKEY_SIZE)}`;
       const blsPubkey = `0x${"99".repeat(48)}`;
-      // Validator 1 has key 0x42.. in this state, its BLS key and its key on another branch are in the shared cache
-      const cached = [toDepositForm("42"), toDepositForm("77"), blsPubkey];
-      const cache = {
-        getIndex: (pubkey: Uint8Array) => (cached.includes(toHexString(pubkey)) ? 1 : null),
-      } as unknown as PubkeyCache;
       const izarState = {
-        validatorCount: 2,
-        getValidator: () => ({pubkey: fromHexString(toDepositForm("42"))}),
+        getValidatorIndex: (pubkey: Uint8Array) => (toHexString(pubkey) === toDepositForm("42") ? 1 : null),
       } as unknown as IBeaconStateView;
 
       const found = {valid: true, validatorIndex: 1};
-      expect(getStateValidatorIndex(`0x${"42".repeat(XMSS_PUBKEY_SIZE)}`, izarState, cache)).toEqual(found);
-      expect(getStateValidatorIndex(toDepositForm("42"), izarState, cache)).toEqual(found);
+      expect(getStateValidatorIndex(`0x${"42".repeat(XMSS_PUBKEY_SIZE)}`, izarState)).toEqual(found);
+      expect(getStateValidatorIndex(toDepositForm("42"), izarState)).toEqual(found);
 
       for (const id of [`0x${"77".repeat(XMSS_PUBKEY_SIZE)}`, toDepositForm("77"), blsPubkey]) {
-        expect(getStateValidatorIndex(id, izarState, cache), id).toMatchObject({valid: false, code: 404});
+        expect(getStateValidatorIndex(id, izarState), id).toMatchObject({valid: false, code: 404});
       }
     });
 
     it("should reject pubkeys of a wrong length", () => {
-      expect(getStateValidatorIndex("0x1234", state, pubkeyCache)).toMatchObject({valid: false, code: 400});
+      expect(getStateValidatorIndex("0x1234", state)).toMatchObject({valid: false, code: 400});
     });
 
-    it("should find a validator that is not in the pubkey cache", () => {
+    it("should filter validators that are not in the pubkey cache by status", () => {
       const index = state.validatorCount - 1;
-      const {pubkey} = state.getValidator(index);
-      const smallerCache = {size: index - 1, getIndex: () => null} as unknown as typeof pubkeyCache;
-      expect(getStateValidatorIndex(pubkey, state, smallerCache)).toEqual({valid: true, validatorIndex: index});
-      expect(getStateValidatorIndex(new Uint8Array(48), state, smallerCache).valid).toBe(false);
+      const smallerCache = {size: index - 1} as unknown as PubkeyCache;
       const statuses = ["active", "pending", "exited", "withdrawal"];
       const validators = filterStateValidatorsByStatus(statuses, state, smallerCache, 0);
-      expect(validators.map((validator) => validator.index)).toEqual([index - 1, index]);
+      expect(validators.map((validator) => validator.index)).toEqual(Array.from({length: index + 1}, (_, i) => i));
     });
   });
 

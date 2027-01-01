@@ -1397,6 +1397,7 @@ describe("UnknownBlockSync", () => {
           getBlockHexAndBlockHash: (root: string) => (root === parentRootHex ? ({slot: 0} as ProtoBlock) : null),
           hasPayloadHexUnsafe: () => false,
           getFinalizedBlock: () => ({slot: finalizedSlot}) as ProtoBlock,
+          getFinalizedCheckpoint: () => ({epoch: computeEpochAtSlot(finalizedSlot)}) as CheckpointWithHex,
         } as unknown as IForkChoice,
         custodyConfig,
         processBlock,
@@ -1585,13 +1586,13 @@ describe("UnknownBlockSync", () => {
     });
 
     const izarConfig = createBeaconConfig(
-      {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 0},
+      {...minimalConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0, HEZE_FORK_EPOCH: 0, IZAR_FORK_EPOCH: 1},
       Buffer.alloc(32, 0x01)
     );
 
     async function signIzarBlock() {
       const unsigned = ssz.izar.SignedBeaconBlock.defaultValue();
-      unsigned.message.slot = 1;
+      unsigned.message.slot = SLOTS_PER_EPOCH;
       unsigned.message.parentRoot = parentRoot;
       const rootHex = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(unsigned.message));
       const key = await XmssSecretKey.generate(new Uint8Array(32), 0, 0);
@@ -1633,6 +1634,44 @@ describe("UnknownBlockSync", () => {
         expect(reportPeer).toHaveBeenCalledOnce();
         expect(processBlock).toHaveBeenCalledOnce();
         expect(pendingBlocks.has(rootHex)).toBe(false);
+      } finally {
+        getXmssPubkey.mockRestore();
+        svc.close();
+      }
+    });
+
+    it("imports the ancestors of an izar block if the XMSS key of its proposer is not loaded", async () => {
+      const peer = await getRandPeerIdStr();
+      const key = await XmssSecretKey.generate(new Uint8Array(32), 0, 0);
+      const parent = ssz.izar.SignedBeaconBlock.defaultValue();
+      parent.message.slot = SLOTS_PER_EPOCH;
+      parent.message.parentRoot = parentRoot;
+      parent.signature = await key.sign(xmssMessage(getBlockProposerSignatureSet(izarConfig, parent).signingRoot), 0);
+      const block = ssz.izar.SignedBeaconBlock.defaultValue();
+      block.message.slot = SLOTS_PER_EPOCH + 1;
+      block.message.proposerIndex = 1;
+      block.message.parentRoot = ssz.izar.BeaconBlock.hashTreeRoot(parent.message);
+      const {svc, connect, emitter, processBlock, reportPeer, sendBeaconBlocksByRoot} = setupSignatureTest(
+        new Map(),
+        0,
+        false,
+        izarConfig
+      );
+      for (const signedBlock of [block, parent]) {
+        sendBeaconBlocksByRoot.mockResolvedValueOnce([signedBlock as unknown as phase0.SignedBeaconBlock]);
+      }
+      const getXmssPubkey = vi
+        .spyOn(pubkeyCache, "getXmssPubkey")
+        .mockImplementation((index) => (index === 0 ? key.publicKey() : undefined));
+
+      try {
+        connect(peer);
+        const rootHex = toRootHex(ssz.izar.BeaconBlock.hashTreeRoot(block.message));
+        emitter.emit(ChainEvent.unknownBlockRoot, {rootHex, peer, source: BlockInputSource.gossip});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(processBlock).toHaveBeenCalledOnce();
+        expect(processBlock.mock.calls[0][0].blockRootHex).toBe(toRootHex(block.message.parentRoot));
+        expect(reportPeer).not.toHaveBeenCalled();
       } finally {
         getXmssPubkey.mockRestore();
         svc.close();

@@ -103,7 +103,7 @@ pub fn upgradeStateToIzar(
     {
         const records = try state.validatorsPtrSlice(allocator);
         defer allocator.free(records);
-        try epoch_cache.pubkey_cache.addXmssPubkeys(io, records);
+        try epoch_cache.pubkey_cache.addXmssPubkeys(io, records, epoch);
     }
     observeStep(io, .pubkeys, &step_started);
 

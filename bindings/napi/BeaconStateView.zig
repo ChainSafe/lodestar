@@ -937,6 +937,19 @@ pub fn getValidatorsByStatus(self: *BeaconStateView, statuses_set: js.Value, cur
     return js_types.wrap(js.Array, result);
 }
 
+/// Get the index of the validator of this state with a 48-byte pubkey, undefined when it has none.
+/// From Izar a validator is named by its XMSS public key behind eight zero bytes.
+pub fn getValidatorIndex(self: *BeaconStateView, pubkey_bytes: js.Uint8Array) !?js.Number {
+    const cached_state = try self.acquireState();
+    defer self.finishState();
+    const pubkey_slice = try pubkey_bytes.toSlice();
+    if (pubkey_slice.len != 48) return error.InvalidPubkeyLength;
+    const index = switch (cached_state.state.forkSeq()) {
+        inline else => |f| try st.findValidatorIndex(f, js.io(), cached_state.epoch_cache, cached_state.state.castToFork(f), pubkey_slice[0..48]),
+    };
+    return js.Number.from(index orelse return null);
+}
+
 /// Get the total number of validators in the registry.
 pub fn validatorCount(self: *BeaconStateView) !js.Number {
     const cached_state = try self.acquireState();

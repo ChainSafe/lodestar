@@ -14,13 +14,18 @@ import {
 import {AttesterSlashing, Domain, ssz} from "@lodestar/types";
 import {AttesterSlashingError, AttesterSlashingErrorCode, GossipAction} from "../errors/index.js";
 import {IBeaconChain} from "../index.js";
-import {attesterSlashingsDisabledAtSlot, getAttesterSlashingSignatureDomains} from "../opPools/utils.js";
-import {toStateXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
+import {
+  SlashingVerification,
+  attesterSlashingsDisabledAtSlot,
+  getAttesterSlashingSignatureDomains,
+  getSlashableXmssPubkeys,
+} from "../opPools/utils.js";
+import {isIzarForkEpochFinalized, toStateXmssSignatureSet, verifyXmssSignatureSets} from "../xmss.js";
 
 export async function validateApiAttesterSlashing(
   chain: IBeaconChain,
   attesterSlashing: AttesterSlashing<ForkAll>
-): Promise<[Domain, Domain]> {
+): Promise<SlashingVerification<[Domain, Domain]>> {
   const prioritizeBls = true;
   return validateAttesterSlashing(chain, attesterSlashing, prioritizeBls);
 }
@@ -28,7 +33,7 @@ export async function validateApiAttesterSlashing(
 export async function validateGossipAttesterSlashing(
   chain: IBeaconChain,
   attesterSlashing: AttesterSlashing<ForkAll>
-): Promise<[Domain, Domain]> {
+): Promise<SlashingVerification<[Domain, Domain]>> {
   return validateAttesterSlashing(chain, attesterSlashing);
 }
 
@@ -36,7 +41,7 @@ export async function validateAttesterSlashing(
   chain: IBeaconChain,
   attesterSlashing: AttesterSlashing<ForkAll>,
   prioritizeBls = false
-): Promise<[Domain, Domain]> {
+): Promise<SlashingVerification<[Domain, Domain]>> {
   // [IGNORE] Attester slashings are not disabled at the current slot (EIP-8560), checked first
   if (
     chain.opts.rejectAttesterSlashings !== false &&
@@ -97,7 +102,7 @@ export async function validateAttesterSlashing(
       code: AttesterSlashingErrorCode.INVALID_SIGNATURE,
     });
   }
-  return verifiedDomains;
+  return {domains: verifiedDomains, xmssPubkeys: null};
 }
 
 export function isIzarAttesterSlashing(
@@ -109,7 +114,7 @@ export function isIzarAttesterSlashing(
 async function validateIzarAttesterSlashing(
   chain: IBeaconChain,
   attesterSlashing: AttesterSlashing<ForkPostIzar>
-): Promise<[Domain, Domain]> {
+): Promise<SlashingVerification<[Domain, Domain]>> {
   const {attestation1, attestation2} = attesterSlashing;
 
   // [IGNORE] At least one index in the intersection has not yet been seen
@@ -156,11 +161,12 @@ async function validateIzarAttesterSlashing(
   const currentSlot = chain.clock.currentSlot;
   const verifiedDomains = getAttesterSlashingSignatureDomains(chain.config, currentSlot, attesterSlashing);
   if (!(await verifyIzarAttesterSlashingSignatures(chain.pubkeyCache, state, attesterSlashing, verifiedDomains))) {
-    throw new AttesterSlashingError(GossipAction.REJECT, {
+    // [IGNORE] The signatures can be valid on the branch of the peer
+    throw new AttesterSlashingError(isIzarForkEpochFinalized(chain) ? GossipAction.REJECT : GossipAction.IGNORE, {
       code: AttesterSlashingErrorCode.INVALID_SIGNATURE,
     });
   }
-  return verifiedDomains;
+  return {domains: verifiedDomains, xmssPubkeys: getSlashableXmssPubkeys(state, intersectingIndices)};
 }
 
 /** Whether both indexed attestations have a valid signature of each attester, with the attester's key from `state` */

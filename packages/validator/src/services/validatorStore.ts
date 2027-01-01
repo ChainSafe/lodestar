@@ -304,10 +304,8 @@ export class ValidatorStore {
   }
 
   pollValidatorIndices(): Promise<ValidatorIndex[]> {
-    // Consumers will call this function every epoch forever. If everyone has been discovered, skip
-    return this.indicesService.indexCount >= this.validators.size
-      ? Promise.resolve([])
-      : this.indicesService.pollValidatorIndices(Array.from(this.validators.keys()));
+    // Consumers will call this function every epoch forever, it requests nothing once every index is finalized
+    return this.indicesService.pollValidatorIndices(Array.from(this.validators.keys()));
   }
 
   getFeeRecipient(pubkeyHex: PubkeyHex): ExecutionAddress {

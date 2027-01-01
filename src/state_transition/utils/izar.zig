@@ -38,19 +38,21 @@ pub fn findValidatorIndex(
     state: *BeaconState(fork),
     pubkey: *const BLSPubkey,
 ) !?ValidatorIndex {
-    if (comptime fork.lt(.izar)) {
-        const index = epoch_cache.pubkey_cache.get(io, pubkey.*) orelse return null;
-        return if (index < try state.validatorsCount()) index else null;
-    }
+    if (comptime fork.lt(.izar)) return epoch_cache.getValidatorIndex(io, state, pubkey);
     if (isLegacyPubkey(pubkey)) return null;
     return findXmssValidatorIndex(io, epoch_cache, state, pubkey[8..48]);
 }
 
+/// The validator of `state` that holds `pubkey`. The cache holds the indices of all branches, at most one is of `state`
 pub fn findXmssValidatorIndex(io: std.Io, epoch_cache: *const EpochCache, state: *BeaconState(.izar), pubkey: *const XmssPubkey) !?ValidatorIndex {
-    const index = epoch_cache.pubkey_cache.getXmss(io, pubkey.*) orelse return null;
-    if (index >= try state.validatorsCount()) return null;
+    const validator_count = try state.validatorsCount();
     var validators = try state.validators();
     var validator: ct.izar.Validator.Type = undefined;
-    try validators.getValue(@intCast(index), &validator);
-    return if (std.mem.eql(u8, &validator.pubkey, pubkey)) index else null;
+    var ordinal: u32 = 0;
+    while (epoch_cache.pubkey_cache.getXmss(io, pubkey.*, ordinal)) |index| : (ordinal += 1) {
+        if (index >= validator_count) continue;
+        try validators.getValue(@intCast(index), &validator);
+        if (std.mem.eql(u8, &validator.pubkey, pubkey)) return index;
+    }
+    return null;
 }

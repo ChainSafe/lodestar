@@ -1529,8 +1529,8 @@ export class BeaconChain implements IBeaconChain {
       };
 
       try {
-        const verifiedDomain = await validateApiProposerSlashing(this, proposerSlashing);
-        this.opPool.insertProposerSlashing(proposerSlashing, verifiedDomain);
+        const verification = await validateApiProposerSlashing(this, proposerSlashing);
+        this.opPool.insertProposerSlashing(proposerSlashing, verification);
       } catch (e) {
         this.logger.debug("Produced proposer slashing is not valid", {slot: blockSlot, proposerIndex}, e as Error);
         return;

@@ -488,7 +488,7 @@ async function validateAttestationNoSignatureCheck(
       !chain.shufflingCache.has(attEpoch, attHeadBlock.blockRoot)
     ) {
       const {attesterIndex, signature} = attestationOrCache.attestation as SingleAttestation<ForkPostElectra>;
-      if (isXmssPubkeyNotLoaded(chain.pubkeyCache, ForkName.izar, attesterIndex)) {
+      if (isXmssPubkeyNotLoaded(chain, ForkName.izar, attesterIndex)) {
         throw new AttestationError(GossipAction.IGNORE, {
           code: AttestationErrorCode.ATTESTER_PUBKEY_NOT_LOADED,
           attesterIndex,

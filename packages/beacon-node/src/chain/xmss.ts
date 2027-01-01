@@ -65,6 +65,14 @@ export function toStateXmssSignatureSet(state: IBeaconStateView, set: ISignature
   return createSingleSignatureSetFromComponents(pubkey, set.signingRoot, set.signature);
 }
 
+/**
+ * Whether all branches agree on the XMSS key of each validator. Until the Izar fork epoch is finalized, a validator can
+ * have another key, or none, on the branch of a peer, whose slashings can then be invalid on the branch of the head
+ */
+export function isIzarForkEpochFinalized(chain: IBeaconChain): boolean {
+  return chain.forkChoice.getFinalizedCheckpoint().epoch >= chain.config.IZAR_FORK_EPOCH;
+}
+
 /** Whether the cache has a key of validator `index`, BLS or, from Izar, XMSS */
 export function hasValidatorPubkey(pubkeyCache: PubkeyCache, index: ValidatorIndex): boolean {
   return index < pubkeyCache.size || pubkeyCache.getXmssPubkey(index) !== undefined;
@@ -72,10 +80,18 @@ export function hasValidatorPubkey(pubkeyCache: PubkeyCache, index: ValidatorInd
 
 /**
  * Whether validator `index` signs with an XMSS key at `fork` but the cache only has its BLS key. The Izar upgrade loads
- * the XMSS keys, and a node that is behind at the fork receives Izar blocks before it runs the upgrade
+ * the XMSS keys, and a node that is behind at the fork receives Izar blocks before it runs the upgrade. The upgrade can
+ * also exit a validator on one branch only, so the cache has no key of it until the node runs the upgrade of the other.
+ * Once the Izar fork epoch is finalized, a validator without a key exited on all branches and cannot sign anymore
  */
-export function isXmssPubkeyNotLoaded(pubkeyCache: PubkeyCache, fork: ForkName, index: ValidatorIndex): boolean {
-  return isForkPostIzar(fork) && index < pubkeyCache.size && pubkeyCache.getXmssPubkey(index) === undefined;
+export function isXmssPubkeyNotLoaded(chain: IBeaconChain, fork: ForkName, index: ValidatorIndex): boolean {
+  const {pubkeyCache} = chain;
+  return (
+    isForkPostIzar(fork) &&
+    index < pubkeyCache.size &&
+    pubkeyCache.getXmssPubkey(index) === undefined &&
+    !isIzarForkEpochFinalized(chain)
+  );
 }
 
 /**

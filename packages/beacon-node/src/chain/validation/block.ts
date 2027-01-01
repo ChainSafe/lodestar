@@ -309,7 +309,7 @@ export async function validateGossipBlock(
         proposerIndex,
       });
     }
-    if (isXmssPubkeyNotLoaded(chain.pubkeyCache, fork, proposerIndex)) {
+    if (isXmssPubkeyNotLoaded(chain, fork, proposerIndex)) {
       throw new BlockGossipError(GossipAction.IGNORE, {
         code: BlockErrorCode.PROPOSER_PUBKEY_NOT_LOADED,
         slot: blockSlot,

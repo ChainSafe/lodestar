@@ -1,15 +1,15 @@
 import {BeaconConfig, ChainForkConfig} from "@lodestar/config";
 import {DbBatch, Id, KeyValue, Repository} from "@lodestar/db";
 import {Signature} from "@lodestar/native/blst";
-import {DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, ForkAll} from "@lodestar/params";
+import {DOMAIN_BEACON_ATTESTER, DOMAIN_BEACON_PROPOSER, ForkAll, isForkPostIzar} from "@lodestar/params";
 import {
   IBeaconStateView,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
   isValidBlsToExecutionChange,
 } from "@lodestar/state-transition";
-import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
-import {Logger, toHex} from "@lodestar/utils";
+import {AttesterSlashing, BLSPubkey, Domain, Slot, ValidatorIndex, capella, phase0} from "@lodestar/types";
+import {Logger, byteArrayEquals, toHex} from "@lodestar/utils";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
 
 /**
@@ -45,6 +45,37 @@ export function getAttesterSlashingSignatureDomains(
       computeStartSlotAtEpoch(Number(slashing.attestation2.data.target.epoch))
     ),
   ];
+}
+
+/** What the signatures of a slashing were verified with. A block can only include it if its state has the same values */
+export type SlashingVerification<Domains extends Domain[] = Domain[]> = {
+  domains: Domains;
+  /** The key of each validator that the slashing can slash, null if the state it was verified against is pre-Izar */
+  xmssPubkeys: Map<ValidatorIndex, BLSPubkey> | null;
+};
+
+export function getSlashableXmssPubkeys(
+  state: IBeaconStateView,
+  indices: ValidatorIndex[]
+): SlashingVerification["xmssPubkeys"] {
+  if (!isForkPostIzar(state.forkName)) return null;
+  return new Map(indices.map((index) => [index, state.getValidator(index).pubkey]));
+}
+
+/**
+ * Whether validator `index` of `state` has the key that its signatures were verified with. Until the Izar fork epoch is
+ * finalized, the validator can have another key on another branch, or not exist there.
+ */
+export function isVerifiedWithKeyOfState(
+  state: IBeaconStateView,
+  index: ValidatorIndex,
+  {xmssPubkeys}: SlashingVerification
+): boolean {
+  if (xmssPubkeys === null) return true;
+  const pubkey = xmssPubkeys.get(index);
+  return (
+    pubkey !== undefined && index < state.validatorCount && byteArrayEquals(state.getValidator(index).pubkey, pubkey)
+  );
 }
 
 /**

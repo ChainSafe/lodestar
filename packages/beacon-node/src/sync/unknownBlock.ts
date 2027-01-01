@@ -1364,6 +1364,15 @@ export class BlockInputSync {
           Date.now() + Math.min(DOWNLOAD_RETRY_BASE_MS * 2 ** (pendingBlock.failedDownloads - 1), slotDurationMs);
         this.scheduleDownloadRetry(pendingBlock.retryAtMs);
       }
+
+      // Importing the ancestors runs the Izar upgrade of this branch, which loads the key
+      if (
+        res.err instanceof DownloadByRootError &&
+        res.err.type.code === DownloadByRootErrorCode.PROPOSER_PUBKEY_NOT_LOADED &&
+        !this.chain.forkChoice.hasBlockHex(res.err.type.parentRoot)
+      ) {
+        this.onUnknownBlockRoot({rootHex: res.err.type.parentRoot, source: BlockInputSource.byRoot});
+      }
     }
   }
 

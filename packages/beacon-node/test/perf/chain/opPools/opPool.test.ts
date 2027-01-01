@@ -81,11 +81,10 @@ function fillAttesterSlashing(pool: OpPool, state: CachedBeaconStateAltair, coun
       attestation1: ssz.phase0.IndexedAttestationBigint.fromJson(ssz.phase0.IndexedAttestation.toJson(attestation)),
       attestation2: ssz.phase0.IndexedAttestationBigint.fromJson(ssz.phase0.IndexedAttestation.toJson(attestation)),
     };
-    pool.insertAttesterSlashing(
-      ForkName.phase0,
-      slashing,
-      getAttesterSlashingSignatureDomains(config, state.slot, slashing)
-    );
+    pool.insertAttesterSlashing(ForkName.phase0, slashing, {
+      domains: getAttesterSlashingSignatureDomains(config, state.slot, slashing),
+      xmssPubkeys: null,
+    });
   }
 
   return pool;
@@ -101,7 +100,10 @@ function fillProposerSlashing(pool: OpPool, state: CachedBeaconStateAltair, coun
         ssz.phase0.SignedBeaconBlockHeader.toJson(blockHeader)
       ),
     };
-    pool.insertProposerSlashing(slashing, getProposerSlashingSignatureDomain(config, state.slot, slashing));
+    pool.insertProposerSlashing(slashing, {
+      domains: [getProposerSlashingSignatureDomain(config, state.slot, slashing)],
+      xmssPubkeys: null,
+    });
   }
 
   return pool;

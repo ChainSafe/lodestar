@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from "vitest";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName, XMSS_PUBKEY_SIZE} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH, XMSS_PUBKEY_SIZE} from "@lodestar/params";
 import {interopSecretKey} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
@@ -152,7 +152,7 @@ describe("gossip SSZ rejection", () => {
 describe("unknown parent gossip block", () => {
   const propagationSource = "16Uiu2HAmUnknownParentPeer";
 
-  function setup(config: BeaconConfig) {
+  function setup(config: BeaconConfig, currentSlot = 1) {
     const reportPeer = vi.fn();
     const onFatalPeer = vi.fn();
     const bls = new BlsSingleThreadVerifier({metrics: null});
@@ -163,7 +163,7 @@ describe("unknown parent gossip block", () => {
     const chain = {
       config,
       opts: {},
-      clock: new ClockStopped(1),
+      clock: new ClockStopped(currentSlot),
       forkChoice: {
         getFinalizedCheckpoint: () => ({epoch: 0}),
         getBlockHexDefaultStatus: () => null,
@@ -235,15 +235,15 @@ describe("unknown parent gossip block", () => {
         FULU_FORK_EPOCH: 0,
         GLOAS_FORK_EPOCH: 0,
         HEZE_FORK_EPOCH: 0,
-        IZAR_FORK_EPOCH: 0,
+        IZAR_FORK_EPOCH: 1,
       },
       new Uint8Array(32)
     );
-    const {validate, reportPeer, onFatalPeer, onUnknownParent} = setup(config);
+    const {validate, reportPeer, onFatalPeer, onUnknownParent} = setup(config, SLOTS_PER_EPOCH);
     const proposerIndex = pubkeyCache.size;
     pubkeyCache.append(proposerIndex, interopSecretKey(proposerIndex).toPublicKey().toBytes());
     const signedBlock = ssz.izar.SignedBeaconBlock.defaultValue();
-    signedBlock.message.slot = 1;
+    signedBlock.message.slot = SLOTS_PER_EPOCH;
     signedBlock.message.proposerIndex = proposerIndex;
 
     const data = ssz.izar.SignedBeaconBlock.serialize(signedBlock);

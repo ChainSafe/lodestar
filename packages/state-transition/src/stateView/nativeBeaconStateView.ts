@@ -12,6 +12,7 @@ import {
   isForkPostIzar,
 } from "@lodestar/params";
 import {
+  BLSPubkey,
   BeaconBlock,
   BeaconState,
   BlindedBeaconBlock,
@@ -478,6 +479,10 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
 
   getValidatorsByStatus(statuses: Set<string>, currentEpoch: Epoch): phase0.Validator[] {
     return this.binding.getValidatorsByStatus(statuses, currentEpoch).map(toDepositFormValidator);
+  }
+
+  getValidatorIndex(pubkey: BLSPubkey): ValidatorIndex | null {
+    return this.binding.getValidatorIndex(pubkey) ?? null;
   }
 
   get validatorCount(): number {

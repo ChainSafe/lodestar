@@ -2273,7 +2273,7 @@ export function getValidatorApi(
 
       const filteredRegistrations = registrations.filter((registration) => {
         const {pubkey} = registration.message;
-        const resp = getStateValidatorIndex(pubkey, headState, chain.pubkeyCache);
+        const resp = getStateValidatorIndex(pubkey, headState);
         if (!resp.valid) return false;
 
         const {validatorIndex} = resp;

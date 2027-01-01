@@ -30,13 +30,14 @@ import {
   getExecutionPayloadEnvelopeSigningRoot,
   getPayloadAttestationDataSigningRoot,
 } from "@lodestar/state-transition";
-import {Epoch, Root, RootHex, Slot, ValidatorIndex, izar, phase0, ssz} from "@lodestar/types";
+import {Epoch, Root, RootHex, Slot, ValidatorIndex, heze, izar, phase0, ssz} from "@lodestar/types";
 import {LodestarError, fromHex, toRootHex} from "@lodestar/utils";
 import {verifyExecutionPayloadEnvelopeSignature} from "../../../../src/chain/blocks/verifyExecutionPayloadEnvelope.js";
 import {IBlsVerifier} from "../../../../src/chain/bls/index.js";
 import {BeaconChain} from "../../../../src/chain/chain.js";
 import {AttestationErrorCode} from "../../../../src/chain/errors/attestationError.js";
 import {AttesterSlashingErrorCode} from "../../../../src/chain/errors/attesterSlashingError.js";
+import {GossipAction} from "../../../../src/chain/errors/gossipValidation.js";
 import {PayloadAttestationErrorCode} from "../../../../src/chain/errors/payloadAttestation.js";
 import {ProposerSlashingErrorCode} from "../../../../src/chain/errors/proposerSlashingError.js";
 import {IBeaconChain} from "../../../../src/chain/index.js";
@@ -353,6 +354,7 @@ describe("izar gossip validation", () => {
           getBlockDefaultStatus: (root: Root) =>
             toRootHex(root) === lastBlockBeforePreviousEpoch.blockRoot ? lastBlockBeforePreviousEpoch : null,
           getHead: () => lastBlockBeforeUpgrade,
+          getFinalizedCheckpoint: () => ({epoch: 0}),
         } as Partial<IForkChoice> as IForkChoice,
         seenAttesters: new SeenAttesters(),
         seenAttestationDatas: new SeenAttestationDatas(null, 0, 0),
@@ -442,14 +444,15 @@ describe("izar gossip validation", () => {
 
   describe("attester_slashing", () => {
     const slot = computeStartSlotAtEpoch(3);
-    const config = getIzarConfig();
+    const config = getIzarConfig(3);
 
-    function getChain(cache = pubkeyCache): IBeaconChain {
+    function getChain(cache = pubkeyCache, finalizedEpoch = 3): IBeaconChain {
       return {
         config,
         opts: defaultChainOptions,
         clock: new ClockStatic(slot),
         pubkeyCache: cache,
+        forkChoice: {getFinalizedCheckpoint: () => ({epoch: finalizedEpoch})} as Partial<IForkChoice> as IForkChoice,
         opPool: {hasSeenAttesterSlashing: () => false} as Partial<OpPool> as OpPool,
         getHeadState: () =>
           ({
@@ -475,13 +478,13 @@ describe("izar gossip validation", () => {
     }
 
     it("accepts a slashing with a leanXMSS signature of each attester", async () => {
-      await expect(validateGossipAttesterSlashing(getChain(), await getSlashing())).resolves.toHaveLength(2);
+      await expect(validateGossipAttesterSlashing(getChain(), await getSlashing())).resolves.toBeDefined();
     });
 
     it("verifies each attester with its key in the head state, not the cached one", async () => {
       await expect(
         validateGossipAttesterSlashing(getChain(swappedPubkeyCache), await getSlashing())
-      ).resolves.toHaveLength(2);
+      ).resolves.toBeDefined();
     });
 
     it("rejects a slashing without one signature for each attester", async () => {
@@ -501,17 +504,27 @@ describe("izar gossip validation", () => {
         AttesterSlashingErrorCode.INVALID_SIGNATURE
       );
     });
+
+    it("ignores a slashing with an invalid signature until the fork epoch is finalized", async () => {
+      const slashing = await getSlashing();
+      slashing.attestation1.signature.reverse();
+      await expect(validateGossipAttesterSlashing(getChain(pubkeyCache, 2), slashing)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: AttesterSlashingErrorCode.INVALID_SIGNATURE},
+      });
+    });
   });
 
   describe("proposer_slashing", () => {
     const slot = computeStartSlotAtEpoch(3);
-    const config = getIzarConfig();
+    const config = getIzarConfig(3);
 
-    function getChain(cache = pubkeyCache): IBeaconChain {
+    function getChain(cache = pubkeyCache, finalizedEpoch = 3): IBeaconChain {
       return {
         config,
         clock: new ClockStatic(slot),
         pubkeyCache: cache,
+        forkChoice: {getFinalizedCheckpoint: () => ({epoch: finalizedEpoch})} as Partial<IForkChoice> as IForkChoice,
         opPool: {hasSeenProposerSlashing: () => false} as Partial<OpPool> as OpPool,
         getHeadState: () =>
           ({
@@ -554,6 +567,16 @@ describe("izar gossip validation", () => {
         validateGossipProposerSlashing(getChain(), slashing),
         ProposerSlashingErrorCode.INVALID_SIGNATURE
       );
+    });
+
+    it("ignores a header signed by another key until the fork epoch is finalized", async () => {
+      const slashing = await getSlashing();
+      slashing.signedHeader2.message.proposerIndex = 11;
+      slashing.signedHeader1.message.proposerIndex = 11;
+      await expect(validateGossipProposerSlashing(getChain(pubkeyCache, 2), slashing)).rejects.toMatchObject({
+        action: GossipAction.IGNORE,
+        type: {code: ProposerSlashingErrorCode.INVALID_SIGNATURE},
+      });
     });
   });
 
@@ -650,6 +673,23 @@ describe("izar gossip validation", () => {
         await verifyExecutionPayloadEnvelopeSignature(config, getState(publicKey), built, 11, bls, pubkeyCache)
       ).toBe(true);
       expect(await verifyExecutionPayloadEnvelopeSignature(config, state, built, 10, bls, pubkeyCache)).toBe(false);
+    });
+
+    it("does not check the BLS signature of the last payload before izar against an izar anchor state", async () => {
+      const izarForkConfig = getIzarConfig(1);
+      const izarSlot = computeStartSlotAtEpoch(1);
+      const state = getState(new Uint8Array(XMSS_PUBKEY_SIZE));
+      const verify = (
+        envelope: heze.SignedExecutionPayloadEnvelope | izar.SignedExecutionPayloadEnvelope,
+        slotNumber: number
+      ): Promise<boolean> => {
+        envelope.message.builderIndex = BUILDER_INDEX_SELF_BUILD;
+        envelope.message.payload.slotNumber = slotNumber;
+        return verifyExecutionPayloadEnvelopeSignature(izarForkConfig, state, envelope, 10, bls, pubkeyCache);
+      };
+
+      expect(await verify(ssz.heze.SignedExecutionPayloadEnvelope.defaultValue(), izarSlot - 1)).toBe(true);
+      expect(await verify(ssz.izar.SignedExecutionPayloadEnvelope.defaultValue(), izarSlot)).toBe(false);
     });
   });
 });
