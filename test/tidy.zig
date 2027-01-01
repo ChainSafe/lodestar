@@ -63,6 +63,8 @@ const unimported_file_allowlist = [_][]const u8{
     // Narrow roots for running one subtree's tests without compiling the rest.
     "src/state_transition/block_test_root.zig",
     "src/state_transition/utils_test_root.zig",
+    // The Wasm and native replay builds use this module root in configureVerification.
+    "src/state_transition/verify_root.zig",
 };
 
 /// Rule scoping.

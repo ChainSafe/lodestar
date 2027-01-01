@@ -472,7 +472,7 @@ pub fn isHeadWeak(store: *Store, block: BlockIndex) !bool {
         defer unknown.deinit(store.allocator);
         for (members.items) |member| {
             if (!store.isEquivocating(member)) continue;
-            const increment = if (member < increments.len) increments[member] else 0;
+            const increment = if (member < increments.len) increments[@intCast(member)] else 0;
             if (increment == 0) {
                 try unknown.append(store.allocator, member);
             } else {

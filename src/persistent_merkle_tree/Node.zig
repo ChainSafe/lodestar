@@ -56,8 +56,7 @@ pub const Error = error{
 
 /// Maximum reference count an in-use node may hold.
 ///
-/// `State` packs ref_count into 28 bits, so the saturating sentinel is the
-/// largest 28-bit value.
+/// Incrementing this count returns `error.RefCountOverflow`.
 pub const max_ref_count: u32 = State.rc_mask;
 
 /// Variant tag exposed to callers. The encoded form lives inside `State`'s
@@ -115,6 +114,7 @@ pub const State = enum(u32) {
         return @backingInt(s) & rc_mask;
     }
 
+    /// Requires an in-use kind and `rc <= max_ref_count`. An allocated node can have zero references.
     pub inline fn initInUse(k: NodeKind, rc: u32) State {
         std.debug.assert(k != .free);
         std.debug.assert(rc <= rc_mask);
@@ -122,7 +122,7 @@ pub const State = enum(u32) {
         return @fromBackingInt(enc | rc);
     }
 
-    /// Replaces the kind tag while preserving the ref count.
+    /// Replaces one in-use kind with another while preserving the ref count.
     pub inline fn setKind(s: *State, k: NodeKind) void {
         std.debug.assert(!s.isFree());
         std.debug.assert(k != .free);
@@ -130,6 +130,7 @@ pub const State = enum(u32) {
         s.* = @fromBackingInt((@backingInt(s.*) & rc_mask) | enc);
     }
 
+    /// Requires an in-use state. Returns the new count or leaves every bit unchanged on overflow.
     pub inline fn incRefCount(s: *State) Error!u32 {
         std.debug.assert(!s.isFree());
         const rc = s.refCount();
@@ -138,6 +139,7 @@ pub const State = enum(u32) {
         return rc + 1;
     }
 
+    /// Requires an in-use state. Returns the new count, saturating at zero. Only the pool frees nodes.
     pub inline fn decRefCount(s: *State) u32 {
         std.debug.assert(!s.isFree());
         const rc = s.refCount();
@@ -198,7 +200,7 @@ inline fn unpackRight(p: u64) Id {
 
 /// Reinterpret a `payload` as a heap pointer (chunked_leaf / container_struct).
 inline fn payloadAsPtr(p: u64) *anyopaque {
-    return @ptrFromInt(p);
+    return @ptrFromInt(@as(usize, @intCast(p)));
 }
 
 /// Encode a heap pointer as a `payload` value.
@@ -279,7 +281,7 @@ pub const Pool = struct {
     pub const InitOptions = struct {
         page_allocator: Allocator = std.heap.page_allocator,
         // Pure-Zig default keeps the pool libc-free; hot paths pin c_allocator.
-        allocator: Allocator = std.heap.smp_allocator,
+        allocator: Allocator = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator,
         /// Usable user slots. The zero-hash sentinels are allocated in addition.
         pool_size: u32,
     };
@@ -446,6 +448,9 @@ pub const Pool = struct {
         return self.createLeaf(&hash);
     }
 
+    /// Both children must be live. The new branch owns one reference per
+    /// non-zero child edge, including two for an alias. Failure leaves both
+    /// children as they were, even when their initial count was zero.
     pub fn createBranch(self: *Pool, left_id: Id, right_id: Id) Error!Id {
         std.debug.assert(@backingInt(left_id) < self.nodes.len);
         std.debug.assert(@backingInt(right_id) < self.nodes.len);
@@ -689,9 +694,9 @@ pub const Pool = struct {
         }
     }
 
-    /// Rebinds nodes in the pool.
-    ///
-    /// It is assumed that `out` nodes have been freshly allocated and are not referenced elsewhere.
+    /// Bind freshly allocated, unreferenced slots to live children. On error the
+    /// failing pair retains its original counts. Earlier pairs remain bound until
+    /// the caller frees `out`.
     pub fn rebind(self: *Pool, out: []Id, left_ids: []Id, right_ids: []Id) Error!void {
         std.debug.assert(out.len == left_ids.len);
         std.debug.assert(out.len == right_ids.len);
@@ -704,18 +709,13 @@ pub const Pool = struct {
             const idx = @backingInt(out[i]);
             std.debug.assert(idx < self.nodes.len);
 
-            // Acquire both child refs BEFORE writing parent metadata. If
-            // `refUnsafe(right)` fails we mustn't leave the parent slot in
-            // `.branch` pointing at a child whose rc was never incremented;
-            // a later `unref(parent)` would then recursively dec the
-            // un-ref'd child. Note: parent's own rc is preserved — an
-            // earlier iteration may have already ref'd this slot (when
-            // out[i] is the child of an earlier out[j]).
+            // Publish only after both acquisitions. A fresh left child with
+            // no other references still belongs to the caller on failure.
             try self.refUnsafe(left_ids[i]);
-            errdefer self.unref(left_ids[i]);
+            errdefer self.unrefUnsafe(left_ids[i]);
             try self.refUnsafe(right_ids[i]);
-            errdefer self.unref(right_ids[i]);
 
+            // An earlier pair may already reference this parent.
             state_col[idx].setKind(.branch);
             payload_col[idx] = packChildren(left_ids[i], right_ids[i]);
             root_col[idx] = lazy_sentinel;
@@ -1203,6 +1203,9 @@ pub const Id = enum(u32) {
         );
     }
 
+    /// Path-copy a single update. On error the caller retains `node_id`,
+    /// including a fresh replacement with no references. Updating the root
+    /// itself returns `node_id` directly without taking a reference.
     pub fn setNode(root_node: Id, pool: *Pool, gindex: Gindex, node_id: Id) Error!Id {
         if (@backingInt(gindex) <= 1) {
             return node_id;
@@ -1283,6 +1286,7 @@ pub const Id = enum(u32) {
     /// Get multiple nodes in a single traversal.
     ///
     /// Stores `out.len` nodes at the specified `depth`, starting from `start_index`.
+    /// The output must be nonempty and the entire range must fit at that depth.
     pub fn getNodesAtDepth(root_node: Id, pool: *Pool, depth: Depth, start_index: usize, out: []Id) Error!void {
         std.debug.assert(out.len > 0);
 
@@ -1305,7 +1309,7 @@ pub const Id = enum(u32) {
         // For each index specified
         for (0..out.len) |i| {
             // Calculate the gindex bits for the current index
-            const index = start_index + i;
+            const index = @as(TraversalIndex, start_index) + i;
             const gindex: Gindex = @fromBackingInt(@as(Gindex.Uint, @intCast(@backingInt(base_gindex) | index)));
             const d = path_len - diffi;
 
@@ -1337,7 +1341,7 @@ pub const Id = enum(u32) {
             diffi = if (i == out.len - 1)
                 depth
             else
-                @intCast(@bitSizeOf(Gindex) - @clz(index ^ index + 1));
+                levelsToCommonAncestor(index, index + 1);
 
             // Navigate upwards depth diff times
             node_id = parents_buf[path_len - diffi];
@@ -1345,7 +1349,7 @@ pub const Id = enum(u32) {
     }
 
     /// Set multiple nodes in batch, editing and traversing nodes strictly once.
-    /// - indexes MUST be sorted in ascending order beforehand.
+    /// - Indices must be strictly increasing.
     /// - All indexes must be at the exact same depth.
     /// - Depth must be > 0, if 0 just replace the root node.
     /// - On error, inputs with refcount 0 may be freed; ref them to keep them.
@@ -1412,7 +1416,7 @@ pub const Id = enum(u32) {
                 // 0 because there is no next index, it also means node_id is now the new root
                 0
             else
-                path_len - @as(Depth, @intCast(@bitSizeOf(usize) - @clz(index ^ indices[i + 1])));
+                path_len - levelsToCommonAncestor(index, indices[i + 1]);
 
             try pool.alloc(path_parents[next_d_offset..path_len]);
             errdefer pool.free(path_parents[next_d_offset..path_len]);
@@ -1608,7 +1612,8 @@ pub const Id = enum(u32) {
     }
 
     /// Set multiple nodes in batch, editing and traversing nodes strictly once.
-    /// - gindexes MUST be sorted in ascending order beforehand.
+    /// - Generalized indices must be strictly increasing and at the same depth.
+    ///   Use `setNodesGrouped` for different depths.
     /// - On error, inputs with refcount 0 may be freed; ref them to keep them.
     pub fn setNodes(root_node: Id, pool: *Pool, gindices: []const Gindex, nodes_in: []Id) Error!Id {
         std.debug.assert(nodes_in.len == gindices.len);
@@ -1663,7 +1668,7 @@ pub const Id = enum(u32) {
                 // 0 because there is no next gindex, it also means node_id is now the new root
                 0
             else
-                path_len - @as(Depth, @intCast(@bitSizeOf(usize) - @clz(@backingInt(gindex) ^ @backingInt(gindices[i + 1]))));
+                path_len - levelsToCommonAncestor(@backingInt(gindex), @backingInt(gindices[i + 1]));
 
             try pool.alloc(path_parents_buf[next_d_offset..path_len]);
             errdefer pool.free(path_parents_buf[next_d_offset..path_len]);
@@ -1795,6 +1800,15 @@ pub const Id = enum(u32) {
     }
 };
 
+// A short read on a sparse tree can advance beyond maxInt(usize).
+const TraversalIndex = if (@bitSizeOf(Gindex.Uint) > @bitSizeOf(usize)) Gindex.Uint else usize;
+
+/// For two paths at the same depth, the highest differing bit determines
+/// how far to climb. Use the width of the operands for both counts.
+inline fn levelsToCommonAncestor(a: anytype, b: @TypeOf(a)) Depth {
+    return @intCast(@bitSizeOf(@TypeOf(a)) - @clz(a ^ b));
+}
+
 fn fillCountAtLevel(contents_count: usize, level: Depth) usize {
     var count = contents_count;
     for (0..level) |_| {
@@ -1886,7 +1900,7 @@ pub const DepthIterator = struct {
     parents_buf: [max_depth]Id,
     diffi: Depth,
     base_gindex: Gindex,
-    index: usize,
+    index: TraversalIndex,
 
     /// Initialize a depth iterator starting from `start_index` at the specified `depth`.
     ///
@@ -1902,6 +1916,7 @@ pub const DepthIterator = struct {
         };
     }
 
+    /// Returns error.InvalidLength after the last node at the requested depth.
     pub fn next(self: *DepthIterator) Error!Id {
         const path_len = self.base_gindex.pathLen();
         // Depth 0: only the root exists; yield once then finish.
@@ -1953,8 +1968,7 @@ pub const DepthIterator = struct {
             return out_id;
         }
 
-        // Same "depth diff" computation as getNodesAtDepth (underflow-safe: only used when there is a next index).
-        self.diffi = @intCast(@bitSizeOf(Gindex) - @clz(index ^ (index + 1)));
+        self.diffi = levelsToCommonAncestor(index, self.index);
         self.node_id = self.parents_buf[path_len - self.diffi];
 
         return out_id;
@@ -2080,4 +2094,6 @@ pub const SubtreeBuilder = struct {
 
 test {
     _ = @import("node_test.zig");
+    try std.testing.expectEqual(1, levelsToCommonAncestor(@as(u32, 4), 5));
+    try std.testing.expectEqual(1, levelsToCommonAncestor(@as(u64, 4), 5));
 }

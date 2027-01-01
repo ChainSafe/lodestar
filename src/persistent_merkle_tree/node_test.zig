@@ -431,6 +431,23 @@ test "setNodesAtDepth - early-iteration error frees cleanly without leaking or c
     try std.testing.expectEqual(new_leaf, try new_root.getNode(p, Gindex.fromDepth(1, 0)));
 }
 
+test "setNodeAtDepth - sibling overflow keeps a fresh replacement allocated" {
+    var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 4 });
+    defer pool.deinit();
+
+    const sibling = try pool.createLeafFromUint(1);
+    const root = try pool.createBranch(@fromBackingInt(0), sibling);
+    defer pool.unref(root);
+    const replacement = try pool.createLeafFromUint(2);
+    defer pool.unref(replacement);
+
+    const state = &pool.nodes.items(.state)[@backingInt(sibling)];
+    state.* = Node.State.initInUse(.leaf, Node.max_ref_count);
+    defer state.* = Node.State.initInUse(.leaf, 1);
+    try std.testing.expectError(error.RefCountOverflow, root.setNodeAtDepth(&pool, 1, 0, replacement));
+    try std.testing.expectEqual(Node.State.initInUse(.leaf, 0), replacement.getState(&pool));
+}
+
 // A later-index failure makes rollback double-unref the spine onto already-freed slots.
 test "setNodesAtDepth - later pool exhaustion rolls back without panicking on a freed slot" {
     var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 16 });
@@ -810,6 +827,27 @@ fn treeZeroAfterIndexNaive(
     }
 
     return try Node.fillWithContents(pool, contents, depth);
+}
+
+test "depth reads advance past the last u32 index without wrapping" {
+    var pool = try Node.Pool.init(.{ .page_allocator = std.testing.allocator, .allocator = std.testing.allocator, .pool_size = 34 });
+    defer pool.deinit();
+    const start = std.math.maxInt(u32);
+    const zero: Node.Id = @fromBackingInt(0);
+    var last = Node.DepthIterator.init(&pool, @fromBackingInt(32), 32, start);
+    try std.testing.expectEqual(zero, try last.next());
+    try std.testing.expectError(error.InvalidLength, last.next());
+
+    const empty: Node.Id = @fromBackingInt(33);
+    const value = try pool.createLeafFromUint(17);
+    const root = try empty.setNode(&pool, Gindex.fromUint(3 << 32), value);
+    defer pool.unref(root);
+    var it = Node.DepthIterator.init(&pool, root, 33, start);
+    try std.testing.expectEqual(zero, try it.next());
+    try std.testing.expectEqual(value, try it.next());
+    var out: [2]Node.Id = undefined;
+    try root.getNodesAtDepth(&pool, 33, start, &out);
+    try std.testing.expectEqualSlices(Node.Id, &.{ zero, value }, &out);
 }
 
 test "DepthIterator matches getNodesAtDepth" {

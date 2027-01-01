@@ -59,6 +59,7 @@
       "**/configs/**/*.ts",
       "vitest.config.ts",
       "scripts/release/publish.mjs",
+      "scripts/verify/**/*.mjs",
       "**/*.md",
       "**/*.yml",
       "**/*.yaml",
@@ -247,6 +248,15 @@
     }
   },
   "overrides": [
+    {
+      "includes": ["scripts/verify/**/*.mjs"],
+      "linter": {
+        "rules": {
+          "correctness": { "useImportExtensions": { "level": "error", "options": { "forceJsExtensions": false } } },
+          "suspicious": { "noConsole": "off" }
+        }
+      }
+    },
     {
       "includes": ["**/packages/**/test/**", "configs/**", "vitest.config.ts", "scripts/**"],
       "linter": {

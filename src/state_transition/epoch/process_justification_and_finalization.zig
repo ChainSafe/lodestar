@@ -9,6 +9,7 @@ const EpochTransitionCache = @import("../cache/epoch_transition_cache.zig").Epoc
 const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const SLOTS_PER_EPOCH = @import("preset").preset.SLOTS_PER_EPOCH;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
+const finality = @import("finality.zig");
 const getBlockRoot = @import("../utils/block_root.zig").getBlockRoot;
 
 /// Update justified and finalized checkpoints depending on network participation.
@@ -74,71 +75,30 @@ pub fn computeJustificationAndFinalization(
     const current_epoch = computeEpochAtSlot(try state.slot());
     const previous_epoch = if (current_epoch == GENESIS_EPOCH) GENESIS_EPOCH else current_epoch - 1;
 
-    var old_previous_justified_checkpoint: types.phase0.Checkpoint.Type = undefined;
-    try state.previousJustifiedCheckpoint(&old_previous_justified_checkpoint);
-    var old_current_justified_checkpoint: types.phase0.Checkpoint.Type = undefined;
-    try state.currentJustifiedCheckpoint(&old_current_justified_checkpoint);
-    var finalized_checkpoint: types.phase0.Checkpoint.Type = undefined;
-    try state.finalizedCheckpoint(&finalized_checkpoint);
-
-    const old_previous_justified_checkpoint_epoch = old_previous_justified_checkpoint.epoch;
-    const old_current_justified_checkpoint_epoch = old_current_justified_checkpoint.epoch;
-
-    // Process justifications
-    var current_justified_checkpoint = old_current_justified_checkpoint;
+    var previous: Checkpoint = undefined;
+    try state.previousJustifiedCheckpoint(&previous);
+    var current: Checkpoint = undefined;
+    try state.currentJustifiedCheckpoint(&current);
+    var finalized: Checkpoint = undefined;
+    try state.finalizedCheckpoint(&finalized);
     var justification_bits = try state.justificationBitsReadonly();
     var bits: [types.phase0.JustificationBits.length]bool = undefined;
     try justification_bits.toBoolArrayInto(&bits);
 
-    // Rotate bits
-    var idx: usize = bits.len - 1;
-    while (idx > 0) : (idx -= 1) {
-        bits[idx] = bits[idx - 1];
-    }
-    bits[0] = false;
-
-    if (previous_epoch_target_balance * 3 >= total_active_balance * 2) {
-        const new_current_justified_checkpoint = Checkpoint{
-            .epoch = previous_epoch,
-            .root = (try getBlockRoot(fork, state, previous_epoch, diag)).*,
-        };
-        current_justified_checkpoint = new_current_justified_checkpoint;
-        bits[1] = true;
-    }
-
-    if (current_epoch_target_balance * 3 >= total_active_balance * 2) {
-        const new_current_justified_checkpoint = Checkpoint{
-            .epoch = current_epoch,
-            .root = (try getBlockRoot(fork, state, current_epoch, diag)).*,
-        };
-        current_justified_checkpoint = new_current_justified_checkpoint;
-        bits[0] = true;
-    }
-
+    const previous_target = if (finality.hasSupermajority(previous_epoch_target_balance, total_active_balance)) Checkpoint{
+        .epoch = previous_epoch,
+        .root = (try getBlockRoot(fork, state, previous_epoch, diag)).*,
+    } else null;
+    const current_target = if (finality.hasSupermajority(current_epoch_target_balance, total_active_balance)) Checkpoint{
+        .epoch = current_epoch,
+        .root = (try getBlockRoot(fork, state, current_epoch, diag)).*,
+    } else null;
+    const justified = finality.justify(&bits, current, previous_target, current_target);
     const new_justification_bits = try JustificationBits.fromBoolArray(bits);
-
-    // Process finalizations
-    // The 2nd/3rd/4th most recent epochs are all justified, the 2nd using the 4th as source
-    if (bits[1] and bits[2] and bits[3] and old_previous_justified_checkpoint_epoch + 3 == current_epoch) {
-        finalized_checkpoint = old_previous_justified_checkpoint;
-    }
-    // The 2nd/3rd most recent epochs are both justified, the 2nd using the 3rd as source
-    if (bits[1] and bits[2] and old_previous_justified_checkpoint_epoch + 2 == current_epoch) {
-        finalized_checkpoint = old_previous_justified_checkpoint;
-    }
-    // The 1st/2nd/3rd most recent epochs are all justified, the 1st using the 3rd as source
-    if (bits[0] and bits[1] and bits[2] and old_current_justified_checkpoint_epoch + 2 == current_epoch) {
-        finalized_checkpoint = old_current_justified_checkpoint;
-    }
-    // The 1st/2nd most recent epochs are both justified, the 1st using the 2nd as source
-    if (bits[0] and bits[1] and old_current_justified_checkpoint_epoch + 1 == current_epoch) {
-        finalized_checkpoint = old_current_justified_checkpoint;
-    }
-
     return .{
-        .previous_justified_checkpoint = old_current_justified_checkpoint,
-        .current_justified_checkpoint = current_justified_checkpoint,
-        .finalized_checkpoint = finalized_checkpoint,
+        .previous_justified_checkpoint = current,
+        .current_justified_checkpoint = justified,
+        .finalized_checkpoint = finality.finalize(current_epoch, bits, previous, current, finalized),
         .justification_bits = new_justification_bits,
     };
 }

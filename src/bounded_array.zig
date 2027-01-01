@@ -68,6 +68,7 @@ pub fn BoundedArray(comptime T: type, comptime capacity_: u32) type {
             return self.buffer[self.count];
         }
 
+        /// Requires a live index (`i < count`). Preserves the order of the remaining elements.
         pub fn orderedRemove(self: *Self, i: u32) void {
             std.debug.assert(i < self.count);
             var j: u32 = i;
