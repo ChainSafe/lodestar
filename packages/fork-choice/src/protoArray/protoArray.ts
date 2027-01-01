@@ -147,7 +147,7 @@ export class ProtoArray {
     this.finalizedRoot = finalizedRoot;
   }
 
-  static initialize(block: Omit<ProtoBlock, "targetRoot">, currentSlot: Slot): ProtoArray {
+  static initialize(block: ProtoBlock, currentSlot: Slot): ProtoArray {
     const protoArray = new ProtoArray({
       pruneThreshold: DEFAULT_PRUNE_THRESHOLD,
       justifiedEpoch: block.justifiedEpoch,
@@ -155,15 +155,7 @@ export class ProtoArray {
       finalizedEpoch: block.finalizedEpoch,
       finalizedRoot: block.finalizedRoot,
     });
-    protoArray.onBlock(
-      {
-        ...block,
-        // We are using the blockROot as the targetRoot, since it always lies on an epoch boundary
-        targetRoot: block.blockRoot,
-      } as ProtoBlock,
-      currentSlot,
-      null
-    );
+    protoArray.onBlock(block, currentSlot, null);
 
     return protoArray;
   }

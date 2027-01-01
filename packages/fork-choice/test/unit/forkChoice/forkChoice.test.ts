@@ -36,6 +36,7 @@ describe("Forkchoice", () => {
         stateRoot: getStateRoot(genesisSlot),
         parentRoot,
         blockRoot: finalizedRoot,
+        targetRoot: finalizedRoot,
 
         justifiedEpoch: genesisEpoch,
         justifiedRoot: genesisRoot,
@@ -53,7 +54,7 @@ describe("Forkchoice", () => {
         importedTimely: false,
         ptcTimeliness: false,
         proposerIndex: 0,
-      } as Omit<ProtoBlock, "targetRoot">,
+      } as ProtoBlock,
       genesisSlot
     );
   });

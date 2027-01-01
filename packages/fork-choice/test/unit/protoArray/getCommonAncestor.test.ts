@@ -31,6 +31,7 @@ describe("getCommonAncestor", () => {
       stateRoot: "-",
       parentRoot: "-",
       blockRoot: "0",
+      targetRoot: "0",
 
       justifiedEpoch: 0,
       justifiedRoot: "-",

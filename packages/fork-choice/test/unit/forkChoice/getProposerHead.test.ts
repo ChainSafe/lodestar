@@ -41,11 +41,12 @@ describe("Forkchoice / GetProposerHead", () => {
 
   let protoArr: ProtoArray;
 
-  const genesisBlock: Omit<ProtoBlock, "targetRoot"> = {
+  const genesisBlock: ProtoBlock = {
     slot: genesisSlot,
     stateRoot: getStateRoot(genesisSlot),
     parentRoot: toHex(Buffer.alloc(32, 0xff)),
     blockRoot: getBlockRoot(genesisSlot),
+    targetRoot: getBlockRoot(genesisSlot),
 
     justifiedEpoch: genesisEpoch,
     justifiedRoot: genesisRoot,

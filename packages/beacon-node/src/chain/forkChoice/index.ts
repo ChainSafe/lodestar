@@ -158,6 +158,7 @@ export function initializeForkChoiceFromFinalizedState(
         parentRoot: toRootHex(blockHeader.parentRoot),
         stateRoot: toRootHex(blockHeader.stateRoot),
         blockRoot: toRootHex(checkpoint.root),
+        targetRoot: getBlockTargetRoot(state, blockHeader.slot, toRootHex(checkpoint.root)),
         timeliness: true, // Optimistically assume is timely
         ptcTimeliness: true, // Spec: block_timeliness for anchor = [True, True]
         importedTimely: true, // Optimistically assume is timely
@@ -294,7 +295,7 @@ export function initializeNativeForkChoice(
     parentRoot: toRootHex(blockHeader.parentRoot),
     stateRoot: toRootHex(blockHeader.stateRoot),
     blockRoot: anchorRoot,
-    targetRoot: anchorRoot,
+    targetRoot: getBlockTargetRoot(state, blockHeader.slot, anchorRoot),
     timeliness: true,
     ptcTimeliness: true,
     importedTimely: true,
@@ -349,7 +350,7 @@ export function initializeNativeForkChoice(
         blockRoot,
         parentRoot,
         stateRoot: ZERO_HASH_HEX,
-        targetRoot: getAncestorTargetRoot(state, slot, blockRoot),
+        targetRoot: getBlockTargetRoot(state, slot, blockRoot),
         timeliness: false,
         ptcTimeliness: false,
         importedTimely: false,
@@ -448,7 +449,7 @@ export function initializeForkChoiceFromUnfinalizedState(
     parentRoot: toRootHex(blockHeader.parentRoot),
     stateRoot: toRootHex(blockHeader.stateRoot),
     blockRoot: headRoot,
-    targetRoot: headRoot,
+    targetRoot: getBlockTargetRoot(unfinalizedState, blockHeader.slot, headRoot),
     timeliness: true, // Optimistically assume is timely
     ptcTimeliness: true, // Spec: block_timeliness for anchor = [True, True]
     importedTimely: true, // Optimistically assume is timely
@@ -500,8 +501,7 @@ export function initializeForkChoiceFromUnfinalizedState(
     // dummy data, we're not able to regen state before headBlock
     stateRoot: ZERO_HASH_HEX,
     blockRoot: toRootHex(finalizedCheckpoint.root),
-    // same to blockRoot
-    targetRoot: toRootHex(finalizedCheckpoint.root),
+    targetRoot: getBlockTargetRoot(unfinalizedState, anchorFinalizedBlock.slot, toRootHex(finalizedCheckpoint.root)),
   };
   const protoArray = ProtoArray.initialize(finalizedBlock, currentSlot);
 
@@ -533,7 +533,7 @@ export function initializeForkChoiceFromUnfinalizedState(
         // dummy data, we're not able to regen state before headBlock
         stateRoot: ZERO_HASH_HEX,
         blockRoot,
-        targetRoot: getAncestorTargetRoot(unfinalizedState, slot, blockRoot),
+        targetRoot: getBlockTargetRoot(unfinalizedState, slot, blockRoot),
       },
       currentSlot,
       null
@@ -597,7 +597,7 @@ function getFinalizedBlock(
 }
 
 /** A target slot outside the state's block roots falls back to the block itself */
-function getAncestorTargetRoot(state: IBeaconStateView, slot: Slot, blockRoot: RootHex): RootHex {
+function getBlockTargetRoot(state: IBeaconStateView, slot: Slot, blockRoot: RootHex): RootHex {
   const targetSlot = computeStartSlotAtEpoch(computeEpochAtSlot(slot));
   return targetSlot === slot || !isInBlockRoots(state, targetSlot)
     ? blockRoot

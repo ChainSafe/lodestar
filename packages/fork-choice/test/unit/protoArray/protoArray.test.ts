@@ -20,6 +20,7 @@ describe("ProtoArray", () => {
         stateRoot,
         parentRoot,
         blockRoot: finalizedRoot,
+        targetRoot: finalizedRoot,
 
         justifiedEpoch: genesisEpoch,
         justifiedRoot: stateRoot,
