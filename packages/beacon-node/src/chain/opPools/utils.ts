@@ -12,7 +12,10 @@ import {AttesterSlashing, Domain, Slot, capella, phase0} from "@lodestar/types";
 import {toHex} from "@lodestar/utils";
 import {AggregateFast, AggregateFastElectra} from "./attestationPool.js";
 
-/** From https://eips.ethereum.org/EIPS/eip-8560#activation-and-end */
+/**
+ * From https://eips.ethereum.org/EIPS/eip-8560, but without its end at Izar, see
+ * https://github.com/ethereum/consensus-specs/blob/v1.7.5/specs/izar/fork-choice.md#modified-on_block
+ */
 export function attesterSlashingsDisabledAtSlot(config: ChainForkConfig, slot: Slot): boolean {
   return computeEpochAtSlot(slot) >= config.ATTESTER_SLASHINGS_DISABLED_EPOCH;
 }
