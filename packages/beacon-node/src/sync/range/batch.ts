@@ -57,15 +57,6 @@ export type FailedAttempt = Attempt & {
   peerAttributable: boolean;
 };
 
-type TrackedRequest = {
-  /** only happen for the 1st batch in checkpoint sync */
-  parentPayload: boolean;
-  /**
-   * we always issue by_range before parent_payload, so we don't model this as null
-   */
-  byRangeColumns: Set<number>;
-};
-
 export type AwaitingDownloadState = {
   status: BatchStatus.AwaitingDownload;
   blocks: IBlockInput[];
@@ -84,7 +75,7 @@ export type BatchState =
   | {
       status: BatchStatus.Downloading;
       peer: PeerIdStr;
-      request: TrackedRequest;
+      downloadedItems: number;
       blocks: IBlockInput[];
       payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null;
     }
@@ -134,11 +125,18 @@ function formatColumnsReq(req: {startSlot: Slot; count: number; columns: number[
   return `startSlot=${req.startSlot},count=${req.count},cols=${prettyPrintIndices(req.columns)}`;
 }
 
-function getTrackedRequest({parentPayloadRequest, columnsRequest}: DownloadByRangeRequests): TrackedRequest {
-  return {
-    parentPayload: parentPayloadRequest != null,
-    byRangeColumns: new Set(parentPayloadRequest == null ? (columnsRequest?.columns ?? []) : []),
-  };
+function countDownloadedItems(blocks: IBlockInput[], payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null): number {
+  let count = blocks.length;
+  for (const block of blocks) {
+    if (isBlockInputColumns(block)) count += block.getSampledColumns().length;
+  }
+  if (payloadEnvelopes) {
+    for (const payload of payloadEnvelopes.values()) {
+      if (payload.hasPayloadEnvelope()) count++;
+      count += payload.getSampledColumns().length;
+    }
+  }
+  return count;
 }
 
 /**
@@ -162,8 +160,8 @@ export class Batch {
   requests: DownloadByRangeRequests;
   /** State of the batch. */
   state: BatchState = {status: BatchStatus.AwaitingDownload, blocks: [], payloadEnvelopes: null};
-  /** Peers that provided good data, with column coverage for by_range requests */
-  private readonly successfulDownloads = new Map<PeerIdStr, TrackedRequest>();
+  private readonly downloadsByPeer = new Map<PeerIdStr, {attempts: number; contributed: boolean}>();
+  private consecutiveEmptyDownloads = 0;
   /** The attempts that have been made and failed to send us this batch. */
   readonly failedProcessingAttempts: FailedAttempt[] = [];
   /** The attempts that have been made and failed because of execution malfunction. */
@@ -435,45 +433,17 @@ export class Batch {
   }
 
   /**
-   * How many failed processing/execution attempts each peer took part in, peer-attributable or not
+   * How many partial downloads and failed processing/execution attempts each peer took part in
    */
   getTriedPeerCounts(): Map<PeerIdStr, number> {
     const counts = new Map<PeerIdStr, number>();
+    for (const [peer, download] of this.downloadsByPeer) counts.set(peer, download.attempts);
     for (const attempt of [...this.failedProcessingAttempts, ...this.executionErrorAttempts]) {
       for (const peer of attempt.peers) {
         counts.set(peer, (counts.get(peer) ?? 0) + 1);
       }
     }
     return counts;
-  }
-
-  /**
-   * True only if the peer has already returned a successful response for the current request.
-   * A by_range success may update `this.requests` to parent_payload, and the same peer is then
-   * still eligible for the newly discovered parent payload data.
-   * For by_range, a peer that previously succeeded with a superset of requested columns is skipped.
-   */
-  hasPeerSucceededCurrentRequest(peer: PeerSyncMeta): boolean {
-    const successfulDownload = this.successfulDownloads.get(peer.peerId);
-    if (successfulDownload == null) return false;
-
-    const request = getTrackedRequest(this.getRequestsForPeer(peer));
-    if (request.parentPayload) return successfulDownload.parentPayload;
-
-    const requestByRangeColumns = request.byRangeColumns;
-
-    if (requestByRangeColumns.size === 0) {
-      // this means a download blocks/envelops by_range only
-      // don't do that again if we already did it
-      // see https://github.com/ChainSafe/lodestar/issues/9357
-      return true;
-    }
-
-    return [...requestByRangeColumns].every((column) => successfulDownload.byRangeColumns.has(column));
-  }
-
-  private getSuccessfulPeers(): PeerIdStr[] {
-    return Array.from(this.successfulDownloads.keys());
   }
 
   getMetadata(): BatchMetadata {
@@ -488,7 +458,7 @@ export class Batch {
       ...(blocksRequest && {blocksReq: formatRangeReq(blocksRequest)}),
       ...(columnsRequest && {columnsReq: formatColumnsReq(columnsRequest)}),
       ...(envelopesRequest && {envelopesReq: formatRangeReq(envelopesRequest)}),
-      downloadAttempts: this.failedDownloadAttempts.length,
+      downloadAttempts: this.failedDownloadAttempts.length + this.consecutiveEmptyDownloads,
       processingAttempts: this.failedProcessingAttempts.length,
       executionErrorAttempts: this.executionErrorAttempts.length,
       ...(this.failedDownloadAttempts.length > 0 && {
@@ -519,12 +489,11 @@ export class Batch {
       throw new BatchError(this.wrongStatusErrorType(BatchStatus.AwaitingDownload));
     }
 
-    const request = getTrackedRequest(this.getRequestsForPeer(peer));
-
     this.state = {
       status: BatchStatus.Downloading,
       peer: peer.peerId,
-      request,
+      // The download updates cached block and envelope inputs in place.
+      downloadedItems: countDownloadedItems(this.state.blocks, this.state.payloadEnvelopes),
       blocks: this.state.blocks,
       payloadEnvelopes: this.state.payloadEnvelopes,
     };
@@ -537,25 +506,13 @@ export class Batch {
     peer: PeerIdStr,
     blocks: IBlockInput[],
     payloadEnvelopes: Map<Slot, PayloadEnvelopeInput> | null
-  ): DownloadSuccessState {
+  ): DownloadSuccessState | AwaitingDownloadState {
     if (this.state.status !== BatchStatus.Downloading) {
       throw new BatchError(this.wrongStatusErrorType(BatchStatus.Downloading));
     }
 
     // ensure that blocks are always sorted before getting stored on the batch.state or being used to getRequests
     blocks.sort((a, b) => a.slot - b.slot);
-
-    const successfulDownload = this.successfulDownloads.get(peer) ?? {
-      parentPayload: false,
-      byRangeColumns: new Set<number>(),
-    };
-    successfulDownload.parentPayload ||= this.state.request.parentPayload;
-    if (!this.state.request.parentPayload) {
-      for (const column of this.state.request.byRangeColumns) {
-        successfulDownload.byRangeColumns.add(column);
-      }
-    }
-    this.successfulDownloads.set(peer, successfulDownload);
 
     let allComplete = true;
     const slots = new Set<number>();
@@ -616,9 +573,21 @@ export class Batch {
       }
     }
 
+    const madeProgress = countDownloadedItems(blocks, newPayloadEnvelopes) > this.state.downloadedItems;
+    const download = this.downloadsByPeer.get(peer) ?? {attempts: 0, contributed: false};
+    download.attempts++;
+    download.contributed ||= madeProgress || (allComplete && blocks.length === 0);
+    this.downloadsByPeer.set(peer, download);
+    this.consecutiveEmptyDownloads = madeProgress || allComplete ? 0 : this.consecutiveEmptyDownloads + 1;
+    if (this.consecutiveEmptyDownloads > MAX_BATCH_DOWNLOAD_ATTEMPTS) {
+      throw new BatchError(this.errorType({code: BatchErrorCode.MAX_DOWNLOAD_ATTEMPTS}));
+    }
+
     if (allComplete) {
       const attempt: Attempt = {
-        peers: this.getSuccessfulPeers(),
+        peers: Array.from(this.downloadsByPeer)
+          .filter(([, response]) => response.contributed)
+          .map(([peer]) => peer),
         hash: hashBlocks(blocks, payloadEnvelopes),
       };
       this.state = {status: BatchStatus.AwaitingProcessing, blocks, payloadEnvelopes: newPayloadEnvelopes, attempt};
@@ -627,7 +596,7 @@ export class Batch {
       this.requests = this.getRequests(blocks);
     }
 
-    return this.state as DownloadSuccessState;
+    return this.state;
   }
 
   /**
@@ -665,7 +634,7 @@ export class Batch {
       throw new BatchError(this.errorType({code: BatchErrorCode.MAX_DOWNLOAD_ATTEMPTS}));
     }
 
-    this.successfulDownloads.clear();
+    this.downloadsByPeer.clear();
     this.state = {status: BatchStatus.AwaitingDownload, blocks: [], payloadEnvelopes: null};
     this.resetRequests();
   }
@@ -699,8 +668,7 @@ export class Batch {
     }
 
     const {blocks, payloadEnvelopes, attempt} = this.state;
-    // No need to track successfulDownloads anymore, the batch goes to Processing status.
-    this.successfulDownloads.clear();
+    this.downloadsByPeer.clear();
     this.state = {status: BatchStatus.Processing, blocks, payloadEnvelopes, attempt};
     return {blocks, payloadEnvelopes, peers: attempt.peers};
   }
@@ -814,6 +782,7 @@ export class Batch {
    * every peer fails the retry for lack of blocks to validate the data against.
    */
   private resetRequests(): void {
+    this.consecutiveEmptyDownloads = 0;
     this.requests = this.getRequests([]);
   }
 
