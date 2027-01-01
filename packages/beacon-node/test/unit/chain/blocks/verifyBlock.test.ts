@@ -1,8 +1,8 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
-import {createChainForkConfig} from "@lodestar/config";
+import {createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
-import {ExecutionStatus} from "@lodestar/fork-choice";
-import {ForkName} from "@lodestar/params";
+import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
+import {ForkName, MAX_SEED_LOOKAHEAD, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
@@ -10,6 +10,7 @@ import {BlockInputNoData, BlockInputPreData} from "../../../../src/chain/blocks/
 import {BlockInputSource} from "../../../../src/chain/blocks/blockInput/types.js";
 import {PayloadEnvelopeInput} from "../../../../src/chain/blocks/payloadEnvelopeInput/payloadEnvelopeInput.js";
 import {PayloadEnvelopeInputSource} from "../../../../src/chain/blocks/payloadEnvelopeInput/types.js";
+import {ImportBlockOpts} from "../../../../src/chain/blocks/types.js";
 import {verifyBlocksInEpoch} from "../../../../src/chain/blocks/verifyBlock.js";
 import {verifyBlocksExecutionPayload} from "../../../../src/chain/blocks/verifyBlocksExecutionPayloads.js";
 import {verifyBlocksSignatures} from "../../../../src/chain/blocks/verifyBlocksSignatures.js";
@@ -81,6 +82,78 @@ describe("chain / blocks / verifyBlocksInEpoch", () => {
       verifyBlocksInEpoch.call(chain, generateProtoBlock({slot: 0}), [blockInput], null, {})
     ).rejects.not.toMatchObject({type: {code: BlockErrorCode.ATTESTER_SLASHINGS_DISABLED}});
     expect(chain.regen.getPreState).toHaveBeenCalled();
+  });
+
+  describe("first block without a cached pre-state", () => {
+    const config = createBeaconConfig({...configDef, ELECTRA_FORK_EPOCH: 0}, Buffer.alloc(32));
+    const knownProposer = 0;
+    const unknownProposer = 1;
+    const slotAfterLookahead = (MAX_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH;
+    const head = generateProtoBlock({slot: 0, blockRoot: "0xaa"});
+    const otherBlock = generateProtoBlock({slot: 0, blockRoot: "0xbb"});
+
+    function verifyBlock({
+      slot = SLOTS_PER_EPOCH,
+      proposerIndex = knownProposer,
+      parentBlock = head,
+      isValidSignature = true,
+      preState = null,
+      opts = {},
+    }: {
+      slot?: number;
+      proposerIndex?: number;
+      parentBlock?: ProtoBlock;
+      isValidSignature?: boolean;
+      preState?: IBeaconStateView | null;
+      opts?: ImportBlockOpts;
+    }) {
+      const chain = getMockedBeaconChain({config});
+      Object.defineProperty(chain, "pubkeyCache", {value: {size: 1}});
+      chain.forkChoice.getHead.mockReturnValue(head);
+      chain.regen.getPreStateSync.mockReturnValue(preState);
+      chain.regen.getPreState.mockRejectedValue(new Error("stop after regen"));
+      chain.bls.verifySignatureSets.mockResolvedValue(isValidSignature);
+      const block = ssz.electra.SignedBeaconBlock.defaultValue();
+      block.message.slot = slot;
+      block.message.proposerIndex = proposerIndex;
+      const blockInput = BlockInputPreData.createFromBlock({
+        block,
+        blockRootHex: toRootHex(ssz.electra.BeaconBlock.hashTreeRoot(block.message)),
+        forkName: ForkName.electra,
+        daOutOfRange: true,
+        source: BlockInputSource.byRange,
+        seenTimestampSec: 0,
+      });
+      return {chain, result: verifyBlocksInEpoch.call(chain, parentBlock, [blockInput], null, opts)};
+    }
+
+    it.each([
+      {name: "invalid signature", args: {isValidSignature: false}},
+      {name: "unknown proposer", args: {proposerIndex: unknownProposer}},
+      {
+        name: "unknown proposer after a long gap, not on top of our head",
+        args: {proposerIndex: unknownProposer, slot: slotAfterLookahead, parentBlock: otherBlock},
+      },
+    ])("rejects the block without regenerating a state: $name", async ({args}) => {
+      const {chain, result} = verifyBlock(args);
+      await expect(result).rejects.toMatchObject({type: {code: BlockErrorCode.INVALID_SIGNATURE, state: null}});
+      expect(chain.regen.getPreState).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {name: "valid signature", args: {}, signatureChecks: 1},
+      {
+        name: "unknown proposer after a long gap on top of our head",
+        args: {proposerIndex: unknownProposer, slot: slotAfterLookahead},
+        signatureChecks: 0,
+      },
+      {name: "proposer signature already verified", args: {opts: {validProposerSignature: true}}, signatureChecks: 0},
+      {name: "cached pre-state", args: {preState: {} as IBeaconStateView}, signatureChecks: 0},
+    ])("continues with the pre-state: $name", async ({args, signatureChecks}) => {
+      const {chain, result} = verifyBlock(args);
+      await expect(result).rejects.toMatchObject({type: {code: BlockErrorCode.PRESTATE_MISSING}});
+      expect(chain.bls.verifySignatureSets).toHaveBeenCalledTimes(signatureChecks);
+    });
   });
 
   it.each([
