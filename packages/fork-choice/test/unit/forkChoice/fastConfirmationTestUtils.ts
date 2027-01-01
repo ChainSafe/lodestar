@@ -200,7 +200,12 @@ export function makeContext(
     getLatestMessage: (validatorIndex: ValidatorIndex) => {
       const message = latestMessages.get(validatorIndex);
       if (!message) return null;
-      return {root: message.root, epoch: message.epoch, payloadStatus: message.payloadStatus ?? PayloadStatus.FULL};
+      return {
+        root: message.root,
+        epoch: message.epoch,
+        payloadStatus: message.payloadStatus ?? PayloadStatus.FULL,
+        executionStatus: blocksByRoot.get(message.root)?.executionStatus ?? ExecutionStatus.PreMerge,
+      };
     },
     getParentNodePayloadStatus: (blockRoot: RootHex) => {
       const block = blocksByRoot.get(blockRoot);

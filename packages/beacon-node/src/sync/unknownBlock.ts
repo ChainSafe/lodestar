@@ -1,10 +1,10 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
 import {CheckpointWithHex} from "@lodestar/fork-choice";
-import {ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {ForkAll, ForkSeq, GENESIS_SLOT, SLOTS_PER_EPOCH, isForkPostGloas, isForkPostIzar} from "@lodestar/params";
 import {RequestError, RequestErrorCode} from "@lodestar/reqresp";
-import {computeTimeAtSlot} from "@lodestar/state-transition";
-import {RootHex, SignedExecutionPayloadEnvelope, Slot, gloas} from "@lodestar/types";
+import {computeTimeAtSlot, getBlockProposerSignatureSet} from "@lodestar/state-transition";
+import {RootHex, SignedBeaconBlock, SignedExecutionPayloadEnvelope, Slot, gloas} from "@lodestar/types";
 import {Logger, fromHex, isErrorAborted, prettyPrintIndices, pruneSetToMax, sleep, toRootHex} from "@lodestar/utils";
 import {isBlockInputColumns} from "../chain/blocks/blockInput/blockInput.js";
 import {BlockInputSource, IBlockInput} from "../chain/blocks/blockInput/types.js";
@@ -21,6 +21,7 @@ import {
 import {ChainEvent, ChainEventData, IBeaconChain} from "../chain/index.js";
 import {validateGloasBlockDataColumnSidecars} from "../chain/validation/dataColumnSidecar.js";
 import {validateGossipExecutionPayloadEnvelope} from "../chain/validation/executionPayloadEnvelope.js";
+import {verifyXmssSignatureSet} from "../chain/xmss.js";
 import {Metrics} from "../metrics/index.js";
 import {INetwork, NetworkEvent, NetworkEventData, PeerAction, prettyPrintPeerIdStr} from "../network/index.js";
 import {PeerSyncMeta} from "../network/peers/peersData.js";
@@ -1483,6 +1484,27 @@ export class BlockInputSync {
             this.removeAndBanAllDescendants(pendingBlock, DroppedItemReason.elInvalid);
             break;
 
+          case BlockErrorCode.PER_BLOCK_PROCESSING_ERROR:
+          case BlockErrorCode.INVALID_STATE_ROOT:
+          case BlockErrorCode.INVALID_SIGNATURE:
+          case BlockErrorCode.BLACKLISTED_BLOCK:
+            this.logger.debug("Invalid block from unknown parent sync", errorData, res.err);
+            // The root does not commit to the proposer signature, which is not verified yet if range sync cached the block.
+            // Another copy of the block may then be valid. The state transition verifies the signatures of Izar blocks.
+            if (
+              (res.err.type.code === BlockErrorCode.INVALID_SIGNATURE ||
+                (res.err.type.code === BlockErrorCode.PER_BLOCK_PROCESSING_ERROR && isForkPostIzar(fork))) &&
+              !(await this.isValidProposerSignature(pendingBlock.blockInput.getBlock()))
+            ) {
+              this.removeAllDescendants(pendingBlock, DroppedItemReason.invalidBlock);
+              break;
+            }
+            // Ban but do not downscore: peers may serve a block as soon as it passes gossip validation, before they run
+            // the state transition, and others only referenced the root.
+            // https://github.com/ethereum/consensus-specs/blob/v1.7.2/specs/deneb/p2p-interface.md#beaconblocksbyroot-v2
+            this.removeAndBanAllDescendants(pendingBlock, DroppedItemReason.invalidBlock);
+            break;
+
           default:
             // Block is not correct with respect to our chain. Log error loudly
             this.logger.debug("Error processing block from unknown parent sync", errorData, res.err);
@@ -1496,6 +1518,16 @@ export class BlockInputSync {
         pendingBlock.status = PendingBlockInputStatus.downloaded;
       }
     }
+  }
+
+  /** Returns false if the signature could not be verified */
+  private async isValidProposerSignature(block: SignedBeaconBlock<ForkAll>): Promise<boolean> {
+    const signatureSet = getBlockProposerSignatureSet(this.chain.config, block);
+    if (isForkPostIzar(this.config.getForkName(block.message.slot))) {
+      return verifyXmssSignatureSet(this.chain.pubkeyCache, signatureSet);
+    }
+    const res = await wrapError(this.chain.bls.verifySignatureSets([signatureSet], {verifyOnMainThread: false}));
+    return res.err === null && res.result;
   }
 
   /**

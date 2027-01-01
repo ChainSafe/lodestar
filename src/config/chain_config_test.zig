@@ -24,17 +24,18 @@ test "Heze is unscheduled by default" {
     }
 }
 
-test "Heze fork versions are network specific" {
+test "Heze and Izar fork versions are network specific" {
     const b = @import("hex").hexToBytesComptime;
     inline for (.{
-        .{ @import("networks/mainnet.zig"), b(4, "0x08000000") },
-        .{ @import("networks/minimal.zig"), b(4, "0x08000001") },
-        .{ @import("networks/gnosis.zig"), b(4, "0x08000064") },
-        .{ @import("networks/hoodi.zig"), b(4, "0x90000910") },
-        .{ @import("networks/sepolia.zig"), b(4, "0x90000077") },
-        .{ @import("networks/chiado.zig"), b(4, "0x0800006f") },
+        .{ @import("networks/mainnet.zig"), b(4, "0x08000000"), b(4, "0x09000000") },
+        .{ @import("networks/minimal.zig"), b(4, "0x08000001"), b(4, "0x09000001") },
+        .{ @import("networks/gnosis.zig"), b(4, "0x08000064"), b(4, "0x09000064") },
+        .{ @import("networks/hoodi.zig"), b(4, "0x90000910"), b(4, "0xa0000910") },
+        .{ @import("networks/sepolia.zig"), b(4, "0x90000077"), b(4, "0x90000078") },
+        .{ @import("networks/chiado.zig"), b(4, "0x0800006f"), b(4, "0x0900006f") },
     }) |case| {
         try std.testing.expectEqualSlices(u8, &case[1], &case[0].chain_config.HEZE_FORK_VERSION);
+        try std.testing.expectEqualSlices(u8, &case[2], &case[0].chain_config.IZAR_FORK_VERSION);
     }
 }
 

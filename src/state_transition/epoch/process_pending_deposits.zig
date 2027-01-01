@@ -17,7 +17,6 @@ const getEffectiveBalanceLimit = @import("../utils/validator.zig").getEffectiveB
 const increaseBalance = @import("../utils/balance.zig").increaseBalance;
 const computeEpochAtSlot = @import("../utils/epoch.zig").computeEpochAtSlot;
 const computeStartSlotAtEpoch = @import("../utils/epoch.zig").computeStartSlotAtEpoch;
-const findValidatorIndex = @import("../utils/izar.zig").findValidatorIndex;
 const processPendingValidatorDeposits = @import("process_pending_validator_deposits.zig").processPendingValidatorDeposits;
 const ForkTypes = @import("fork_types").ForkTypes;
 const PendingDeposit = types.electra.PendingDeposit.Type;
@@ -75,9 +74,11 @@ pub fn processPendingDeposits(
         // Read validator state
         var is_validator_exited = false;
         var is_validator_withdrawn = false;
-        if (try findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey)) |validator_index| {
+        const validator_index = try epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
+
+        if (try isValidatorKnown(fork, state, validator_index)) {
             var validators = try state.validators();
-            var validator = try validators.getReadonly(validator_index);
+            var validator = try validators.getReadonly(validator_index.?);
             is_validator_exited = try validator.get("exit_epoch") < c.FAR_FUTURE_EPOCH;
             is_validator_withdrawn = try validator.get("withdrawable_epoch") < next_epoch;
         }
@@ -120,7 +121,6 @@ pub fn processPendingDeposits(
         try applyPendingDeposit(
             fork,
             io,
-            config,
             epoch_cache,
             state,
             deposit,
@@ -152,7 +152,6 @@ pub fn processPendingDeposits(
 fn applyPendingDeposit(
     comptime fork: ForkSeq,
     io: std.Io,
-    config: *const BeaconConfig,
     epoch_cache: *EpochCache,
     state: *BeaconState(fork),
     deposit: PendingDeposit,
@@ -160,7 +159,7 @@ fn applyPendingDeposit(
     cache: *EpochTransitionCache,
     diag: ?*Diagnostics,
 ) !void {
-    const validator_index = try findValidatorIndex(fork, io, epoch_cache, state, &deposit.pubkey);
+    const validator_index = try epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
     const pubkey = &deposit.pubkey;
 
     const withdrawal_credentials = &deposit.withdrawal_credentials;
@@ -169,7 +168,8 @@ fn applyPendingDeposit(
 
     if (!is_validator_known) {
         if (comptime fork.gte(.heze)) {
-            if (isSkippedForNewValidator(config, &deposit)) return;
+            if (withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX and
+                computeEpochAtSlot(deposit.slot) >= epoch_cache.config.chain.HEZE_FORK_EPOCH) return;
         }
         // Validators are only ever added, so an unknown pubkey now was unknown at the start too.
         if (signature_valid orelse return error.MissingDepositSignatureCheck) {
@@ -200,13 +200,6 @@ fn applyPendingDeposit(
             try Diagnostics.fail(diag, error.UnexpectedNullValidatorIndex, "pubkey=0x{x} deposit_slot={d}", .{ pubkey, deposit.slot });
         }
     }
-}
-
-/// From Heze a deposit does not create a validator with BLS withdrawal credentials. Deposits processed before Heze are
-/// exempt, so it does not matter whether they are applied before or after the fork.
-fn isSkippedForNewValidator(config: *const BeaconConfig, deposit: *const PendingDeposit) bool {
-    return deposit.withdrawal_credentials[0] == c.BLS_WITHDRAWAL_PREFIX and
-        computeEpochAtSlot(deposit.slot) >= config.chain.HEZE_FORK_EPOCH;
 }
 
 const SignatureChecks = struct {
@@ -246,7 +239,7 @@ fn checkNewValidatorSignatures(
 
     var to_check: BoundedArray(usize, preset.MAX_PENDING_DEPOSITS_PER_EPOCH) = .{};
     for (deposits, 0..) |deposit, index| {
-        const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
+        const validator_index = try epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
         if (try isValidatorKnown(fork, state, validator_index)) continue;
         to_check.appendAssumeCapacity(index);
     }

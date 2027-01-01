@@ -58,10 +58,10 @@ export function getPostElectraForkTypes(fork: ForkName): SSZTypesFor<ForkPostEle
   return sszTypesFor(fork);
 }
 
-export function getPostGloasForkTypes(fork: ForkName): SSZTypesFor<ForkPostGloas> {
+export function getPostGloasForkTypes<F extends ForkPostGloas = ForkPostGloas>(fork: ForkName): SSZTypesFor<F> {
   if (!isForkPostGloas(fork)) {
     throw Error(`Invalid fork=${fork} for post-gloas fork types`);
   }
 
-  return sszTypesFor(fork);
+  return sszTypesFor(fork) as SSZTypesFor<F>;
 }

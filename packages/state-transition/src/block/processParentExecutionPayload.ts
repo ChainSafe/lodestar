@@ -12,9 +12,6 @@ import {processDepositRequest} from "./processDepositRequest.js";
 import {processValidatorPqRegistrationRequest} from "./processValidatorPqRegistrationRequest.js";
 import {processWithdrawalRequest} from "./processWithdrawalRequest.js";
 
-/** Izar has other builder deposits, only the native state transition supports it */
-type SupportedFork = ForkPostGloas & ForkPreIzar;
-
 /**
  * Process parent execution payload effects as the first step of processBlock.
  *
@@ -22,7 +19,7 @@ type SupportedFork = ForkPostGloas & ForkPreIzar;
  */
 export function processParentExecutionPayload(
   state: CachedBeaconStatePostGloas,
-  block: BeaconBlock<SupportedFork>
+  block: BeaconBlock<ForkPostGloas & ForkPreIzar>
 ): void {
   const bid = block.body.signedExecutionPayloadBid.message;
   const parentBid = state.latestExecutionPayloadBid;
@@ -75,7 +72,7 @@ export function processParentExecutionPayload(
  */
 export function applyParentExecutionPayload(
   state: CachedBeaconStatePostGloas,
-  requests: ExecutionRequests<SupportedFork>
+  requests: ExecutionRequests<ForkPostGloas & ForkPreIzar>
 ): void {
   const fork = state.config.getForkSeq(state.slot);
   const parentBid = state.latestExecutionPayloadBid;
@@ -157,7 +154,7 @@ function settleBuilderPayment(state: CachedBeaconStatePostGloas, paymentIndex: n
   state.builderPendingPayments.set(paymentIndex, ssz.gloas.BuilderPendingPayment.defaultViewDU());
 }
 
-function assertEmptyExecutionRequests(requests: ExecutionRequests<SupportedFork>): void {
+function assertEmptyExecutionRequests(requests: ExecutionRequests<ForkPostGloas & ForkPreIzar>): void {
   if (
     requests.deposits.length !== 0 ||
     requests.withdrawals.length !== 0 ||

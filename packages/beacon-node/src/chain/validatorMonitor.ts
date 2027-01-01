@@ -83,7 +83,7 @@ export type ValidatorMonitor = {
   registerImportedBlock(block: BeaconBlock<ForkAll>, data: {proposerBalanceDelta: number}): void;
   onPoolSubmitUnaggregatedAttestation(
     seenTimestampSec: number,
-    indexedAttestation: IndexedAttestation,
+    indexedAttestation: IndexedAttestation<ForkAll>,
     subnet: SubnetID,
     sentPeers: number
   ): void;

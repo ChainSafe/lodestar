@@ -4,10 +4,11 @@ import type {Connection, PeerId} from "@libp2p/interface";
 import {multiaddr} from "@multiformats/multiaddr";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {type ENR, SignableENR} from "@chainsafe/enr";
-import {createBeaconConfig} from "@lodestar/config";
+import {type BeaconConfig, createBeaconConfig, createChainForkConfig} from "@lodestar/config";
 import {config} from "@lodestar/config/default";
 import type {LoggerNode} from "@lodestar/logger/node";
-import {ssz} from "@lodestar/types";
+import {SLOTS_PER_EPOCH} from "@lodestar/params";
+import {Status, ssz} from "@lodestar/types";
 import {defer} from "@lodestar/utils";
 import {getNodeApi} from "../../../../src/api/impl/node/index.js";
 import type {ApiModules} from "../../../../src/api/impl/types.js";
@@ -16,7 +17,7 @@ import {Libp2pEvent} from "../../../../src/constants/index.js";
 import {NetworkCore} from "../../../../src/network/core/networkCore.js";
 import type {Discv5Worker} from "../../../../src/network/discv5/index.js";
 import type {LodestarDiscv5Opts} from "../../../../src/network/discv5/types.js";
-import {NetworkEventBus} from "../../../../src/network/events.js";
+import {NetworkEvent, NetworkEventBus} from "../../../../src/network/events.js";
 import type {Eth2Gossipsub} from "../../../../src/network/gossip/gossipsub.js";
 import type {Libp2p} from "../../../../src/network/interface.js";
 import type {NetworkConfig} from "../../../../src/network/networkConfig.js";
@@ -24,8 +25,10 @@ import {PeerDiscovery} from "../../../../src/network/peers/discover.js";
 import {type IReqRespBeaconNodePeerManager, PeerManager} from "../../../../src/network/peers/peerManager.js";
 import {PeersData} from "../../../../src/network/peers/peersData.js";
 import {PeerRpcScoreStore} from "../../../../src/network/peers/score/index.js";
+import {ReqRespMethod} from "../../../../src/network/reqresp/types.js";
 import {LocalStatusCache} from "../../../../src/network/statusCache.js";
 import {type SubnetsService, computeNodeId} from "../../../../src/network/subnets/index.js";
+import {Clock, type IClock} from "../../../../src/util/clock.js";
 import {ClockStopped} from "../../../mocks/clock.js";
 import {getMockedLogger} from "../../../mocks/loggerMock.js";
 
@@ -64,7 +67,14 @@ describe("network / peers / PeerManager ENRs", () => {
     vi.useRealTimers();
   });
 
-  function setup(preOpenEnr?: SignableENR) {
+  function setup(
+    preOpenEnr?: SignableENR,
+    {
+      beaconConfig = createBeaconConfig(config, new Uint8Array(32)),
+      clock = new ClockStopped(0),
+      status = ssz.phase0.Status.defaultValue(),
+    }: {beaconConfig?: BeaconConfig; clock?: IClock; status?: Status} = {}
+  ) {
     const localEnr = createEnr(1000);
     const libp2pEvents = new EventTarget();
     const connectionEvents = new EventTarget();
@@ -73,6 +83,7 @@ describe("network / peers / PeerManager ENRs", () => {
       addEventListener: libp2pEvents.addEventListener.bind(libp2pEvents),
       removeEventListener: libp2pEvents.removeEventListener.bind(libp2pEvents),
       peerStore: {merge: vi.fn().mockResolvedValue(undefined)},
+      hangUp: vi.fn().mockResolvedValue(undefined),
       services: {
         components: {
           events: connectionEvents,
@@ -87,14 +98,15 @@ describe("network / peers / PeerManager ENRs", () => {
       getKadValues: vi.fn<Discv5Worker["getKadValues"]>().mockResolvedValue([]),
     });
     const networkConfig = {
-      config: createBeaconConfig(config, new Uint8Array(32)),
+      config: beaconConfig,
       nodeId: computeNodeId(localEnr.peerId),
+      custodyConfig: {sampledSubnets: [] as number[]},
     } as NetworkConfig;
     const modules = {
       privateKey: privateKeyFromRaw(localEnr.privateKey),
       libp2p,
       networkConfig,
-      clock: new ClockStopped(0),
+      clock,
       peerRpcScores: new PeerRpcScoreStore(),
       peersData,
       metrics: null,
@@ -118,10 +130,11 @@ describe("network / peers / PeerManager ENRs", () => {
       });
     }
     const subnetsService = {getActiveSubnets: () => []} as unknown as SubnetsService;
+    const events = new NetworkEventBus();
     const manager = new PeerManager(
       {
         ...modules,
-        events: new NetworkEventBus(),
+        events,
         reqResp: {
           sendPing: vi.fn<IReqRespBeaconNodePeerManager["sendPing"]>(),
           sendStatus: vi.fn<IReqRespBeaconNodePeerManager["sendStatus"]>(),
@@ -131,7 +144,7 @@ describe("network / peers / PeerManager ENRs", () => {
         gossip: {scoreParams: {}, isDirectPeer: () => false, getScore: () => 0} as unknown as Eth2Gossipsub,
         attnetsService: subnetsService,
         syncnetsService: subnetsService,
-        statusCache: new LocalStatusCache(ssz.phase0.Status.defaultValue()),
+        statusCache: new LocalStatusCache(status),
       },
       {maxPeers, targetPeers: maxPeers, targetGroupPeers: 0, discv5: null},
       discovery
@@ -172,6 +185,8 @@ describe("network / peers / PeerManager ENRs", () => {
       networkCore,
       discv5,
       logger: modules.logger,
+      peerRpcScores: modules.peerRpcScores,
+      events,
       connect,
       disconnect,
       discover,
@@ -463,5 +478,68 @@ describe("network / peers / PeerManager ENRs", () => {
 
     expect(peersData.connectedPeers.get(enr.peerId.toString())?.enr).toEqual({txt: enr.encodeTxt(), seq: enr.seq});
     expect(discv5.getKadValues).toHaveBeenCalledTimes(2);
+  });
+
+  describe("status around a fork boundary", () => {
+    const gloasEpoch = 10;
+    const blobParametersEpoch = 20;
+    const chainConfig = createChainForkConfig({
+      ...config,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: gloasEpoch,
+      HEZE_FORK_EPOCH: Infinity,
+      BLOB_SCHEDULE: [{EPOCH: blobParametersEpoch, MAX_BLOBS_PER_BLOCK: 21}],
+    });
+    const beaconConfig = createBeaconConfig(chainConfig, new Uint8Array(32));
+    const otherNetworkConfig = createBeaconConfig(chainConfig, new Uint8Array(32).fill(1));
+
+    function getStatusAtEpoch(config: BeaconConfig, epoch: number): Status {
+      const forkDigest = config.forkBoundary2ForkDigest(config.getForkBoundaryAtEpoch(epoch));
+      return {...ssz.fulu.Status.defaultValue(), forkDigest};
+    }
+
+    for (const [name, epoch] of [
+      ["hard fork", gloasEpoch],
+      ["blob parameter only fork", blobParametersEpoch],
+    ] as const) {
+      const testCases = [
+        {id: "accepts the next digest just before the fork", ms: -400, theirs: epoch, relevant: true},
+        {id: "accepts the previous digest just after the fork", ms: 400, theirs: epoch - 1, relevant: true},
+        {id: "rejects the next digest long before the fork", ms: -1000, theirs: epoch, relevant: false},
+        {id: "rejects the previous digest long after the fork", ms: 1000, theirs: epoch - 1, relevant: false},
+        {id: "rejects another network", ms: -400, theirs: epoch, relevant: false, theirConfig: otherNetworkConfig},
+      ];
+
+      it.each(testCases)(`${name}: $id`, async ({ms, theirs, relevant, theirConfig}) => {
+        const forkTimeMs = epoch * SLOTS_PER_EPOCH * beaconConfig.SLOT_DURATION_MS;
+        vi.setSystemTime(forkTimeMs + ms);
+        const controller = new AbortController();
+        const {connect, events, peersData, peerRpcScores} = setup(undefined, {
+          beaconConfig,
+          clock: new Clock({config: beaconConfig, genesisTime: 0, signal: controller.signal}),
+          status: getStatusAtEpoch(beaconConfig, ms < 0 ? epoch - 1 : epoch),
+        });
+        const peer = createEnr(1).peerId;
+        const peerIdStr = peer.toString();
+        connect(peer);
+
+        events.emit(NetworkEvent.reqRespRequest, {
+          peer,
+          peerClient: "Unknown",
+          request: {method: ReqRespMethod.Status, body: getStatusAtEpoch(theirConfig ?? beaconConfig, theirs)},
+        });
+        // The cool-down of an irrelevant peer is applied after the goodbye and disconnect
+        await vi.advanceTimersByTimeAsync(0);
+        controller.abort();
+
+        expect(peersData.connectedPeers.get(peerIdStr)?.relevantStatus).toBe(relevant ? "relevant" : "irrelevant");
+        expect(peerRpcScores.isCoolingDown(peerIdStr)).toBe(!relevant);
+      });
+    }
   });
 });
