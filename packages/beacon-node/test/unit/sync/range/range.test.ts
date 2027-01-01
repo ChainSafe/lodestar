@@ -243,6 +243,7 @@ describe("sync / range / column header signature mismatch", () => {
     const forkConfig = createChainForkConfig({...config, FULU_FORK_EPOCH: 0});
     const beaconConfig = createBeaconConfig(forkConfig, ZERO_HASH);
     const chain = getMockedBeaconChain({config: beaconConfig});
+    Object.assign(chain, {pubkeyCache: {size: 1}});
     chain.getHeadState.mockReturnValue({forkName: ForkName.fulu} as IBeaconStateView);
     const rangeSync = new RangeSync({
       chain,
