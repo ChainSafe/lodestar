@@ -10,6 +10,7 @@ const GENESIS_EPOCH = @import("preset").GENESIS_EPOCH;
 const c = @import("constants");
 const ct = @import("consensus_types");
 const BeaconConfig = @import("config").BeaconConfig;
+const ChainConfig = @import("config").ChainConfig;
 const BeaconState = @import("fork_types").BeaconState;
 const shuffle = @import("swap_or_not_shuffle");
 const getSeed = @import("seed.zig").getSeed;
@@ -69,6 +70,13 @@ pub fn readAttestingSet(allocator: Allocator, state: *BeaconState(.izar), epoch:
     };
 }
 
+/// The core of the attesting set of `epoch`. Caller owns the slice.
+pub fn readCore(allocator: Allocator, state: *BeaconState(.izar), epoch: u64) ![]u64 {
+    const set = try readAttestingSet(allocator, state, epoch);
+    allocator.free(set.orbit);
+    return set.core;
+}
+
 /// The sorted validator indices of the attesting set of `epoch`: the active validator indices
 /// from Izar. Caller owns the slice.
 pub fn attestingSetIndices(allocator: Allocator, state: *BeaconState(.izar), epoch: u64) ![]u32 {
@@ -116,6 +124,51 @@ pub const CoreRank = struct {
     }
 };
 
+/// `compute_core_size`: the core steps from `CORE_SIZE` to `CORE_SIZE_MAX` in
+/// `CORE_SIZE_CYCLE_EPOCHS` levels of `CORE_SIZE_HOLD_EPOCHS` epochs, then starts over. With a
+/// single level its size is fixed.
+pub fn computeCoreSize(chain: *const ChainConfig, epoch: u64) !u64 {
+    const levels = chain.CORE_SIZE_CYCLE_EPOCHS;
+    if (levels == 0 or chain.CORE_SIZE_HOLD_EPOCHS == 0) return error.InvalidCoreSizeCycle;
+    if (levels == 1) return chain.CORE_SIZE;
+
+    const min = chain.CORE_SIZE;
+    const max = chain.CORE_SIZE_MAX;
+    if (min > max or min % preset.SLOTS_PER_EPOCH != 0 or max % preset.SLOTS_PER_EPOCH != 0) return error.InvalidCoreSizeCycle;
+    const level = (epoch / chain.CORE_SIZE_HOLD_EPOCHS) % levels;
+    const span_per_slot = (max - min) / preset.SLOTS_PER_EPOCH;
+    return min + span_per_slot * level / (levels - 1) * preset.SLOTS_PER_EPOCH;
+}
+
+/// Whether `epoch` is the first one of a level of the core size cycle, which ranks a new core.
+pub fn isNewCoreLevel(chain: *const ChainConfig, epoch: u64) bool {
+    return chain.CORE_SIZE_CYCLE_EPOCHS > 1 and epoch % chain.CORE_SIZE_HOLD_EPOCHS == 0;
+}
+
+/// `compute_ranked_core`: the highest ranked candidates of `epoch` that are not exiting, sorted by
+/// validator index. `seed` is the orbit seed of `epoch` and the caller owns the returned slice.
+pub fn computeRankedCore(
+    allocator: Allocator,
+    chain: *const ChainConfig,
+    validators: []const ct.izar.Validator.Type,
+    seed: *const [32]u8,
+    epoch: u64,
+) ![]u64 {
+    var ranked: std.ArrayList(CoreRank) = .empty;
+    defer ranked.deinit(allocator);
+    for (validators, 0..) |*validator, index| {
+        if (isAttestingCandidate(validator, epoch) and validator.exit_epoch == c.FAR_FUTURE_EPOCH) {
+            try ranked.append(allocator, CoreRank.compute(seed, index, validator.effective_balance));
+        }
+    }
+    std.mem.sortUnstable(CoreRank, ranked.items, {}, CoreRank.lessThan);
+
+    const core = try allocator.alloc(u64, @intCast(@min(ranked.items.len, try computeCoreSize(chain, epoch))));
+    for (ranked.items[0..core.len], core) |rank, *index| index.* = rank.index;
+    std.mem.sortUnstable(u64, core, {}, std.sort.asc(u64));
+    return core;
+}
+
 /// `compute_orbit_indices`: `min(ORBIT_SIZE, len(candidates))` of `candidates`, drawn uniformly
 /// without replacement with `compute_shuffled_index`, sorted by index. `candidates` is in index
 /// order and the caller owns the returned slice.
@@ -141,7 +194,8 @@ pub fn isAttestingCandidate(validator: *const ct.izar.Validator.Type, epoch: u64
 }
 
 /// `initialize_attesting_sets`: an empty attesting set for the epoch before `epoch`, if any, and the sets of `epoch`
-/// and the next, which share a core of the highest ranked candidates that are not exiting.
+/// and the next, which share a core of the highest ranked candidates that are not exiting unless a new level of the
+/// core size cycle starts in between.
 pub fn initializeAttestingSets(allocator: Allocator, config: *const BeaconConfig, state: *BeaconState(.izar), epoch: u64) !void {
     var validators_view = try state.validators();
     try validators_view.commit();
@@ -155,34 +209,25 @@ pub fn initializeAttestingSets(allocator: Allocator, config: *const BeaconConfig
     }
 
     var seed: [32]u8 = undefined;
-    try getSeed(.izar, state, epoch, c.DOMAIN_ORBIT, &seed);
-    var ranked: std.ArrayList(CoreRank) = .empty;
-    defer ranked.deinit(allocator);
-    for (validators, 0..) |*validator, index| {
-        if (isAttestingCandidate(validator, epoch) and validator.exit_epoch == c.FAR_FUTURE_EPOCH) {
-            try ranked.append(allocator, CoreRank.compute(&seed, index, validator.effective_balance));
-        }
-    }
-    std.mem.sortUnstable(CoreRank, ranked.items, {}, CoreRank.lessThan);
-
-    const core = try allocator.alloc(u64, @min(ranked.items.len, config.chain.CORE_SIZE));
+    var core: []u64 = &.{};
     defer allocator.free(core);
     var in_core = try std.DynamicBitSetUnmanaged.initEmpty(allocator, validators.len);
     defer in_core.deinit(allocator);
-    for (ranked.items[0..core.len], core) |rank, *index| {
-        index.* = rank.index;
-        in_core.set(@intCast(rank.index));
-    }
-    std.mem.sortUnstable(u64, core, {}, std.sort.asc(u64));
-
     var orbit_candidates: std.ArrayList(u64) = .empty;
     defer orbit_candidates.deinit(allocator);
     for ([_]u64{ epoch, epoch + 1 }) |set_epoch| {
+        try getSeed(.izar, state, set_epoch, c.DOMAIN_ORBIT, &seed);
+        if (set_epoch == epoch or isNewCoreLevel(&config.chain, set_epoch)) {
+            const ranked = try computeRankedCore(allocator, &config.chain, validators, &seed, set_epoch);
+            allocator.free(core);
+            core = ranked;
+            in_core.unsetAll();
+            for (core) |index| in_core.set(@intCast(index));
+        }
         orbit_candidates.clearRetainingCapacity();
         for (validators, 0..) |*validator, index| {
             if (isAttestingCandidate(validator, set_epoch) and !in_core.isSet(index)) try orbit_candidates.append(allocator, index);
         }
-        try getSeed(.izar, state, set_epoch, c.DOMAIN_ORBIT, &seed);
         const orbit = try computeOrbitIndices(allocator, config.chain.ORBIT_SIZE, &seed, orbit_candidates.items);
         defer allocator.free(orbit);
 

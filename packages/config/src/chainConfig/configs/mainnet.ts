@@ -86,8 +86,14 @@ export const chainConfig: ChainConfig = {
   // Izar
   // 2**11 (= 2,048) epochs ~9 days
   UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: 2048,
-  // 5 * 2**10 (= 5,120) validators in the core
-  CORE_SIZE: 5120,
+  // 2**12 (= 4,096) validators in the core
+  CORE_SIZE: 4096,
+  // Peak size of the core in the measurements cycle
+  CORE_SIZE_MAX: 19456,
+  // Size levels of a cycle, 1 for a core of fixed size
+  CORE_SIZE_CYCLE_EPOCHS: 16,
+  // Epochs that keep the same core at each level
+  CORE_SIZE_HOLD_EPOCHS: 2,
   // 2**10 (= 1,024) validators in the orbit
   ORBIT_SIZE: 1024,
   // 2**11 (= 2,048)

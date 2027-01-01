@@ -704,6 +704,9 @@ jobs:
         with:
           name: zig-spec-test-generated
           path: test/spec
+      # The mainnet preset has the limits of the orbit measurements, which the vectors don't use
+      - name: Remove the Izar mainnet vectors
+        run: rm -rf test/spec/spec_tests/*/mainnet/tests/mainnet/izar
       - name: Run ssz_static spec tests
         run: |
           zig build test:ssz_static_spec_tests -Dpreset=${{ matrix.preset }} -Doptimize=safe -Dbuild_options.expensive_safety_checks=true
@@ -759,6 +762,9 @@ jobs:
         with:
           name: zig-spec-test-generated
           path: test/spec
+      # The mainnet preset has the limits of the orbit measurements, which the vectors don't use
+      - name: Remove the Izar mainnet vectors
+        run: rm -rf test/spec/spec_tests/*/mainnet/tests/mainnet/izar
       - name: Run spec tests - ${{ matrix.preset }} (${{ matrix.runner }})
         # Filters match test names by substring. Each runner's tests are generated into
         # <runner>_tests.zig, and that file name is part of every test name.

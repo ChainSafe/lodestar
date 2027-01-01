@@ -1,11 +1,11 @@
-//! leanVM's leanXMSS signatures, as the C functions `src/xmss/root.zig` declares. That file
+//! eth-xmss-vrf's leanXMSS signatures, as the C functions `src/xmss/root.zig` declares. That file
 //! states each function's contract and is the only caller.
 
 #![allow(clippy::missing_safety_doc)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use lean_xmss::{LeafIndex, LeanXmssExpandedSecretKey, LeanXmssPublicKey, LeanXmssSignature};
+use eth_xmss_vrf::xmss::{self, LeafIndex, SecretKey};
 
 /// A decimal `usize` at compile time.
 const fn parse_size(digits: &str) -> usize {
@@ -22,17 +22,17 @@ const fn parse_size(digits: &str) -> usize {
 }
 
 // `build.zig` passes the sizes of `src/constants/root.zig`, which `root.zig` passes buffers of: a
-// leanVM revision with other sizes does not build until the constants change with it.
+// library version with other sizes does not build until the constants change with it.
 const PUBKEY_SIZE: usize = parse_size(env!("LODESTAR_XMSS_PUBKEY_SIZE"));
 const MESSAGE_SIZE: usize = parse_size(env!("LODESTAR_XMSS_MESSAGE_SIZE"));
 const SIGNATURE_SIZE: usize = parse_size(env!("LODESTAR_XMSS_SIGNATURE_SIZE"));
 const SEED_SIZE: usize = 32;
 
 const _: () = {
-    assert!(lean_xmss::PUB_KEY_SIZE == PUBKEY_SIZE);
-    assert!(lean_xmss::MESSAGE_LEN == MESSAGE_SIZE);
-    assert!(lean_xmss::SIG_SIZE == SIGNATURE_SIZE);
-    assert!(lean_xmss::SECRET_KEY_LEN == SEED_SIZE);
+    assert!(xmss::PUBLIC_KEY_LEN == PUBKEY_SIZE);
+    assert!(xmss::MESSAGE_LEN == MESSAGE_SIZE);
+    assert!(xmss::SIGNATURE_LEN == SIGNATURE_SIZE);
+    assert!(xmss::SEED_LEN == SEED_SIZE);
     assert!(size_of::<LeafIndex>() == 4);
 };
 
@@ -48,7 +48,7 @@ const ERR_INVALID_CACHE: i32 = 3;
 const ERR_PANIC: i32 = 4;
 const ERR_UNSUPPORTED_RANGE: i32 = 5;
 
-pub struct Key(LeanXmssExpandedSecretKey);
+pub struct Key(SecretKey);
 
 /// `root.zig` lets a key be shared across threads.
 const _: () = {
@@ -56,13 +56,13 @@ const _: () = {
     shared::<Key>();
 };
 
-/// Upstream panics instead of returning an error in a few places, such as a signature for which
-/// no randomizer gives an admissible encoding. A panic must not unwind into Zig.
+/// Upstream panics instead of returning an error for a signature for which no randomizer gives an
+/// admissible encoding. A panic must not unwind into Zig.
 fn guard<T>(f: impl FnOnce() -> T) -> Result<T, i32> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| ERR_PANIC)
 }
 
-fn boxed(key: LeanXmssExpandedSecretKey) -> *mut Key {
+fn boxed(key: SecretKey) -> *mut Key {
     Box::into_raw(Box::new(Key(key)))
 }
 
@@ -77,17 +77,17 @@ pub unsafe extern "C" fn lodestar_xmss_key_generate(
     if first_leaf > last_leaf {
         return ERR_EMPTY_RANGE;
     }
-    // leanVM builds a key over the leaves `0..=2^b - 1` only
+    // The library builds a key over the leaves `0..=2^b - 1` only
     let leaf_count = u64::from(last_leaf) + 1;
     if first_leaf != 0 || !leaf_count.is_power_of_two() {
         return ERR_UNSUPPORTED_RANGE;
     }
-    match guard(|| LeanXmssExpandedSecretKey::pruned(seed, leaf_count.trailing_zeros())) {
-        Ok(Some(key)) => {
+    match guard(|| SecretKey::from_seed(seed, leaf_count.trailing_zeros())) {
+        Ok(Ok(key)) => {
             unsafe { out_key.write(boxed(key)) };
             OK
         }
-        Ok(None) => ERR_UNSUPPORTED_RANGE,
+        Ok(Err(_)) => ERR_UNSUPPORTED_RANGE,
         Err(status) => status,
     }
 }
@@ -100,18 +100,18 @@ pub unsafe extern "C" fn lodestar_xmss_key_from_cache(
     cache_len: usize,
     out_key: *mut *mut Key,
 ) -> i32 {
-    let (seed, public_key) = unsafe { (&*seed, LeanXmssPublicKey::from_bytes(&*public_key)) };
+    let (seed, public_key) = unsafe { (&*seed, xmss::PublicKey::from(*public_key)) };
     let cache = if cache_len == 0 {
         &[]
     } else {
         unsafe { std::slice::from_raw_parts(cache, cache_len) }
     };
-    match guard(|| LeanXmssExpandedSecretKey::from_cache_bytes(seed, &public_key, cache)) {
-        Ok(Some(key)) => {
+    match guard(|| SecretKey::from_cache_bytes(seed, &public_key, cache)) {
+        Ok(Ok(key)) => {
             unsafe { out_key.write(boxed(key)) };
             OK
         }
-        Ok(None) => ERR_INVALID_CACHE,
+        Ok(Err(_)) => ERR_INVALID_CACHE,
         Err(status) => status,
     }
 }
@@ -162,15 +162,12 @@ pub unsafe extern "C" fn lodestar_xmss_sign(
     out_signature: *mut Signature,
 ) -> i32 {
     let (key, message) = unsafe { (&(*key).0, &*message) };
-    // Upstream panics on a leaf outside the key's range.
-    if !key.leaf_indices().contains(&leaf_index) {
-        return ERR_LEAF_OUT_OF_RANGE;
-    }
-    match guard(|| lean_xmss::sign(key, message, leaf_index).to_bytes()) {
-        Ok(signature) => {
-            unsafe { out_signature.write(signature) };
+    match guard(|| key.sign(message, leaf_index)) {
+        Ok(Ok(signature)) => {
+            unsafe { out_signature.write(signature.to_bytes()) };
             OK
         }
+        Ok(Err(_)) => ERR_LEAF_OUT_OF_RANGE,
         Err(status) => status,
     }
 }
@@ -182,12 +179,5 @@ pub unsafe extern "C" fn lodestar_xmss_verify(
     signature: *const Signature,
 ) -> bool {
     let (public_key, message, signature) = unsafe { (&*public_key, &*message, &*signature) };
-    guard(|| {
-        lean_xmss::verify(
-            &LeanXmssPublicKey::from_bytes(public_key),
-            message,
-            &LeanXmssSignature::from_bytes(signature),
-        )
-    })
-    .unwrap_or(false)
+    guard(|| xmss::verify_bytes(public_key, message, signature).is_ok()).unwrap_or(false)
 }

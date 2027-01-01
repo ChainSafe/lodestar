@@ -45,19 +45,21 @@ describe("vrf", () => {
     expect(proofDigest(tree.proof(777777))).toBe("1468addcec78d4e938895ab17da8e6aa17f3814ad7819e41bed580839a47b9c4");
   });
 
-  // The cache of leanVRF's `VrfKey::pruned(seed, 0..=2^20 - 1)`, as the `.vrf` files of the genesis tool hold it
-  it("loads a tree from leanVRF's cache of it", async () => {
+  // The caches of leanVRF's `VrfKey::pruned(seed, 0..=last)`, as the `.vrf` files of the genesis tool hold them. The
+  // nodes of the second one are above the subtrees a proof rebuilds
+  it.each([
+    [2 ** 20 - 1, "296866fc990355ff51cc6f5abc729945acf11cecf2860c731db319c28397ac78"],
+    [2 ** 21 - 1, "a6f7aaf7202871e4155d682eb3ac2d8896430e24a47b45f89d255dbc7aca96d5"],
+  ])("loads a tree over the slots 0:%i from leanVRF's cache of it", async (last, digest) => {
     const seed = new Uint8Array(32).fill(11);
-    const tree = await VrfTree.build(seed, 0, 2 ** 20 - 1);
+    const tree = await VrfTree.build(seed, 0, last);
     const cache = tree.toCache();
-    expect(createHash("sha256").update(cache).digest("hex")).toBe(
-      "296866fc990355ff51cc6f5abc729945acf11cecf2860c731db319c28397ac78"
-    );
+    expect(createHash("sha256").update(cache).digest("hex")).toBe(digest);
 
     const loaded = VrfTree.fromCache(seed, tree.root(), cache);
-    expect([loaded.firstSlot(), loaded.lastSlot()]).toEqual([0, 2 ** 20 - 1]);
+    expect([loaded.firstSlot(), loaded.lastSlot()]).toEqual([0, last]);
     expect(loaded.root()).toEqual(tree.root());
-    expect(proofDigest(loaded.proof(777777))).toBe(proofDigest(tree.proof(777777)));
+    expect(loaded.proof(777777)).toEqual(tree.proof(777777));
 
     expect(() => VrfTree.fromCache(new Uint8Array(32).fill(12), tree.root(), cache)).toThrow("InvalidCache");
     expect(() => VrfTree.fromCache(seed, new Uint8Array(VRF_VALUE_SIZE), cache)).toThrow("InvalidCache");

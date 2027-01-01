@@ -1,5 +1,6 @@
 const std = @import("std");
 const preset = @import("preset").preset;
+const ChainConfig = @import("config").ChainConfig;
 const attesting_set = @import("attesting_set.zig");
 
 const seed: [32]u8 = blk: {
@@ -42,4 +43,21 @@ test "core rank orders by effective balance, then the per-epoch hash, then the i
     const poorer = attesting_set.CoreRank.compute(&seed, 1, 32_000_000_000);
     try std.testing.expect(attesting_set.CoreRank.lessThan({}, richer, poorer));
     try std.testing.expect(!attesting_set.CoreRank.lessThan({}, poorer, richer));
+}
+
+test "core size steps through the levels of a cycle and starts over" {
+    var chain: ChainConfig = @import("config").mainnet.config.chain;
+    chain.CORE_SIZE = 4096;
+    chain.CORE_SIZE_MAX = 19456;
+    chain.CORE_SIZE_CYCLE_EPOCHS = 16;
+    chain.CORE_SIZE_HOLD_EPOCHS = 2;
+    for (0..64) |epoch| {
+        const level = (epoch % 32) / 2;
+        try std.testing.expectEqual(4096 + 1024 * level, try attesting_set.computeCoreSize(&chain, epoch));
+        try std.testing.expectEqual(epoch % 2 == 0, attesting_set.isNewCoreLevel(&chain, epoch));
+    }
+
+    chain.CORE_SIZE_CYCLE_EPOCHS = 1;
+    try std.testing.expectEqual(4096, try attesting_set.computeCoreSize(&chain, 30));
+    try std.testing.expect(!attesting_set.isNewCoreLevel(&chain, 30));
 }

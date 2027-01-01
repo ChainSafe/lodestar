@@ -70,6 +70,9 @@ export type ChainConfig = {
   // Izar
   UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: number;
   CORE_SIZE: number;
+  CORE_SIZE_MAX: number;
+  CORE_SIZE_CYCLE_EPOCHS: number;
+  CORE_SIZE_HOLD_EPOCHS: number;
   ORBIT_SIZE: number;
   ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: number;
   CORE_ENTRY_CHURN_LIMIT_QUOTIENT: number;
@@ -213,6 +216,9 @@ export const chainConfigTypes: SpecTypes<ChainConfig> = {
   // Izar
   UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY: "number",
   CORE_SIZE: "number",
+  CORE_SIZE_MAX: "number",
+  CORE_SIZE_CYCLE_EPOCHS: "number",
+  CORE_SIZE_HOLD_EPOCHS: "number",
   ORBIT_SIZE: "number",
   ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: "number",
   CORE_ENTRY_CHURN_LIMIT_QUOTIENT: "number",
