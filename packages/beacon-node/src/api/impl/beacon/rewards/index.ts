@@ -1,7 +1,8 @@
 import {routes} from "@lodestar/api";
 import {ApplicationMethods} from "@lodestar/api/server";
+import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {ApiModules} from "../../types.js";
-import {assertUniqueItems} from "../../utils.js";
+import {assertHasSyncCommittees, assertUniqueItems} from "../../utils.js";
 import {getBlockResponse} from "../blocks/utils.js";
 
 export function getBeaconRewardsApi({
@@ -23,6 +24,7 @@ export function getBeaconRewardsApi({
       assertUniqueItems(validatorIds, "Duplicate validator IDs provided");
 
       const {block, executionOptimistic, finalized} = await getBlockResponse(chain, blockId);
+      assertHasSyncCommittees(chain.config, computeEpochAtSlot(block.message.slot));
       const data = await chain.getSyncCommitteeRewards(block.message, validatorIds);
       return {data, meta: {executionOptimistic, finalized}};
     },
