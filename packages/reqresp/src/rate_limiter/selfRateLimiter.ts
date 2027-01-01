@@ -14,8 +14,9 @@ const DISCONNECTED_TIMEOUT_MS = 60 * 1000;
  * Timeout to consider a request is no longer in progress
  * this is to cover the case where `requestCompleted()` is not called due to unexpected errors
  * for example https://github.com/ChainSafe/lodestar/issues/8256
+ * Must exceed the dial, request and longest response timeout together, else requests in progress are not counted
  **/
-export const REQUEST_TIMEOUT_MS = 30 * 1000;
+export const REQUEST_TIMEOUT_MS = 45 * 1000;
 
 /** Default backoff when a peer rate limits us. */
 export const DEFAULT_RATE_LIMIT_BACKOFF_MS = 2_000;
