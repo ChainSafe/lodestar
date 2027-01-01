@@ -20,6 +20,7 @@ import {
   isExecutionBlockBodyType,
   isIzarUpgradeEpoch,
   isStatePostBellatrix,
+  isStatePostGloas,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {
@@ -37,7 +38,7 @@ import {BlockErrorCode, BlockGossipError, GossipAction} from "../errors/index.js
 import {IBeaconChain} from "../interface.js";
 import {attesterSlashingsDisabledAtSlot} from "../opPools/utils.js";
 import {RegenCaller} from "../regen/index.js";
-import {verifyXmssSignatureSet} from "../xmss.js";
+import {hasValidatorPubkey, verifyXmssSignatureSet} from "../xmss.js";
 
 export type GossipBlockValidationResult = {
   /** Number of skipped slots between the block and its parent (blockSlot - parentSlot - 1) */
@@ -187,9 +188,25 @@ export async function validateGossipBlock(
   // [IGNORE] The block's parent execution payload (defined by bid.parent_block_hash) has been seen
   // (via gossip or non-gossip sources) (a client MAY queue blocks for processing once the parent payload is retrieved).
   if (isGloasBeaconBlock(block)) {
-    const parentBlockHashHex = toRootHex(block.body.signedExecutionPayloadBid.message.parentBlockHash);
+    const {parentBlockHash} = block.body.signedExecutionPayloadBid.message;
+    const parentBlockHashHex = toRootHex(parentBlockHash);
     const parentPayloadBlock = chain.forkChoice.getBlockHexAndBlockHash(parentRoot, parentBlockHashHex);
     if (parentPayloadBlock === null) {
+      // [REJECT] If the parent is not full, the bid builds on the parent's execution head.
+      // Only the payload of the parent's own bid can still arrive, and a pre-Gloas parent already carries its payload.
+      // The signature is not verified yet, only use a cached state and never replay blocks for this check
+      const parentState = chain.regen.getStateSync(parentBlock.stateRoot);
+      const isParentPayloadPending =
+        parentState === null ||
+        (isStatePostGloas(parentState) &&
+          byteArrayEquals(parentState.latestExecutionPayloadBid.blockHash, parentBlockHash));
+      if (!isParentPayloadPending) {
+        throw new BlockGossipError(GossipAction.REJECT, {
+          code: BlockErrorCode.BID_PARENT_BLOCK_HASH_MISMATCH,
+          parentRoot,
+          parentBlockHash: parentBlockHashHex,
+        });
+      }
       throw new BlockGossipError(GossipAction.IGNORE, {
         code: BlockErrorCode.PARENT_PAYLOAD_UNKNOWN,
         parentRoot,
@@ -278,6 +295,19 @@ export async function validateGossipBlock(
   const canUseParentState =
     blockEpoch - parentEpoch <= MIN_SEED_LOOKAHEAD &&
     !(isIzarUpgradeEpoch(config, blockEpoch) && parentEpoch < blockEpoch);
+
+  // Do not regenerate the validation state for a block without a valid signature
+  if (!canUseParentState || chain.regen.getStateSync(parentBlock.stateRoot) === null) {
+    if (!hasValidatorPubkey(chain.pubkeyCache, proposerIndex)) {
+      throw new BlockGossipError(GossipAction.REJECT, {
+        code: BlockErrorCode.UNKNOWN_PROPOSER,
+        slot: blockSlot,
+        root: blockRoot,
+        proposerIndex,
+      });
+    }
+    await verifyBlockProposerSignature(chain, signedBlock, blockRoot);
+  }
 
   const getValidationState = async () => {
     const getPreState = () =>

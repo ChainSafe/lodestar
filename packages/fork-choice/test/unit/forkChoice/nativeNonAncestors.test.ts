@@ -146,4 +146,30 @@ describe("NativeForkChoice non-ancestors", () => {
     const {nonAncestors} = forkChoice.getAllAncestorAndNonAncestorBlocksDefaultStatus(nextFinalizedRoot);
     expect(nonAncestors.map((b) => [b.blockRoot, b.payloadStatus])).toEqual([[finalizedRoot, PayloadStatus.FULL]]);
   });
+
+  it("still lists the blocks of a later finalization after pruning for a lagging archive job", () => {
+    const forkChoice = newForkChoice();
+    forkChoice.setPruneThreshold(0);
+    forkChoice.updateTime(3 * SLOTS_PER_EPOCH);
+    const first = importBlock(forkChoice, SLOTS_PER_EPOCH, genesisRoot);
+    const orphan = importBlock(forkChoice, SLOTS_PER_EPOCH + 1, fromHexString(first));
+    const firstFinalized = {epoch: 1, root: fromHexString(first)};
+    const second = importBlock(
+      forkChoice,
+      2 * SLOTS_PER_EPOCH,
+      fromHexString(first),
+      stateWith(firstFinalized, firstFinalized)
+    );
+    const secondFinalized = {epoch: 2, root: fromHexString(second)};
+    importBlock(forkChoice, 3 * SLOTS_PER_EPOCH, fromHexString(second), stateWith(secondFinalized, secondFinalized));
+    expect(forkChoice.getFinalizedCheckpoint().rootHex).toBe(second);
+
+    const pruneRoots = (root: RootHex) => new Set(forkChoice.prune(root).map((b) => b.blockRoot));
+    expect(pruneRoots(first)).toEqual(new Set([getBlockRoot(genesisSlot)]));
+    const {ancestors, nonAncestors} = forkChoice.getAllAncestorAndNonAncestorBlocksDefaultStatus(second);
+    expect(ancestors.map((b) => b.blockRoot)).toEqual([second, first]);
+    expect(nonAncestors.map((b) => b.blockRoot)).toEqual([orphan]);
+
+    expect(pruneRoots(second)).toEqual(new Set([first, orphan]));
+  });
 });

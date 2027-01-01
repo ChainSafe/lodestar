@@ -322,7 +322,7 @@ describe("block archive repository", () => {
     expect(await blockArchive.get(count - 1)).not.toBeNull();
   });
 
-  it.each([ForkName.gloas, ForkName.heze])("archives and removes block root indexes in %s", async (fork) => {
+  it.each([ForkName.gloas, ForkName.heze] as const)("archives and removes block root indexes in %s", async (fork) => {
     blockArchive = new BlockArchiveRepository(getConfig(fork), db);
     const forkTypes = sszTypesFor(fork as ForkPreIzar);
     const block = forkTypes.SignedBeaconBlock.defaultValue();

@@ -138,7 +138,7 @@ fn onboardBuilders(allocator: Allocator, io: std.Io, config: *const BeaconConfig
                 onboarded += 1;
                 continue;
             }
-            const validator_index = epoch_cache.pubkey_cache.get(io, deposit.pubkey);
+            const validator_index = try epoch_cache.getValidatorIndex(io, state, &deposit.pubkey);
             if (!try isValidatorKnown(.gloas, state, validator_index)) {
                 // Walk oldest first: a valid validator deposit suppresses all later
                 // signatures for this pubkey, matching the pre-verification scanner.

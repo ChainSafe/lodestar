@@ -6,6 +6,7 @@ import {SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, XMSS_PUBKEY_SIZE} from "@lod
 import {BeaconStateView, IBeaconStateView, IBeaconStateViewGloas} from "@lodestar/state-transition";
 import {ssz} from "@lodestar/types";
 import {
+  filterStateValidatorsByStatus,
   getBuilderIndexByPubkey,
   getStateBuilderIndex,
   getStateResponseWithRegen,
@@ -13,7 +14,8 @@ import {
   resolveStateId,
 } from "../../../../../../src/api/impl/beacon/state/utils.js";
 import {NodeIsSyncing, ValidationError} from "../../../../../../src/api/impl/errors.js";
-import {IBeaconChain} from "../../../../../../src/chain/index.js";
+import {ArchiveStore} from "../../../../../../src/chain/archiveStore/archiveStore.js";
+import {BeaconChain, IBeaconChain} from "../../../../../../src/chain/index.js";
 import {IBeaconSync, SyncState} from "../../../../../../src/sync/index.js";
 import {generateCachedAltairState} from "../../../../../utils/state.js";
 
@@ -115,6 +117,17 @@ describe("beacon state api utils", () => {
     it("should reject pubkeys of a wrong length", () => {
       expect(getStateValidatorIndex("0x1234", state, pubkeyCache)).toMatchObject({valid: false, code: 400});
     });
+
+    it("should find a validator that is not in the pubkey cache", () => {
+      const index = state.validatorCount - 1;
+      const {pubkey} = state.getValidator(index);
+      const smallerCache = {size: index - 1, getIndex: () => null} as unknown as typeof pubkeyCache;
+      expect(getStateValidatorIndex(pubkey, state, smallerCache)).toEqual({valid: true, validatorIndex: index});
+      expect(getStateValidatorIndex(new Uint8Array(48), state, smallerCache).valid).toBe(false);
+      const statuses = ["active", "pending", "exited", "withdrawal"];
+      const validators = filterStateValidatorsByStatus(statuses, state, smallerCache, 0);
+      expect(validators.map((validator) => validator.index)).toEqual([index - 1, index]);
+    });
   });
 
   describe("getStateBuilderIndex", () => {
@@ -209,6 +222,32 @@ describe("beacon state api utils", () => {
         await expect(getStateResponseWithRegen(syncingChain, sync, stateId), stateId).resolves.toBeDefined();
       }
     });
+
+    it.each([5 * SLOTS_PER_EPOCH, "genesis"])(
+      "returns a 404 for state id %s before the finalized block without --serveHistoricalState",
+      async (stateId) => {
+        const forkChoice = {
+          getHead: () => ({slot: 10 * SLOTS_PER_EPOCH}),
+          getFinalizedBlock: () => ({slot: 8 * SLOTS_PER_EPOCH}),
+        };
+        const chain = {
+          clock: {currentSlot: 10 * SLOTS_PER_EPOCH},
+          forkChoice,
+          opts: {serveHistoricalState: false},
+          archiveStore: {
+            chain: {forkChoice},
+            getHistoricalStateBySlot: ArchiveStore.prototype.getHistoricalStateBySlot,
+          },
+          getHistoricalStateBySlot: BeaconChain.prototype.getHistoricalStateBySlot,
+        } as unknown as IBeaconChain;
+        const synced = {state: SyncState.Synced} as unknown as IBeaconSync;
+
+        await expect(getStateResponseWithRegen(chain, synced, stateId)).rejects.toMatchObject({
+          statusCode: 404,
+          message: expect.stringContaining("--serveHistoricalState"),
+        });
+      }
+    );
   });
 
   describe("getStateResponseWithRegen head", () => {

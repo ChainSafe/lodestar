@@ -48,10 +48,6 @@ fn putControl(control: []align(8) u8, level: i32, kind: i32, value: anytype) usi
     return space;
 }
 
-pub fn linkLocal(octets: [16]u8) bool {
-    return octets[0] == 0xfe and octets[1] & 0xc0 == 0x80;
-}
-
 /// Asks the kernel to report each datagram's destination address.
 pub fn reportDestination(handle: net.Socket.Handle, family: std.meta.Tag(net.IpAddress)) std.posix.E {
     const p = std.posix;
@@ -102,7 +98,7 @@ pub fn destination(control: []const u8, port: u16) error{InvalidDestinationAddre
         if (header.level == p.IPPROTO.IPV6 and header.type == ipv6_pktinfo and data.len >= @sizeOf(p.in6_pktinfo)) {
             const info = std.mem.bytesToValue(p.in6_pktinfo, data[0..@sizeOf(p.in6_pktinfo)]);
             if (info.addr[0] == 0xff or std.mem.allEqual(u8, &info.addr, 0)) return error.InvalidDestinationAddress;
-            const interface: u32 = if (linkLocal(info.addr)) @intCast(info.ifindex) else 0;
+            const interface: u32 = if (Address.isIp6LinkLocal(info.addr)) @intCast(info.ifindex) else 0;
             return .{ .ip6 = .{ .octets = info.addr, .port = port, .interface = interface } };
         }
         offset += std.mem.alignForward(usize, header.len, control_alignment);
@@ -130,7 +126,7 @@ pub fn pinSource(control: []align(8) u8, from: Address) usize {
         }),
         .ip6 => |ip| putControl(control, p.IPPROTO.IPV6, ipv6_pktinfo, p.in6_pktinfo{
             .addr = ip.octets,
-            .ifindex = if (linkLocal(ip.octets)) @intCast(ip.interface) else 0,
+            .ifindex = if (Address.isIp6LinkLocal(ip.octets)) @intCast(ip.interface) else 0,
         }),
     };
 }
@@ -228,7 +224,7 @@ pub fn route(io: std.Io, probe: net.Socket.Handle, peer: *const net.IpAddress) S
     // Darwin disconnects and then reports the unspecified family as unsupported.
     if (named != .SUCCESS or (disconnected != .SUCCESS and (os == .linux or disconnected != .AFNOSUPPORT))) return error.SourceUnavailable;
     var source = Address.fromNetwork(compat.addressFromPosix(&storage));
-    if (source == .ip6 and !linkLocal(source.ip6.octets)) source.ip6.interface = 0;
+    if (source == .ip6 and !Address.isIp6LinkLocal(source.ip6.octets)) source.ip6.interface = 0;
     return source;
 }
 
