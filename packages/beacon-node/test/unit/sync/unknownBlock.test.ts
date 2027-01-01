@@ -57,7 +57,7 @@ import {
 } from "../../../src/sync/types.js";
 import {BlockInputSync, PAYLOAD_POLL_INTERVAL_MS, UnknownBlockPeerBalancer} from "../../../src/sync/unknownBlock.js";
 import {DownloadByRootErrorCode} from "../../../src/sync/utils/downloadByRoot.js";
-import {ClockEvent} from "../../../src/util/clock.js";
+import {ClockEvent, IClock} from "../../../src/util/clock.js";
 import {CustodyConfig} from "../../../src/util/dataColumns.js";
 import {PeerIdStr} from "../../../src/util/peerId.js";
 import {SerializedCache} from "../../../src/util/serializedCache.js";
@@ -2358,7 +2358,9 @@ describe("UnknownBlockSync", () => {
       custodyConfig = {sampledColumns: [], sampleGroups: [[]]} as unknown as CustodyConfig,
       networkOverrides,
       peers = [],
+      clockSlot = 2,
     }: {
+      clockSlot?: number;
       chainOverrides?: Partial<IBeaconChain>;
       custodyConfig?: CustodyConfig;
       networkOverrides?: Partial<INetwork>;
@@ -2375,7 +2377,7 @@ describe("UnknownBlockSync", () => {
 
       // start of the slot by default, so the poll loop sleeps to PAYLOAD_DUE and does not tick
       // unless a test advances timers. Tests that exercise the poll set the clock themselves
-      const clock = new ClockStopped(0);
+      const clock = new ClockStopped(clockSlot);
 
       const chain = {
         emitter,
@@ -3120,8 +3122,10 @@ describe("UnknownBlockSync", () => {
         custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
         networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
         peers: [{peerId: peer, custodyColumns: [0]}],
+        clockSlot: 0,
       });
-      // a slot-less search is added to pendingPayloads and fetched right away
+      // from PAYLOAD_DUE on a slot-less search of the current slot's block is fetched right away
+      (chain.clock as ClockStopped).setMsIntoSlot(gloasConfig.getPayloadDueMs(ForkName.gloas));
       emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
         rootHex: blockRootHex,
         peer,
@@ -3266,6 +3270,487 @@ describe("UnknownBlockSync", () => {
       }
     });
 
+    function setupKnownBlockPayloadSearch(opts: {blockSlot: number; peers: PeerIdStr[]}) {
+      const fixture = buildPayloadFixture({blobCount: 0, sampledColumns: [], slot: opts.blockSlot});
+      const {blockRootHex, payloadInput, envelope} = fixture;
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const processExecutionPayload = vi.fn().mockResolvedValue(undefined);
+      const ctx = setupPayloadSyncTest({
+        chainOverrides: {
+          processExecutionPayload,
+          seenPayloadEnvelopeInputCache: {
+            add: vi.fn(),
+            get: vi.fn().mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            getOrReload: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            prune: vi.fn(),
+            remove: vi.fn(),
+          } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => root === blockRootHex),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) =>
+                root === blockRootHex ? ({slot: opts.blockSlot} as ProtoBlock) : null
+              ),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: opts.peers.map((peerId) => ({peerId})),
+        clockSlot: 0,
+      });
+      return {...fixture, ...ctx, sendExecutionPayloadEnvelopesByRoot, processExecutionPayload};
+    }
+
+    it("requests the payload of a past slot at once if a payload attestation or column claimed a later slot for it", async () => {
+      const peer = await getRandPeerIdStr();
+      const s = setupKnownBlockPayloadSearch({blockSlot: 0, peers: [peer]});
+      const clock = s.chain.clock as ClockStopped;
+      let nowMs = 0;
+      // the stopped clock returns the same time for every slot
+      vi.spyOn(clock as IClock, "msFromSlot").mockImplementation((slot) => nowMs - slot * 12_000);
+      let imported = false;
+      s.processExecutionPayload.mockImplementation(async () => {
+        imported = true;
+      });
+      vi.mocked(s.chain.forkChoice.hasPayloadHexUnsafe).mockImplementation(() => imported);
+      // last 300 ms of slot 0, unvalidated PTC vote or column that claims slot 1 for the block of slot 0
+      nowMs = 11_700;
+      s.emitter.emit(ChainEvent.unknownEnvelopeBlockRootSlot, {
+        rootHex: s.blockRootHex,
+        slot: 1,
+        source: BlockInputSource.network_processor,
+      });
+      await sleep(50);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+      expect(imported).toBe(true);
+    });
+
+    it("requests the payload of the current slot only from PAYLOAD_DUE on if a peer references it earlier", async () => {
+      const peer = await getRandPeerIdStr();
+      const other = await getRandPeerIdStr();
+      const s = setupKnownBlockPayloadSearch({blockSlot: 0, peers: [peer, other]});
+      // clock slot 0 === block slot 0, 0 ms into the slot
+      (s.chain.clock as ClockStopped).setMsIntoSlot(0);
+      (s.chain.clock as ClockStopped).emit(ClockEvent.slot, 0);
+
+      s.emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: s.blockRootHex,
+        peer,
+        source: BlockInputSource.network_processor,
+      });
+      await sleep(50);
+
+      const requested = s.sendExecutionPayloadEnvelopesByRoot.mock.calls.length;
+      const stored = s.payloadInput.hasPayloadEnvelope() ? s.payloadInput.getPayloadEnvelopeSource().source : null;
+      const imported = s.processExecutionPayload.mock.calls.length;
+      expect({requested, stored, imported}).toEqual({requested: 0, stored: null, imported: 0});
+
+      // at PAYLOAD_DUE the poll loop must make sure the root is searched
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      (s.chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledWith(peer, [s.blockRoot]);
+      expect(s.payloadInput.getPayloadEnvelopeSource().source).toBe(PayloadEnvelopeInputSource.byRoot);
+      expect(s.processExecutionPayload).toHaveBeenCalledWith(s.payloadInput);
+    });
+
+    it("does not request the payload of the current slot if the poll timer fires before PAYLOAD_DUE on the clock", async () => {
+      const peer = await getRandPeerIdStr();
+      const s = setupKnownBlockPayloadSearch({blockSlot: 0, peers: [peer]});
+      const clock = s.chain.clock as ClockStopped;
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      clock.setMsIntoSlot(0);
+      clock.emit(ClockEvent.slot, 0);
+      s.emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: s.blockRootHex,
+        peer,
+        source: BlockInputSource.network_processor,
+      });
+
+      // the timer is done while the clock is still short of PAYLOAD_DUE
+      clock.setMsIntoSlot(payloadDueMs - 5);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
+      expect(s.payloadInput.hasPayloadEnvelope()).toBe(false);
+
+      clock.setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(5);
+      await sleep(50);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
+    it("requests the payload of the current slot at once if a peer references it after PAYLOAD_DUE", async () => {
+      const peer = await getRandPeerIdStr();
+      const s = setupKnownBlockPayloadSearch({blockSlot: 0, peers: [peer]});
+      (s.chain.clock as ClockStopped).setMsIntoSlot(gloasConfig.getPayloadDueMs(ForkName.gloas));
+      s.emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: s.blockRootHex,
+        peer,
+        source: BlockInputSource.network_processor,
+      });
+      await sleep(50);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
+    it("requests the payload of a previous slot at once if a peer references it", async () => {
+      const peer = await getRandPeerIdStr();
+      const s = setupKnownBlockPayloadSearch({blockSlot: 4, peers: [peer]});
+      (s.chain.clock as ClockStopped).setSlot(5);
+      (s.chain.clock as ClockStopped).setMsIntoSlot(0);
+      s.emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: s.blockRootHex,
+        peer,
+        source: BlockInputSource.network_processor,
+      });
+      await sleep(50);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
+    it("defers an optimistic payload search for the next slot until its PAYLOAD_DUE", async () => {
+      const peer = await getRandPeerIdStr();
+      const s = setupKnownBlockPayloadSearch({blockSlot: 1, peers: [peer]});
+      // clock slot 0, the optimistic search carries slot 1
+      (s.chain.clock as ClockStopped).emit(ClockEvent.slot, 0);
+      (s.chain.clock as ClockStopped).setMsIntoSlot(-500);
+      s.emitter.emit(ChainEvent.unknownEnvelopeBlockRootSlot, {
+        rootHex: s.blockRootHex,
+        slot: 1,
+        source: BlockInputSource.network_processor,
+      });
+      await sleep(50);
+      const requested = s.sendExecutionPayloadEnvelopesByRoot.mock.calls.length;
+      expect(requested).toBe(0);
+
+      // next slot: searched at its PAYLOAD_DUE
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      (s.chain.clock as ClockStopped).setSlot(1);
+      (s.chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
+      (s.chain.clock as ClockStopped).emit(ClockEvent.slot, 1);
+      await vi.advanceTimersByTimeAsync(PAYLOAD_POLL_INTERVAL_MS);
+      await sleep(50);
+      expect(s.sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
+    it("defers the parent payload of a pending block if the parent is the block of the current slot", async () => {
+      const peer = await getRandPeerIdStr();
+      const parentPayloadHash = Buffer.alloc(32, 0x33);
+      const {
+        blockRoot: parentRoot,
+        blockRootHex: parentRootHex,
+        payloadInput,
+        envelope,
+      } = buildPayloadFixture({blobCount: 0, blockHash: parentPayloadHash, sampledColumns: [], slot: 0});
+
+      const childBlock = ssz.gloas.SignedBeaconBlock.defaultValue();
+      childBlock.message.slot = 1;
+      childBlock.message.parentRoot = parentRoot;
+      childBlock.message.body.signedExecutionPayloadBid.message.parentBlockRoot = parentRoot;
+      childBlock.message.body.signedExecutionPayloadBid.message.parentBlockHash = parentPayloadHash;
+      const childBlockRootHex = toRootHex(ssz.gloas.BeaconBlock.hashTreeRoot(childBlock.message));
+      const childBlockInput = createGloasBlockInput({
+        block: childBlock,
+        blockRootHex: childBlockRootHex,
+        seenTimestampSec: Date.now() / 1000,
+        source: BlockInputSource.gossip,
+      });
+
+      let hasParentPayload = false;
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const processExecutionPayload = vi.fn().mockImplementation(async () => {
+        hasParentPayload = true;
+        emitter.emit(routes.events.EventType.executionPayload, {
+          slot: 0,
+          builderIndex: 0,
+          blockHash: toRootHex(parentPayloadHash),
+          blockRoot: parentRootHex,
+          executionOptimistic: false,
+        });
+      });
+      const processBlock = vi.fn().mockResolvedValue(undefined);
+      const {chain, emitter} = setupPayloadSyncTest({
+        chainOverrides: {
+          processExecutionPayload,
+          processBlock,
+          seenPayloadEnvelopeInputCache: {
+            add: vi.fn(),
+            get: vi.fn().mockImplementation((root: string) => (root === parentRootHex ? payloadInput : undefined)),
+            getOrReload: vi
+              .fn()
+              .mockImplementation((root: string) => (root === parentRootHex ? payloadInput : undefined)),
+            remove: vi.fn(),
+          } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+          forkChoice: {
+            hasPayloadHexUnsafe: vi
+              .fn()
+              .mockImplementation((root: string) => root === parentRootHex && hasParentPayload),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => root === parentRootHex),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) => (root === parentRootHex ? ({slot: 0} as ProtoBlock) : null)),
+            getBlockHexAndBlockHash: vi
+              .fn()
+              .mockImplementation((root: string, hash: string) =>
+                root === parentRootHex && hash === toRootHex(parentPayloadHash) && hasParentPayload
+                  ? ({slot: 0} as ProtoBlock)
+                  : null
+              ),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [{peerId: peer}],
+        clockSlot: 0,
+      });
+      // clock slot 0 === parent slot 0, 0 ms into the slot
+      (chain.clock as ClockStopped).setMsIntoSlot(0);
+      (chain.clock as ClockStopped).emit(ClockEvent.slot, 0);
+
+      emitter.emit(ChainEvent.blockUnknownParent, {
+        blockInput: childBlockInput,
+        peer,
+        source: BlockInputSource.gossip,
+      });
+      await sleep(50);
+      const requested = sendExecutionPayloadEnvelopesByRoot.mock.calls.length;
+      const stored = payloadInput.hasPayloadEnvelope() ? payloadInput.getPayloadEnvelopeSource().source : null;
+      expect({requested, stored}).toEqual({requested: 0, stored: null});
+
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+      expect(processExecutionPayload).toHaveBeenCalledTimes(1);
+      expect(processBlock).toHaveBeenCalledTimes(1);
+    });
+
+    it("holds an envelope downloaded for an unknown root until PAYLOAD_DUE if its block is of the current slot", async () => {
+      const peer = await getRandPeerIdStr();
+      const {block, blockRootHex, payloadInput, envelope} = buildPayloadFixture({
+        blobCount: 0,
+        sampledColumns: [],
+        slot: 0,
+      });
+      const parentRootHex = toRootHex(block.message.parentRoot);
+
+      let cachedPayloadInput: PayloadEnvelopeInput | undefined;
+      const knownRoots = new Set([parentRootHex]);
+
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const sendBeaconBlocksByRoot = vi.fn().mockResolvedValue([block]);
+      const processExecutionPayload = vi.fn().mockResolvedValue(undefined);
+      const processBlock = vi.fn().mockImplementation(async () => {
+        cachedPayloadInput = payloadInput;
+        knownRoots.add(blockRootHex);
+        emitter.emit(routes.events.EventType.block, {slot: 0, block: blockRootHex, executionOptimistic: false});
+      });
+      const {chain, emitter} = setupPayloadSyncTest({
+        chainOverrides: {
+          processBlock,
+          processExecutionPayload,
+          seenPayloadEnvelopeInputCache: {
+            add: vi.fn(),
+            get: vi.fn().mockImplementation((root: string) => (root === blockRootHex ? cachedPayloadInput : undefined)),
+            getOrReload: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? cachedPayloadInput : undefined)),
+            remove: vi.fn(),
+          } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+          seenBlockInputCache: {
+            getByBlock: ({
+              block,
+              blockRootHex,
+              seenTimestampSec,
+              source,
+            }: {
+              block: gloas.SignedBeaconBlock;
+              blockRootHex: string;
+              seenTimestampSec: number;
+              source: BlockInputSource;
+            }) => createGloasBlockInput({block, blockRootHex, seenTimestampSec, source}),
+            prune: vi.fn(),
+            isVerifiedProposerSignature: vi.fn().mockReturnValue(true),
+          } as unknown as SeenBlockInput,
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => knownRoots.has(root)),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) =>
+                knownRoots.has(root) ? ({slot: root === blockRootHex ? 0 : -1} as ProtoBlock) : null
+              ),
+            getBlockHexAndBlockHash: vi
+              .fn()
+              .mockImplementation((root: string, hash: string) =>
+                root === parentRootHex &&
+                hash === toRootHex(block.message.body.signedExecutionPayloadBid.message.parentBlockHash)
+                  ? ({slot: -1} as ProtoBlock)
+                  : null
+              ),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot, sendBeaconBlocksByRoot},
+        peers: [{peerId: peer}],
+        clockSlot: 0,
+      });
+      (chain.clock as ClockStopped).setMsIntoSlot(0);
+      (chain.clock as ClockStopped).emit(ClockEvent.slot, 0);
+
+      emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {
+        rootHex: blockRootHex,
+        peer,
+        source: BlockInputSource.gossip,
+      });
+      await sleep(50);
+
+      const requested = sendExecutionPayloadEnvelopesByRoot.mock.calls.length;
+      const blockImported = processBlock.mock.calls.length;
+      const stored = payloadInput.hasPayloadEnvelope() ? payloadInput.getPayloadEnvelopeSource().source : null;
+      const imported = processExecutionPayload.mock.calls.length;
+      expect({requested, blockImported, stored, imported}).toEqual({
+        requested: 1,
+        blockImported: 1,
+        stored: null,
+        imported: 0,
+      });
+
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+      expect(payloadInput.hasPayloadEnvelope()).toBe(true);
+      expect(processExecutionPayload).toHaveBeenCalledWith(payloadInput);
+    });
+    it("searches a deferred payload of a non-head block at PAYLOAD_DUE if the head payload is imported", async () => {
+      const peer = await getRandPeerIdStr();
+      const headRootHex = `0x${"aa".repeat(32)}`;
+      const fixture = buildPayloadFixture({blobCount: 0, sampledColumns: [], slot: 0});
+      const {blockRootHex, payloadInput, envelope} = fixture;
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockResolvedValue([envelope]);
+      const {chain, emitter} = setupPayloadSyncTest({
+        chainOverrides: {
+          seenPayloadEnvelopeInputCache: {
+            add: vi.fn(),
+            get: vi.fn().mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            getOrReload: vi
+              .fn()
+              .mockImplementation((root: string) => (root === blockRootHex ? payloadInput : undefined)),
+            remove: vi.fn(),
+          } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+          forkChoice: {
+            // the payload of the head block was delivered by gossip
+            hasPayloadHexUnsafe: vi.fn().mockImplementation((root: string) => root === headRootHex),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => root === blockRootHex || root === headRootHex),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) =>
+                root === blockRootHex || root === headRootHex ? ({slot: 0} as ProtoBlock) : null
+              ),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: 0, blockRoot: headRootHex} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
+        peers: [{peerId: peer}],
+        clockSlot: 1,
+      });
+      // slot 1, genesis slot 0 has no payload envelope and is never watched
+      (chain.clock as ClockStopped).setSlot(1);
+      vi.mocked(chain.forkChoice.getBlockHexDefaultStatus).mockImplementation((root: string) =>
+        root === blockRootHex || root === headRootHex ? ({slot: 1} as ProtoBlock) : null
+      );
+      vi.mocked(chain.forkChoice.getHead).mockReturnValue({slot: 1, blockRoot: headRootHex} as ProtoBlock);
+      (chain.clock as ClockStopped).setMsIntoSlot(0);
+      (chain.clock as ClockStopped).emit(ClockEvent.slot, 1);
+
+      emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {rootHex: blockRootHex, peer, source: BlockInputSource.gossip});
+      await sleep(50);
+      expect(sendExecutionPayloadEnvelopesByRoot).not.toHaveBeenCalled();
+
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
+    it("holds an envelope until PAYLOAD_DUE if its block of the current slot is imported while it is requested", async () => {
+      const peer = await getRandPeerIdStr();
+      const {block, blockRootHex, payloadInput, envelope} = buildPayloadFixture({
+        blobCount: 0,
+        sampledColumns: [],
+        slot: 0,
+      });
+      let cachedPayloadInput: PayloadEnvelopeInput | undefined;
+      const knownRoots = new Set<string>();
+      const envelopeResponse = defer<gloas.SignedExecutionPayloadEnvelope[]>();
+      const sendExecutionPayloadEnvelopesByRoot = vi.fn().mockReturnValue(envelopeResponse.promise);
+      const sendBeaconBlocksByRoot = vi.fn().mockResolvedValue([block]);
+      const processExecutionPayload = vi.fn().mockResolvedValue(undefined);
+      const {chain, emitter} = setupPayloadSyncTest({
+        chainOverrides: {
+          processExecutionPayload,
+          seenPayloadEnvelopeInputCache: {
+            add: vi.fn(),
+            get: vi.fn().mockImplementation((root: string) => (root === blockRootHex ? cachedPayloadInput : undefined)),
+            getOrReload: vi
+              .fn()
+              .mockImplementation(async (root: string) => (root === blockRootHex ? cachedPayloadInput : undefined)),
+            remove: vi.fn(),
+          } as unknown as IBeaconChain["seenPayloadEnvelopeInputCache"],
+          forkChoice: {
+            hasPayloadHexUnsafe: vi.fn().mockReturnValue(false),
+            hasBlockHex: vi.fn().mockImplementation((root: string) => knownRoots.has(root)),
+            getBlockHexDefaultStatus: vi
+              .fn()
+              .mockImplementation((root: string) => (knownRoots.has(root) ? ({slot: 0} as ProtoBlock) : null)),
+            getFinalizedBlock: vi.fn().mockReturnValue({slot: 0} as ProtoBlock),
+            getHead: vi.fn().mockReturnValue({slot: -1, blockRoot: "0x00"} as ProtoBlock),
+          } as unknown as IForkChoice,
+        },
+        networkOverrides: {sendExecutionPayloadEnvelopesByRoot, sendBeaconBlocksByRoot},
+        peers: [{peerId: peer}],
+        clockSlot: 0,
+      });
+      (chain.clock as ClockStopped).setMsIntoSlot(0);
+      (chain.clock as ClockStopped).emit(ClockEvent.slot, 0);
+
+      // the root is not known yet, the envelope is requested without knowing the slot of its block
+      emitter.emit(ChainEvent.unknownEnvelopeBlockRoot, {rootHex: blockRootHex, peer, source: BlockInputSource.gossip});
+      await sleep(20);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+
+      // gossip imports the block before the response arrives
+      cachedPayloadInput = payloadInput;
+      knownRoots.add(blockRootHex);
+      emitter.emit(routes.events.EventType.block, {slot: 0, block: blockRootHex, executionOptimistic: false});
+      envelopeResponse.resolve([envelope]);
+      await sleep(50);
+
+      const stored = payloadInput.hasPayloadEnvelope() ? payloadInput.getPayloadEnvelopeSource().source : null;
+      const imported = processExecutionPayload.mock.calls.length;
+      expect({stored, imported}).toEqual({stored: null, imported: 0});
+
+      const payloadDueMs = gloasConfig.getPayloadDueMs(ForkName.gloas);
+      (chain.clock as ClockStopped).setMsIntoSlot(payloadDueMs);
+      await vi.advanceTimersByTimeAsync(payloadDueMs);
+      await sleep(50);
+      expect(payloadInput.hasPayloadEnvelope()).toBe(true);
+      expect(processExecutionPayload).toHaveBeenCalledWith(payloadInput);
+      expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
+    });
+
     it("defers an optimistic payload search until PAYLOAD_DUE, then searches", async () => {
       const peer = await getRandPeerIdStr();
       const {blockRootHex, envelope} = buildPayloadFixture({blobCount: 1, sampledColumns: [0], slot: 1});
@@ -3275,6 +3760,7 @@ describe("UnknownBlockSync", () => {
         custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
         networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
         peers: [{peerId: peer, custodyColumns: [0]}],
+        clockSlot: 0,
       });
 
       // early in the current slot: the payload is not due to exist yet
@@ -3380,6 +3866,7 @@ describe("UnknownBlockSync", () => {
         custodyConfig: {sampledColumns: [0], sampleGroups: [[0]]} as unknown as CustodyConfig,
         networkOverrides: {sendExecutionPayloadEnvelopesByRoot},
         peers: [{peerId: peer, custodyColumns: [0]}],
+        clockSlot: 0,
       });
 
       (chain.clock as ClockStopped).setMsIntoSlot(0);
