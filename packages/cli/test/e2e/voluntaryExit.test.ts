@@ -4,7 +4,7 @@ import {describe, expect, it, onTestFinished, vi} from "vitest";
 import {getClient} from "@lodestar/api";
 import {config} from "@lodestar/config/default";
 import {interopSecretKey} from "@lodestar/state-transition";
-import {execCliCommand, spawnCliCommand, stopChildProcess} from "@lodestar/test-utils";
+import {execCliCommand, getKeystoresStr, spawnCliCommand, stopChildProcess} from "@lodestar/test-utils";
 import {ssz} from "@lodestar/types";
 import {retry} from "@lodestar/utils";
 import {testFilesDir} from "../utils.js";
@@ -91,7 +91,7 @@ describe("voluntaryExit cmd", () => {
     httpClientController.abort();
   });
 
-  it("Perform a voluntary exit and save to folder", async () => {
+  it("saves exits for all selected key sources without --pubkeys", async () => {
     const restPort = 9596;
     const saveExitsPath = path.join(testFilesDir, "saveExitsPath");
 
@@ -128,15 +128,25 @@ describe("voluntaryExit cmd", () => {
     const indexesToExit = [0, 1];
     const pubkeysToExit = indexesToExit.map((i) => interopSecretKey(i).toPublicKey().toHex());
 
+    const dataDir = fs.mkdtempSync(path.join(testFilesDir, "exit-keys-"));
+    const keystorePath = path.join(dataDir, "keystore.json");
+    const passwordPath = path.join(dataDir, "password.txt");
+    const password = "test-password";
+    const [keystore] = await getKeystoresStr(password, [interopSecretKey(1).toHex()]);
+    fs.writeFileSync(keystorePath, keystore);
+    fs.writeFileSync(passwordPath, password);
+
     await execCliCommand(
       "packages/cli/bin/lodestar.js",
       [
         "validator",
         "voluntary-exit",
         "--network=dev",
-        "--interopIndexes=0..3",
+        `--dataDir=${dataDir}`,
+        "--interopIndexes=0..0",
+        `--importKeystores=${keystorePath}`,
+        `--importKeystoresPassword=${passwordPath}`,
         `--server=${baseUrl}`,
-        `--pubkeys=${pubkeysToExit.join(",")}`,
         `--saveExitsPath=${saveExitsPath}`,
       ],
       {pipeStdioToParent: false, logPrefix: "voluntary-exit-file"}

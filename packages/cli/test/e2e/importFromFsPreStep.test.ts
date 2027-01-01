@@ -33,13 +33,18 @@ describe("import from fs then validate", () => {
       fs.writeFileSync(path.join(importFromDir, `keystore_${i}.json`), keystoresStr[i]);
     }
 
+    const logFile = path.join(dataDir, "import.log");
     const stdout = await execCliCommand("packages/cli/bin/lodestar.js", [
       "validator import",
       `--dataDir ${dataDir}`,
       `--importKeystores ${importFromDir}`,
+      `--importKeystores ${path.join(importFromDir, "keystore_0.json")}`,
       `--importKeystoresPassword ${passphraseFilepath}`,
+      `--logFile ${logFile}`,
+      "--logFileDailyRotate 0",
     ]);
 
+    expect(fs.readFileSync(logFile, "utf8")).toContain("Ignoring duplicate keystore paths");
     for (let i = 0; i < keyCount; i++) {
       expect(stdout).toContain(pubkeys[i]);
     }

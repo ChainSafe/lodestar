@@ -58,6 +58,7 @@ describe("import remoteKeys from api", () => {
     const importAgainRes = await keymanagerClient.importRemoteKeys({
       remoteSigners: pubkeysToAdd.map((pubkey) => ({pubkey, url})),
     });
+    expect(importAgainRes.status).toBe(HttpStatusCode.OK);
     expectDeepEquals(
       importAgainRes.value(),
       pubkeysToAdd.map(() => ({status: ImportRemoteKeyStatus.duplicate})),

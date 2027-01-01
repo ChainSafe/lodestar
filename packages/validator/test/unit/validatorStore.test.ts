@@ -21,9 +21,17 @@ import {
   computeStartSlotAtEpoch,
 } from "@lodestar/state-transition";
 import {bellatrix, ssz} from "@lodestar/types";
-import {ValidatorProposerConfig, ValidatorStore, defaultOptions} from "../../src/services/validatorStore.js";
+import {DoppelgangerService} from "../../src/services/doppelgangerService.js";
+import {IndicesService} from "../../src/services/indices.js";
+import {
+  SignerType,
+  ValidatorProposerConfig,
+  ValidatorStore,
+  defaultOptions,
+} from "../../src/services/validatorStore.js";
 import {InvalidAttestationErrorCode, InvalidBlockErrorCode} from "../../src/slashingProtection/index.js";
 import {getApiClientStub, mockApiResponse} from "../utils/apiStub.js";
+import {ClockMock} from "../utils/clock.js";
 import {getMockedLogger} from "../utils/logger.js";
 import {SlashingProtectionMock} from "../utils/slashingProtectionMock.js";
 import {initValidatorStore} from "../utils/validatorStore.js";
@@ -63,6 +71,83 @@ describe("ValidatorStore", () => {
 
   afterEach(() => {
     vi.resetAllMocks();
+  });
+
+  it("keeps the first registration when a local and remote signer race for one key", async () => {
+    const store = await initValidatorStore([], api);
+    const pubkey = toHexString(pubkeys[0]);
+    const added = await Promise.all([
+      store.addSigner({type: SignerType.Local, secretKey: secretKeys[0]}),
+      store.addSigner({
+        type: SignerType.Remote,
+        pubkey: `0x${pubkey.slice(2).toUpperCase()}`,
+        url: "http://signer:9000",
+      }),
+    ]);
+    expect(added).toEqual([true, false]);
+    expect(store.votingPubkeys()).toEqual([pubkey]);
+    expect(store.getSigner(pubkey)?.type).toBe(SignerType.Local);
+  });
+
+  it("indexes a remote signer by lowercase pubkey and keeps the pubkey it was given", async () => {
+    const store = await initValidatorStore([], api);
+    const key = toHexString(pubkeys[0]);
+    const pubkey = `0x${key.slice(2).toUpperCase()}`;
+    const signer = {type: SignerType.Remote, pubkey, url: "http://signer:9000"} as const;
+    await store.addSigner(signer);
+
+    expect(store.votingPubkeys()).toEqual([key]);
+    expect(store.getSigner(key)).toEqual(signer);
+    expect(store.getRemoteSignerPubkeys(signer.url)).toEqual([key]);
+  });
+
+  it("applies a proposer config keyed by an uppercase pubkey", async () => {
+    const key = toHexString(pubkeys[0]);
+    const feeRecipient = `0x${"aa".repeat(20)}`;
+    const store = await initValidatorStore([secretKeys[0]], api, chainConfig, {
+      defaultConfig: {},
+      proposerConfig: {[`0x${key.slice(2).toUpperCase()}`]: {feeRecipient}},
+    });
+
+    expect(store.getFeeRecipient(key)).toBe(feeRecipient);
+  });
+
+  it("releases a pending key if doppelganger registration fails", async () => {
+    const logger = getMockedLogger();
+    const indicesService = new IndicesService(logger, api, null);
+    const slashingProtection = new SlashingProtectionMock();
+    const doppelgangerService = new DoppelgangerService(
+      logger,
+      new ClockMock(),
+      api,
+      indicesService,
+      slashingProtection,
+      vi.fn(),
+      null
+    );
+    const store = await ValidatorStore.init(
+      {
+        config: createBeaconConfig(chainConfig, ZERO_HASH),
+        indicesService,
+        slashingProtection,
+        doppelgangerService,
+        metrics: null,
+      },
+      []
+    );
+    const pubkey = toHexString(pubkeys[0]);
+    const signer = {type: SignerType.Local, secretKey: secretKeys[0]} as const;
+    vi.spyOn(doppelgangerService, "registerValidator").mockRejectedValueOnce(new Error("registration failed"));
+    const registration = store.addSigner(signer);
+    expect(store.hasSignerOrPending(pubkey)).toBe(true);
+    expect(store.hasVotingPubkey(pubkey)).toBe(false);
+    // A concurrent registration waits for the first one and takes the key when it fails
+    const concurrent = store.addSigner(signer);
+    await expect(registration).rejects.toThrow("registration failed");
+    await expect(concurrent).resolves.toBe(true);
+    expect(store.hasSignerOrPending(pubkey)).toBe(true);
+    expect(store.hasVotingPubkey(pubkey)).toBe(true);
+    await expect(store.addSigner(signer)).resolves.toBe(false);
   });
 
   describe.each([false, true])("signBlock blinded=%s", (blinded) => {

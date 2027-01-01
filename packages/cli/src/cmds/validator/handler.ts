@@ -42,7 +42,7 @@ import {PersistedKeysBackend} from "./keymanager/persistedKeys.js";
 import {KeymanagerRestApiServer} from "./keymanager/server.js";
 import {IValidatorCliArgs, validatorMetricsDefaultOptions, validatorMonitoringDefaultOptions} from "./options.js";
 import {getAccountPaths, getValidatorPaths} from "./paths.js";
-import {getSignersFromArgs} from "./signers/index.js";
+import {getSignersFromArgs, normalizeExternalSignerUrls} from "./signers/index.js";
 import {logSigners, warnOrExitNoSigners} from "./signers/logSigners.js";
 
 /**
@@ -201,7 +201,8 @@ export async function validatorHandler(
       blindedLocal: args.blindedLocal,
       payloadLocal: args.payloadLocal,
       externalSigner: {
-        urls: args["externalSigner.urls"],
+        // Same spelling as the signers loaded at startup, the poller matches signers by URL
+        urls: normalizeExternalSignerUrls(args["externalSigner.urls"]),
         fetch: args["externalSigner.fetch"],
         fetchInterval: args["externalSigner.fetchInterval"],
       },
@@ -232,6 +233,7 @@ export async function validatorHandler(
       validator,
       persistedKeysBackend,
       abortController.signal,
+      logger,
       proposerConfigWriteDisabled,
       args.allowDangerousTrustedPayments
     );

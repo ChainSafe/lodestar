@@ -3,6 +3,7 @@ import path from "node:path";
 import inquirer from "inquirer";
 import {ApiClient, getClient} from "@lodestar/api";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
+import {getNodeLogger} from "@lodestar/logger/node";
 import {Signature} from "@lodestar/native/blst";
 import {computeEpochAtSlot, computeSigningRoot, getCurrentSlot} from "@lodestar/state-transition";
 import {Epoch, Slot, ValidatorIndex, phase0, ssz} from "@lodestar/types";
@@ -16,9 +17,9 @@ import {
 } from "@lodestar/validator";
 import {getBeaconConfigFromArgs} from "../../config/index.js";
 import {GlobalArgs} from "../../options/index.js";
-import {YargsError, ensure0xPrefix, wrapError, writeFile600Perm} from "../../util/index.js";
+import {YargsError, ensure0xPrefix, parseLoggerArgs, wrapError, writeFile600Perm} from "../../util/index.js";
 import {IValidatorCliArgs} from "./options.js";
-import {getSignersFromArgs} from "./signers/index.js";
+import {getSignerPubkeyHex, getSignersFromArgs} from "./signers/index.js";
 
 type VoluntaryExitArgs = {
   exitEpoch?: number;
@@ -31,8 +32,7 @@ export const voluntaryExit: CliCommand<VoluntaryExitArgs, IValidatorCliArgs & Gl
   command: "voluntary-exit",
 
   describe:
-    "Performs a voluntary exit for a given set of validators as identified via `pubkeys`. \
-If no `pubkeys` are provided, it will exit all validators that have been imported.",
+    "Exit the validators selected by `--pubkeys`. If omitted, exit all validators loaded from all selected sources.",
 
   examples: [
     {
@@ -90,7 +90,8 @@ If no `pubkeys` are provided, it will exit all validators that have been importe
     args.force = true;
 
     // Select signers to exit
-    const signers = await getSignersFromArgs(args, network, {logger: console, signal: new AbortController().signal});
+    const logger = getNodeLogger(parseLoggerArgs(args, {}, chainForkConfig));
+    const signers = await getSignersFromArgs(args, network, {logger, signal: new AbortController().signal});
     if (signers.length === 0) {
       throw new YargsError(`No validators to exit found with current args.
    Ensure --dataDir and --network match values used when importing keys via validator import
@@ -238,7 +239,7 @@ function selectSignersToExit(args: VoluntaryExitArgs, signers: Signer[]): Signer
     const signersByPubkey = new Map<string, Signer>(signersWithPubkey.map(({pubkey, signer}) => [pubkey, signer]));
     const selectedSigners: SignerPubkey[] = [];
 
-    for (const pubkey of args.pubkeys) {
+    for (const pubkey of new Set(args.pubkeys.map((key) => key.toLowerCase()))) {
       const signer = signersByPubkey.get(pubkey);
       if (!signer) {
         throw new YargsError(`Unknown pubkey ${pubkey}`);
@@ -272,14 +273,4 @@ async function resolveValidatorIndexes(client: ApiClient, signersToExit: SignerP
       pubkey,
     };
   });
-}
-
-function getSignerPubkeyHex(signer: Signer): string {
-  switch (signer.type) {
-    case SignerType.Local:
-      return signer.secretKey.toPublicKey().toHex();
-
-    case SignerType.Remote:
-      return signer.pubkey;
-  }
 }

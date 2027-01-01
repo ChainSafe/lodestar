@@ -85,6 +85,7 @@ describe("import keystores from api", () => {
       passwords: passphrases,
       slashingProtection: slashingProtectionStr,
     });
+    expect(importAgainRes.status).toBe(HttpStatusCode.OK);
     expectDeepEquals(
       importAgainRes.value(),
       pubkeys.map(() => ({status: ImportStatus.duplicate})),
