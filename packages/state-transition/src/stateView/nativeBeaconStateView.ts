@@ -1,7 +1,7 @@
 import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import type {BeaconConfig} from "@lodestar/config";
-import {ForkName, ForkPostElectra, ForkPostGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {ForkName, ForkPostElectra, ForkPostGloas, ForkPreIzar, ForkSeq, isForkPostGloas} from "@lodestar/params";
 import {
   BeaconBlock,
   BeaconState,
@@ -953,7 +953,7 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
     return this.binding.getIndicesInPayloadTimelinessCommittee(validatorIndex, slot);
   }
 
-  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas>): IBeaconStateViewGloas {
+  withParentPayloadApplied(executionRequests: ExecutionRequests<ForkPostGloas & ForkPreIzar>): IBeaconStateViewGloas {
     const fork = this.forkName;
     if (!isForkPostGloas(fork)) {
       throw new Error(`withParentPayloadApplied is not available before Gloas, got fork=${fork}`);

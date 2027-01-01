@@ -7,7 +7,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {pubkeyCache} from "@lodestar/native/pubkeys";
-import {ForkName, ForkPostGloas, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
+import {ForkName, ForkPostGloas, ForkPreIzar, SLOTS_PER_EPOCH, isForkPostGloas} from "@lodestar/params";
 import {
   BeaconStateAllForks,
   computeEpochAtSlot,
@@ -271,7 +271,7 @@ export async function runGossipValidationTest(
       blocksByRoot.set(blockRootHex, signedBlock);
 
       const envelope = blockEntry.payload
-        ? sszTypesFor(fork as ForkPostGloas).SignedExecutionPayloadEnvelope.deserialize(
+        ? sszTypesFor(fork as ForkPostGloas & ForkPreIzar).SignedExecutionPayloadEnvelope.deserialize(
             loadSszSnappy(testCaseDir, blockEntry.payload)
           )
         : null;

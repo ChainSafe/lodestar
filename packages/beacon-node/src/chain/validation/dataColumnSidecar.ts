@@ -118,8 +118,10 @@ export async function validateGossipFuluDataColumnSidecar(
   // Post-fulu, we can use parent state to get expected proposer index thanks to proposer lookahead
   const parentEpoch = computeEpochAtSlot(parentBlock.slot);
   const blockEpoch = computeEpochAtSlot(blockHeader.slot);
+  const canUseParentState =
+    isForkPostFulu(chain.config.getForkName(parentBlock.slot)) && blockEpoch - parentEpoch <= MIN_SEED_LOOKAHEAD;
   const getProposerIndex = async (): Promise<ValidatorIndex> => {
-    if (isForkPostFulu(chain.config.getForkName(parentBlock.slot)) && blockEpoch - parentEpoch <= MIN_SEED_LOOKAHEAD) {
+    if (canUseParentState) {
       const parentState = await chain.regen.getState(parentBlock.stateRoot, RegenCaller.validateGossipDataColumn);
       return parentState.getBeaconProposer(blockHeader.slot);
     }
@@ -131,6 +133,19 @@ export async function validateGossipFuluDataColumnSidecar(
     );
     return blockState.getBeaconProposer(blockHeader.slot);
   };
+
+  // Do not regenerate a state for a sidecar without a valid header signature
+  if (!canUseParentState || chain.regen.getStateSync(parentBlock.stateRoot) === null) {
+    if (blockHeader.proposerIndex >= chain.pubkeyCache.size) {
+      throw new DataColumnSidecarGossipError(GossipAction.REJECT, {
+        code: DataColumnSidecarErrorCode.UNKNOWN_PROPOSER,
+        slot: blockHeader.slot,
+        root: blockRootHex,
+        proposerIndex: blockHeader.proposerIndex,
+      });
+    }
+    await verifyFuluDataColumnSidecarProposerSignature(chain, dataColumnSidecar, blockRootHex, metrics);
+  }
 
   // 13) [REJECT] The sidecar is proposed by the expected proposer_index for the block's slot in the context of the current
   //              shuffling (defined by block_header.parent_root/block_header.slot). If the proposer_index cannot
@@ -157,35 +172,7 @@ export async function validateGossipFuluDataColumnSidecar(
   }
 
   // 5) [REJECT] The proposer signature of sidecar.signed_block_header, is valid with respect to the block_header.proposer_index pubkey.
-  const signature = dataColumnSidecar.signedBlockHeader.signature;
-  if (chain.seenBlockInputCache.isVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature)) {
-    metrics?.peerDas.dataColumnSidecarProposerSignatureChecks.inc({result: "cache_hit"});
-  } else {
-    const signatureSet = getBlockHeaderProposerSignatureSetByHeaderSlot(
-      chain.config,
-      dataColumnSidecar.signedBlockHeader
-    );
-
-    metrics?.peerDas.dataColumnSidecarProposerSignatureChecks.inc({result: "verification"});
-    if (
-      !(await chain.bls.verifySignatureSets([signatureSet], {
-        // verify on main thread so that we only need to verify block proposer signature once per block
-        verifyOnMainThread: true,
-      }))
-    ) {
-      throw new DataColumnSidecarGossipError(GossipAction.REJECT, {
-        code: DataColumnSidecarErrorCode.PROPOSAL_SIGNATURE_INVALID,
-        slot: blockHeader.slot,
-        root: blockRootHex,
-        index: dataColumnSidecar.index,
-      });
-    }
-
-    if (metrics && !chain.seenBlockInputCache.isVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature)) {
-      metrics.peerDas.dataColumnSidecarProposerSignatureBlocks.inc();
-    }
-    chain.seenBlockInputCache.markVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature);
-  }
+  await verifyFuluDataColumnSidecarProposerSignature(chain, dataColumnSidecar, blockRootHex, metrics);
 
   // 9) [REJECT] The current finalized_checkpoint is an ancestor of the sidecar's block
   //             -- i.e. get_checkpoint_block(store, block_header.parent_root, store.finalized_checkpoint.epoch)
@@ -234,6 +221,44 @@ export async function validateGossipFuluDataColumnSidecar(
   //              -- Handled in gossip handler with seenDataColumnSidecars
 }
 
+async function verifyFuluDataColumnSidecarProposerSignature(
+  chain: IBeaconChain,
+  dataColumnSidecar: fulu.DataColumnSidecar,
+  blockRootHex: RootHex,
+  metrics: Metrics | null
+): Promise<void> {
+  const {message: blockHeader, signature} = dataColumnSidecar.signedBlockHeader;
+  if (chain.seenBlockInputCache.isVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature)) {
+    metrics?.peerDas.dataColumnSidecarProposerSignatureChecks.inc({result: "cache_hit"});
+    return;
+  }
+
+  const signatureSet = getBlockHeaderProposerSignatureSetByHeaderSlot(
+    chain.config,
+    dataColumnSidecar.signedBlockHeader
+  );
+
+  metrics?.peerDas.dataColumnSidecarProposerSignatureChecks.inc({result: "verification"});
+  if (
+    !(await chain.bls.verifySignatureSets([signatureSet], {
+      // verify on main thread so that we only need to verify block proposer signature once per block
+      verifyOnMainThread: true,
+    }))
+  ) {
+    throw new DataColumnSidecarGossipError(GossipAction.REJECT, {
+      code: DataColumnSidecarErrorCode.PROPOSAL_SIGNATURE_INVALID,
+      slot: blockHeader.slot,
+      root: blockRootHex,
+      index: dataColumnSidecar.index,
+    });
+  }
+
+  if (metrics && !chain.seenBlockInputCache.isVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature)) {
+    metrics.peerDas.dataColumnSidecarProposerSignatureBlocks.inc();
+  }
+  chain.seenBlockInputCache.markVerifiedProposerSignature(blockHeader.slot, blockRootHex, signature);
+}
+
 // SPEC FUNCTION
 // https://github.com/ethereum/consensus-specs/blob/v1.7.0-alpha.3/specs/gloas/p2p-interface.md#data_column_sidecar_subnet_id
 export async function validateGossipGloasDataColumnSidecar(
@@ -243,6 +268,16 @@ export async function validateGossipGloasDataColumnSidecar(
   gossipSubnet: SubnetID,
   metrics: Metrics | null
 ): Promise<void> {
+  // [IGNORE] The sidecar is from a slot greater than the latest finalized slot
+  const finalizedSlot = computeStartSlotAtEpoch(chain.forkChoice.getFinalizedCheckpoint().epoch);
+  if (dataColumnSidecar.slot <= finalizedSlot) {
+    throw new DataColumnSidecarGossipError(GossipAction.IGNORE, {
+      code: DataColumnSidecarErrorCode.WOULD_REVERT_FINALIZED_SLOT,
+      blockSlot: dataColumnSidecar.slot,
+      finalizedSlot,
+    });
+  }
+
   const blockRootHex = toRootHex(dataColumnSidecar.beaconBlockRoot);
   const block = chain.forkChoice.getBlockHexDefaultStatus(blockRootHex);
 

@@ -123,7 +123,7 @@
             },
             .spec_test_version = .{
                 .type = .string,
-                .default = "v1.7.4",
+                .default = "v1.7.5",
                 .description = "Consensus spec tests version tag.",
             },
             .spec_test_general_sha256 = .{
@@ -133,17 +133,17 @@
             },
             .spec_test_minimal_sha256 = .{
                 .type = .string,
-                .default = "01380ac3d34a3aa8e89f19ba29111582c2fbd0a89ea5cc0457a5fba011ebd69a",
+                .default = "c97e9ff9b58561b79011a2847f2f6702fac9a7fc690219903861e09f488c178e",
                 .description = "SHA-256 of the pinned minimal.tar.gz.",
             },
             .spec_test_mainnet_sha256 = .{
                 .type = .string,
-                .default = "d817dc00335284c2d9406580b7dccc435be6dc9a9ffc4180c947d8af48e874d5",
+                .default = "9f7d06e355232316b1192119d6684d5a46952b7ce1aa1ec5962ab3c80ae87fac",
                 .description = "SHA-256 of the pinned mainnet.tar.gz.",
             },
             .spec_test_comptests_sha256 = .{
                 .type = .string,
-                .default = "de67ab9c215db0321357b2a598279ce95af0cabed1238901604b4cbc48c47212",
+                .default = "b2762b9e3845acbd1c326a4416baebc2088804a74965b7c0567217fc86afde44",
                 .description = "SHA-256 of the pinned comptests.tar.gz.",
             },
             // Keep the existing YAML corpus for invalid-encoding coverage alongside the JSON fixtures.

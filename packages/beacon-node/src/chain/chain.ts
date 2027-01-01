@@ -22,6 +22,7 @@ import {
   ForkAll,
   type ForkPostFulu,
   type ForkPostGloas,
+  type ForkPreIzar,
   GENESIS_SLOT,
   SLOTS_PER_EPOCH,
   isForkPostFulu,
@@ -1037,7 +1038,7 @@ export class BeaconChain implements IBeaconChain {
     onMiss: ReconstructMissPolicy = "throw"
   ): Promise<(Uint8Array | null)[]> {
     const out: (Uint8Array | null)[] = new Array(requests.length).fill(null);
-    const headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[] = [];
+    const headerEnvelopes: SignedExecutionPayloadHeaderEnvelope<ForkPostGloas & ForkPreIzar>[] = [];
     const headerEnvelopeIdxs: number[] = [];
 
     for (let i = 0; i < requests.length; i++) {
@@ -1063,7 +1064,7 @@ export class BeaconChain implements IBeaconChain {
 
       const archived = decodeArchivedEnvelope(
         archivedBytes,
-        this.config.getPostGloasForkTypes(blockSlot).SignedExecutionPayloadHeaderEnvelope
+        this.config.getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(blockSlot).SignedExecutionPayloadHeaderEnvelope
       );
       if (archived.envelopeBytes !== undefined) {
         out[i] = archived.envelopeBytes;
@@ -1106,7 +1107,7 @@ export class BeaconChain implements IBeaconChain {
   async getExecutionPayloadEnvelope(
     blockSlot: Slot,
     blockRootHex: string
-  ): Promise<SignedExecutionPayloadEnvelope | null> {
+  ): Promise<SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar> | null> {
     const payloadInput = this.seenPayloadEnvelopeInputCache.get(blockRootHex);
     if (payloadInput?.hasPayloadEnvelope()) {
       return payloadInput.getPayloadEnvelope();
@@ -1117,7 +1118,7 @@ export class BeaconChain implements IBeaconChain {
 
     const archivedBytes = await this.db.executionPayloadEnvelopeArchive.getBinary(blockSlot);
     if (archivedBytes === null) return null;
-    const sszTypes = this.config.getPostGloasForkTypes(blockSlot);
+    const sszTypes = this.config.getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(blockSlot);
     const archived = decodeArchivedEnvelope(archivedBytes, sszTypes.SignedExecutionPayloadHeaderEnvelope);
     if (archived.envelopeBytes !== undefined) {
       return sszTypes.SignedExecutionPayloadEnvelope.deserialize(archived.envelopeBytes);
@@ -1133,16 +1134,16 @@ export class BeaconChain implements IBeaconChain {
     parentBlockSlot: Slot,
     parentBlockRootHex: RootHex,
     childSlot: Slot
-  ): Promise<ExecutionRequests<ForkPostGloas>> {
+  ): Promise<ExecutionRequests<ForkPostGloas & ForkPreIzar>> {
     const parentFork = this.config.getForkName(parentBlockSlot);
     const childFork = this.config.getForkName(childSlot);
 
     // at the fork boundary, parent is pre-gloas
     if (!isForkPostGloas(parentFork)) {
-      return this.config.getPostGloasForkTypes(childSlot).ExecutionRequests.defaultValue();
+      return this.config.getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(childSlot).ExecutionRequests.defaultValue();
     }
 
-    let parentRequests: ExecutionRequests<ForkPostGloas>;
+    let parentRequests: ExecutionRequests<ForkPostGloas & ForkPreIzar>;
     // executionRequests is kept in the header envelope, so read it without reconstructing
     const payloadInput = this.seenPayloadEnvelopeInputCache.get(parentBlockRootHex);
     if (payloadInput?.hasPayloadEnvelope()) {
@@ -1158,7 +1159,7 @@ export class BeaconChain implements IBeaconChain {
             `Parent execution payload envelope not found slot=${parentBlockSlot}, root=${parentBlockRootHex}`
           );
         }
-        const parentTypes = sszTypesFor(parentFork);
+        const parentTypes = this.config.getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(parentBlockSlot);
         const archived = decodeArchivedEnvelope(archivedBytes, parentTypes.SignedExecutionPayloadHeaderEnvelope);
         parentRequests =
           archived.envelopeBytes !== undefined

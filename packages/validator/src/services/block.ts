@@ -4,6 +4,7 @@ import {
   BUILDER_INDEX_SELF_BUILD,
   ForkPostGloas,
   ForkPreGloas,
+  ForkPreIzar,
   isForkPostBellatrix,
   isForkPostGloas,
 } from "@lodestar/params";
@@ -350,7 +351,9 @@ export class BlockProposingService {
       const flow = executionPayloadIncluded ? "stateless" : "stateful";
       if (executionPayloadIncluded) {
         // Stateless flow: envelope and blobs are already available from block production
-        const {executionPayloadEnvelope, kzgProofs, blobs} = blockOrContents as BlockContents<ForkPostGloas>;
+        const {executionPayloadEnvelope, kzgProofs, blobs} = blockOrContents as BlockContents<
+          ForkPostGloas & ForkPreIzar
+        >;
 
         // Step 3: Sign and publish the envelope with blobs and KZG proofs
         if (checkFeeRecipient) {

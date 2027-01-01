@@ -45,6 +45,7 @@ export enum DataColumnSidecarErrorCode {
   PROPOSAL_SIGNATURE_INVALID = "DATA_COLUMN_SIDECAR_ERROR_PROPOSAL_SIGNATURE_INVALID",
   INCLUSION_PROOF_INVALID = "DATA_COLUMN_SIDECAR_ERROR_INCLUSION_PROOF_INVALID",
   INCORRECT_PROPOSER = "DATA_COLUMN_SIDECAR_ERROR_INCORRECT_PROPOSER",
+  UNKNOWN_PROPOSER = "DATA_COLUMN_SIDECAR_ERROR_UNKNOWN_PROPOSER",
   PAYLOAD_ENVELOPE_INPUT_MISSING = "DATA_COLUMN_SIDECAR_ERROR_PAYLOAD_ENVELOPE_INPUT_MISSING",
 }
 
@@ -158,6 +159,7 @@ export type DataColumnSidecarErrorType =
       actualProposerIndex: number;
       expectedProposerIndex: number;
     }
+  | {code: DataColumnSidecarErrorCode.UNKNOWN_PROPOSER; slot: Slot; root: RootHex; proposerIndex: number}
   | {code: DataColumnSidecarErrorCode.PAYLOAD_ENVELOPE_INPUT_MISSING; slot: Slot; blockRoot: RootHex};
 
 export class DataColumnSidecarGossipError extends GossipActionError<DataColumnSidecarErrorType> {}

@@ -1,4 +1,5 @@
 import {type ApiClient, routes} from "@lodestar/api";
+import {ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {type BuilderIndex, type RootHex, type SignedExecutionPayloadEnvelope} from "@lodestar/types";
 import {LodestarError, defer, toRootHex} from "@lodestar/utils";
 import type {BidIdentity, BidLedger} from "./bidLedger.js";
@@ -30,7 +31,7 @@ export type EnvelopePublisherErrorType =
 export class EnvelopePublisherError extends LodestarError<EnvelopePublisherErrorType> {}
 
 export type EnvelopePublicationResult =
-  | {status: "published"; signedEnvelope: SignedExecutionPayloadEnvelope}
+  | {status: "published"; signedEnvelope: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>}
   | {status: "duplicate"};
 
 type ActivePublication = {

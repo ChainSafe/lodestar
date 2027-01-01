@@ -121,7 +121,8 @@ export class SyncCommitteeDutiesService {
 
     const dutiesByIndex = this.dutiesByIndexByPeriod.get(period);
     if (dutiesByIndex) {
-      for (const dutyAtPeriod of dutiesByIndex.values()) {
+      // Copy duties as they might be updated while waiting for selection proofs
+      for (const dutyAtPeriod of Array.from(dutiesByIndex.values())) {
         try {
           // Validator always has a duty during the entire period
           duties.push({
@@ -278,7 +279,24 @@ export class SyncCommitteeDutiesService {
 
     const duties = (await this.api.validator.getSyncCommitteeDuties({epoch, indices: indexArr})).value();
 
-    const dutiesByIndex = new Map<ValidatorIndex, DutyAtPeriod>();
+    const period = computeSyncPeriodAtEpoch(epoch);
+    let dutiesByIndex = this.dutiesByIndexByPeriod.get(period);
+    if (!dutiesByIndex) {
+      dutiesByIndex = new Map<ValidatorIndex, DutyAtPeriod>();
+      this.dutiesByIndexByPeriod.set(period, dutiesByIndex);
+    }
+
+    // these could be redundant duties due to the state of next period query reorged
+    // see https://github.com/ChainSafe/lodestar/issues/3572
+    // so we always overwrite duties of the requested validators
+    const requestedIndices = new Set(indexArr);
+    for (const validatorIndex of dutiesByIndex.keys()) {
+      // External signer sync removes signers without calling `removeDutiesForKey`
+      if (requestedIndices.has(validatorIndex) || !this.validatorStore.hasValidatorIndex(validatorIndex)) {
+        dutiesByIndex.delete(validatorIndex);
+      }
+    }
+
     let count = 0;
 
     for (const duty of duties) {
@@ -317,12 +335,6 @@ export class SyncCommitteeDutiesService {
       const pubkeyHex = toPubkeyHex(duty.pubkey);
       dutiesByIndex.set(validatorIndex, {duty: {pubkey: pubkeyHex, validatorIndex, subnets}});
     }
-
-    // these could be redundant duties due to the state of next period query reorged
-    // see https://github.com/ChainSafe/lodestar/issues/3572
-    // so we always overwrite duties
-    const period = computeSyncPeriodAtEpoch(epoch);
-    this.dutiesByIndexByPeriod.set(period, dutiesByIndex);
 
     this.logger.debug("Downloaded SyncDuties", {epoch, count});
   }

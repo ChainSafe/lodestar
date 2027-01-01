@@ -5,7 +5,7 @@ import {peerIdFromPrivateKey} from "@libp2p/peer-id";
 import {routes} from "@lodestar/api";
 import {BeaconConfig} from "@lodestar/config";
 import {LoggerNode} from "@lodestar/logger/node";
-import {ForkAll, ForkSeq} from "@lodestar/params";
+import {ForkAll, ForkPostGloas, ForkPreIzar, ForkSeq} from "@lodestar/params";
 import {ResponseIncoming} from "@lodestar/reqresp";
 import {computeEpochAtSlot} from "@lodestar/state-transition";
 import {
@@ -493,7 +493,9 @@ export class Network implements INetwork {
     );
   }
 
-  async publishSignedExecutionPayloadEnvelope(signedEnvelope: SignedExecutionPayloadEnvelope): Promise<number> {
+  async publishSignedExecutionPayloadEnvelope(
+    signedEnvelope: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>
+  ): Promise<number> {
     const epoch = computeEpochAtSlot(signedEnvelope.message.payload.slotNumber);
     const boundary = this.config.getForkBoundaryAtEpoch(epoch);
 
