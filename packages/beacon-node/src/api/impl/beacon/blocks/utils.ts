@@ -50,8 +50,11 @@ export function resolveBlockId(forkChoice: IForkChoice, blockId: routes.beacon.B
   }
 
   // block id must be slot
-  const blockSlot = parseInt(blockId, 10);
-  if (Number.isNaN(blockSlot) && Number.isNaN(blockSlot - 0)) {
+  if (!/^\d+$/.test(blockId)) {
+    throw new ValidationError(`Invalid block id '${blockId}'`, "blockId");
+  }
+  const blockSlot = Number(blockId);
+  if (!Number.isSafeInteger(blockSlot)) {
     throw new ValidationError(`Invalid block id '${blockId}'`, "blockId");
   }
   return blockSlot;
