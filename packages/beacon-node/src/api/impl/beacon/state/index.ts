@@ -10,6 +10,7 @@ import {
   IBeaconStateView,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
+  computeSyncPeriodAtEpoch,
   getCurrentEpoch,
   isStatePostAltair,
   isStatePostElectra,
@@ -369,7 +370,18 @@ export function getBeaconStateApi({
         throw new Error("Expected Altair state for sync committee lookup");
       }
 
-      const syncCommitteeCache = state.getIndexedSyncCommitteeAtEpoch(epoch ?? stateEpoch);
+      const usedEpoch = epoch ?? stateEpoch;
+      const statePeriod = computeSyncPeriodAtEpoch(stateEpoch);
+      const usedPeriod = computeSyncPeriodAtEpoch(usedEpoch);
+      // The state only has the sync committees of its current and next period
+      if (usedPeriod !== statePeriod && usedPeriod !== statePeriod + 1) {
+        throw new ApiError(
+          400,
+          `Epoch ${usedEpoch} is outside the current and next sync committee periods of state epoch ${stateEpoch}`
+        );
+      }
+
+      const syncCommitteeCache = state.getIndexedSyncCommitteeAtEpoch(usedEpoch);
       const validatorIndices = new Array<ValidatorIndex>(...syncCommitteeCache.validatorIndices);
 
       // Subcommittee assignments of the current sync committee
