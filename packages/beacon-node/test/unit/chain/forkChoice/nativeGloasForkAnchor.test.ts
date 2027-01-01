@@ -46,6 +46,7 @@ describe("native fork choice anchor around the Gloas fork", () => {
       {nativeForkChoice: true},
       () => getEffectiveBalanceIncrementsZeroed(0),
       () => null,
+      () => null,
       null
     );
     return {forkChoice, state, anchorRoot};
@@ -102,6 +103,7 @@ describe("native fork choice anchor around the Gloas fork", () => {
       true,
       {nativeForkChoice: true},
       () => getEffectiveBalanceIncrementsZeroed(0),
+      () => null,
       () => null,
       null
     );

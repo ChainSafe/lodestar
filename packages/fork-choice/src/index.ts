@@ -12,6 +12,7 @@ export {
   type FastConfirmationMetrics,
   type FastConfirmationResult,
   FastConfirmationRule,
+  type ForkChoiceShufflingGetter,
   type ForkChoiceStateGetter,
   type IFastConfirmationRule,
   type IFastConfirmationStore,

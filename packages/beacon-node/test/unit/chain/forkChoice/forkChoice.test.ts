@@ -79,6 +79,7 @@ describe("LodestarForkChoice", () => {
       {},
       (_: CheckpointWithHex) => justifiedBalances,
       () => null,
+      () => null,
       null
     );
   });
@@ -490,6 +491,7 @@ describe("LodestarForkChoice", () => {
           isFinalizedState,
           {},
           () => getEffectiveBalanceIncrementsZeroed(0),
+          () => null,
           () => null,
           null
         );

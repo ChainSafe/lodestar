@@ -1,13 +1,25 @@
 import {describe, expect, it} from "vitest";
 import {fromHexString} from "@chainsafe/ssz";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {DataAvailabilityStatus, IBeaconStateView} from "@lodestar/state-transition";
+import {
+  DataAvailabilityStatus,
+  EpochShuffling,
+  IBeaconStateView,
+  computeEpochShuffling,
+} from "@lodestar/state-transition";
 import {Slot, phase0, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {NotReorgedReason} from "../../../src/forkChoice/interface.js";
 import {ExecutionStatus, NativeForkChoice, PayloadStatus, UpdateHeadOpt} from "../../../src/index.js";
 import {getBlockRoot} from "../../utils/index.js";
-import {VALIDATOR_COUNT, genesisSlot, gloasConfig, makeStore, toProtoBlock} from "./proposerHeadTestUtils.js";
+import {
+  BALANCE_INCREMENT,
+  VALIDATOR_COUNT,
+  genesisSlot,
+  gloasConfig,
+  makeStore,
+  toProtoBlock,
+} from "./proposerHeadTestUtils.js";
 
 describe("NativeForkChoice getProposerHead", () => {
   const genesisRoot = fromHexString(getBlockRoot(genesisSlot));
@@ -34,8 +46,7 @@ describe("NativeForkChoice getProposerHead", () => {
     } as unknown as IBeaconStateView;
   }
 
-  function createForkChoice(currentSlot: Slot): NativeForkChoice {
-    const store = makeStore();
+  function createForkChoice(currentSlot: Slot, store = makeStore()): NativeForkChoice {
     store.currentSlot = currentSlot;
     return new NativeForkChoice(
       gloasConfig,
@@ -122,6 +133,52 @@ describe("NativeForkChoice getProposerHead", () => {
     const {proposerHead, notReorgedReason} = forkChoice.getProposerHead(head, 0, genesisSlot + 2);
     expect(proposerHead.blockRoot).toBe(head.blockRoot);
     expect(notReorgedReason).toBe(NotReorgedReason.HeadStateNotAvailable);
+  });
+  it("counts an equivocator in a cached committee view as in the state's committees", () => {
+    const slot = genesisSlot + 1;
+    const shuffling = computeEpochShuffling(
+      ssz.phase0.BeaconState.defaultViewDU(),
+      Uint32Array.from({length: VALIDATOR_COUNT}, (_, i) => i),
+      0
+    );
+    let stateCommitteeReads = 0;
+    const headState = {
+      getShufflingDecisionRoot: () => "0x00",
+      getBeaconCommitteeCountPerSlot: () => shuffling.committeesPerSlot,
+      getBeaconCommittee: (s: Slot, index: number) => {
+        stateCommitteeReads++;
+        return shuffling.committees[s % SLOTS_PER_EPOCH][index];
+      },
+      effectiveBalanceIncrements: new Uint16Array(VALIDATOR_COUNT).fill(BALANCE_INCREMENT),
+    } as unknown as IBeaconStateView;
+    const equivocator = shuffling.committees[slot][0][0];
+    expect(shuffling.committees[0].some((committee) => committee.includes(equivocator))).toBe(false);
+
+    const getProposerHead = (cached: EpochShuffling | null) => {
+      const store = makeStore({state: headState});
+      store.shufflingGetter = () => cached;
+      const forkChoice = createForkChoice(slot, store);
+      const head = forkChoice.onBlock(
+        gloasBlock(slot, genesisRoot),
+        stateWithUnrealizedJustified(genesisCheckpoint),
+        gloasConfig.SLOT_DURATION_MS - 1,
+        0,
+        slot,
+        ExecutionStatus.Syncing,
+        DataAvailabilityStatus.Available
+      );
+      const slashing = ssz.phase0.AttesterSlashing.defaultValue();
+      slashing.attestation1.attestingIndices = [equivocator];
+      slashing.attestation2.attestingIndices = [equivocator];
+      slashing.attestation2.data.beaconBlockRoot = new Uint8Array(32).fill(1);
+      forkChoice.onAttesterSlashing(slashing);
+      return forkChoice.getProposerHead(head, 0, slot + 1).notReorgedReason;
+    };
+
+    expect(getProposerHead(shuffling)).toBe(NotReorgedReason.HeadBlockNotWeak);
+    expect(stateCommitteeReads).toBe(0);
+    expect(getProposerHead(null)).toBe(NotReorgedReason.HeadBlockNotWeak);
+    expect(stateCommitteeReads).toBeGreaterThan(0);
   });
   it("applies votes queued for the previous slot before choosing the proposer head", () => {
     const forkChoice = createForkChoice(genesisSlot + 1);

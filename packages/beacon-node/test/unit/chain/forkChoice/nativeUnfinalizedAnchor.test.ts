@@ -59,6 +59,7 @@ describe("native fork choice from an unfinalized state", () => {
       {nativeForkChoice: true},
       () => getEffectiveBalanceIncrementsZeroed(0),
       () => null,
+      () => null,
       null
     );
     return {forkChoice, anchorRoot, anchorEpoch: anchorCheckpoint.epoch};
@@ -106,6 +107,7 @@ describe("native fork choice from an unfinalized state", () => {
       false,
       {nativeForkChoice: true},
       () => getEffectiveBalanceIncrementsZeroed(0),
+      () => null,
       () => null,
       null
     );
@@ -169,6 +171,7 @@ describe("native fork choice from an unfinalized Gloas state", () => {
       false,
       {nativeForkChoice: true},
       () => getEffectiveBalanceIncrementsZeroed(0),
+      () => null,
       () => null,
       null
     );
@@ -240,6 +243,7 @@ describe("native fork choice anchor ancestors", () => {
       false,
       {nativeForkChoice: true},
       () => getEffectiveBalanceIncrementsZeroed(0),
+      () => null,
       () => null,
       null
     );

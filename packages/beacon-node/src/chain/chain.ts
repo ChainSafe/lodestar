@@ -9,6 +9,7 @@ import {
   EpochDifference,
   ForkChoiceError,
   ForkChoiceErrorCode,
+  ForkChoiceShufflingGetter,
   ForkChoiceStateGetter,
   IForkChoice,
   PayloadStatus,
@@ -457,6 +458,8 @@ export class BeaconChain implements IBeaconChain {
 
       return null;
     };
+    const forkChoiceShufflingGetter: ForkChoiceShufflingGetter = (epoch, decisionRoot) =>
+      this.shufflingCache.getSync(epoch, decisionRoot);
 
     const forkChoice = initializeForkChoice(
       config,
@@ -467,6 +470,7 @@ export class BeaconChain implements IBeaconChain {
       opts,
       this.justifiedBalancesGetter.bind(this),
       forkChoiceStateGetter,
+      forkChoiceShufflingGetter,
       metrics,
       logger
     );

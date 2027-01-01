@@ -1,7 +1,7 @@
 import {EffectiveBalanceIncrements, IBeaconStateView} from "@lodestar/state-transition";
 import {RootHex, Slot, ValidatorIndex, phase0} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
-import {ForkChoiceStateGetter, IFastConfirmationStore} from "./fastConfirmation/types.js";
+import {ForkChoiceShufflingGetter, ForkChoiceStateGetter, IFastConfirmationStore} from "./fastConfirmation/types.js";
 import {CheckpointWithBalance, CheckpointWithTotalBalance, PtcQuorumEvent} from "./interface.js";
 
 /**
@@ -86,6 +86,7 @@ export class ForkChoiceStore implements IForkChoiceStore {
   currentEpochObservedJustifiedBalances: JustifiedBalances;
   previousEpochGreatestUnrealizedBalances: JustifiedBalances;
   stateGetter: ForkChoiceStateGetter;
+  shufflingGetter: ForkChoiceShufflingGetter;
 
   constructor(
     currentSlot: Slot,
@@ -95,6 +96,7 @@ export class ForkChoiceStore implements IForkChoiceStore {
     justifiedBalances: EffectiveBalanceIncrements,
     justifiedBalancesGetter: JustifiedBalancesGetter,
     stateGetter: ForkChoiceStateGetter,
+    shufflingGetter: ForkChoiceShufflingGetter,
     private readonly events?: {
       onJustified: (cp: CheckpointWithHex) => void;
       onFinalized: (cp: CheckpointWithHex) => void;
@@ -105,6 +107,7 @@ export class ForkChoiceStore implements IForkChoiceStore {
     this.justifiedBalancesGetter = justifiedBalancesGetter;
     this.currentSlot = currentSlot;
     this.stateGetter = stateGetter;
+    this.shufflingGetter = shufflingGetter;
     const justified = {
       checkpoint: toCheckpointWithHex(justifiedCheckpoint),
       balances: justifiedBalances,

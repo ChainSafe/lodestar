@@ -11,6 +11,7 @@ describe("ForkChoiceStore", () => {
   const justifiedBalances = new Uint16Array([32]);
   const justifiedBalancesGetter = () => justifiedBalances;
   const stateGetter = () => null;
+  const shufflingGetter = () => null;
 
   describe("notifyFastConfirmation", () => {
     it("invokes onFastConfirmation when callback is provided", () => {
@@ -23,6 +24,7 @@ describe("ForkChoiceStore", () => {
         justifiedBalances,
         justifiedBalancesGetter,
         stateGetter,
+        shufflingGetter,
         {
           onJustified: () => {},
           onFinalized: () => {},
@@ -45,6 +47,7 @@ describe("ForkChoiceStore", () => {
         justifiedBalances,
         justifiedBalancesGetter,
         stateGetter,
+        shufflingGetter,
         {
           onJustified: () => {},
           onFinalized: () => {},
@@ -62,7 +65,8 @@ describe("ForkChoiceStore", () => {
         null,
         justifiedBalances,
         justifiedBalancesGetter,
-        stateGetter
+        stateGetter,
+        shufflingGetter
       );
 
       expect(() => store.notifyFastConfirmation({block: root, slot: 1 as Slot, currentSlot: 2 as Slot})).not.toThrow();
@@ -81,6 +85,7 @@ describe("ForkChoiceStore", () => {
         justifiedBalances,
         justifiedBalancesGetter,
         stateGetter,
+        shufflingGetter,
         {
           onJustified: () => {},
           onFinalized,
@@ -101,7 +106,8 @@ describe("ForkChoiceStore", () => {
         null,
         justifiedBalances,
         justifiedBalancesGetter,
-        stateGetter
+        stateGetter,
+        shufflingGetter
       );
 
       expect(() => {
@@ -123,6 +129,7 @@ describe("ForkChoiceStore", () => {
         justifiedBalances,
         justifiedBalancesGetter,
         stateGetter,
+        shufflingGetter,
         {
           onJustified: () => {},
           onFinalized: () => {},
@@ -145,6 +152,7 @@ describe("ForkChoiceStore", () => {
         justifiedBalances,
         justifiedBalancesGetter,
         stateGetter,
+        shufflingGetter,
         {
           onJustified: () => {},
           onFinalized: () => {},

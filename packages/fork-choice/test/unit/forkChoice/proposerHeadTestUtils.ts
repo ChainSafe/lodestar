@@ -86,6 +86,7 @@ export function mockState(): IBeaconStateView {
   const activeIndices = Uint32Array.from(Array.from({length: VALIDATOR_COUNT}, (_, i) => i));
   return {
     getBeaconCommitteeCountPerSlot: () => 1,
+    getShufflingDecisionRoot: () => "0x00",
     getBeaconCommittee: () => activeIndices,
     // is_head_weak reads the equivocators' balances off the head state, not fcStore.justified.balances,
     // which is zeroed for them
@@ -123,6 +124,7 @@ export function makeStore({
     previousSlotHead: genesisRoot,
     currentSlotHead: genesisRoot,
     stateGetter: () => state,
+    shufflingGetter: () => null,
   };
 }
 

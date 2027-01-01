@@ -112,6 +112,7 @@ describe("Forkchoice", () => {
     previousSlotHead: finalizedRoot,
     currentSlotHead: finalizedRoot,
     stateGetter: () => null,
+    shufflingGetter: () => null,
   };
 
   const getParentBlockRoot = (slot: number, skippedSlots: number[] = []): RootHex => {
@@ -191,6 +192,7 @@ describe("Forkchoice", () => {
       null,
       new Uint16Array([32]),
       () => new Uint16Array([32]),
+      () => null,
       () => null
     );
 

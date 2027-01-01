@@ -489,10 +489,12 @@ describe("fast confirmation", () => {
     const balanceSource = {state, balances: state.effectiveBalanceIncrements};
 
     expect(computeCommitteeWeightBetweenSlots(ctx, store, cache, balanceSource, 2 as Slot, 2 as Slot)).toBe(gwei(96));
-    expect(getTotalActiveBalance(balanceSource, cache)).toBe(96);
+    expect(getTotalActiveBalance(store, balanceSource, cache)).toBe(96);
     // Proposer score follows calculate_committee_fraction, so it leaves the slashed validator out: 64, not 96
-    expect(computeProposerScore(ctx, balanceSource, cache)).toBe(((gwei(64) / BigInt(SLOTS_PER_EPOCH)) * 40n) / 100n);
-    expect(computeProposerScore(ctx, balanceSource, cache)).not.toBe(
+    expect(computeProposerScore(ctx, store, balanceSource, cache)).toBe(
+      ((gwei(64) / BigInt(SLOTS_PER_EPOCH)) * 40n) / 100n
+    );
+    expect(computeProposerScore(ctx, store, balanceSource, cache)).not.toBe(
       ((gwei(96) / BigInt(SLOTS_PER_EPOCH)) * 40n) / 100n
     );
   });
@@ -509,7 +511,14 @@ describe("fast confirmation", () => {
     const cache = createFastConfirmationCache();
 
     expect(
-      getAttestationScore(ctx, cache, {state, balances: state.effectiveBalanceIncrements}, parent.blockRoot, "current")
+      getAttestationScore(
+        ctx,
+        store,
+        cache,
+        {state, balances: state.effectiveBalanceIncrements},
+        parent.blockRoot,
+        "current"
+      )
     ).toBe(96);
     expect(getCurrentTargetScore(ctx, store, cache)).toBe(96);
     expect(getValidator).not.toHaveBeenCalled();

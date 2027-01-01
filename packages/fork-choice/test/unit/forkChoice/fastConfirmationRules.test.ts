@@ -204,6 +204,7 @@ describe("fast confirmation rules", () => {
         state
       ),
       stateGetter: () => null,
+      shufflingGetter: () => null,
     };
     const ctx = makeContext(
       SLOTS_PER_EPOCH as Slot,
