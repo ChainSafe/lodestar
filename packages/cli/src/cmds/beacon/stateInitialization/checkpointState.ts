@@ -13,7 +13,7 @@ import {ssz} from "@lodestar/types";
 import {Checkpoint} from "@lodestar/types/phase0";
 import {formatBytes, toRootHex} from "@lodestar/utils";
 import {fetchWeakSubjectivityStateBytes, getCheckpointFromArg} from "../../../networks/index.js";
-import {downloadOrLoadFile} from "../../../util/index.js";
+import {downloadOrLoadFile, toPrintablePathOrUrl} from "../../../util/index.js";
 import {StateInitializationError, StateInitializationErrorCode} from "./errors.js";
 import {
   ArchivedStateBytes,
@@ -36,10 +36,13 @@ export async function prepareCheckpointFileInitialization(
   archived: ArchivedStateBytes | null,
   context: StatePreparationContext
 ): Promise<StateInitialization> {
-  context.logger.info("Loading checkpoint state", {checkpointState});
+  context.logger.info("Loading checkpoint state", {checkpointState: toPrintablePathOrUrl(checkpointState)});
   const bytes = await downloadOrLoadFile(checkpointState);
   const stateBytes = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  context.logger.info("Loaded checkpoint state", {checkpointState, size: formatBytes(stateBytes.length)});
+  context.logger.info("Loaded checkpoint state", {
+    checkpointState: toPrintablePathOrUrl(checkpointState),
+    size: formatBytes(stateBytes.length),
+  });
   return prepareCheckpointInitialization(
     {
       stateBytes,
@@ -110,7 +113,9 @@ export async function prepareUnfinalizedCheckpointInitialization(
     }
   }
   if (bytes === null && options.unsafeCheckpointState) {
-    logger.info("Loading checkpoint state", {unsafeCheckpointState: options.unsafeCheckpointState});
+    logger.info("Loading checkpoint state", {
+      unsafeCheckpointState: toPrintablePathOrUrl(options.unsafeCheckpointState),
+    });
     bytes = await downloadOrLoadFile(options.unsafeCheckpointState);
     logger.info("Loaded checkpoint state", {size: formatBytes(bytes.length)});
   }

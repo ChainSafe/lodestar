@@ -2,7 +2,7 @@ import path from "node:path";
 import {deriveEth2ValidatorKeys, deriveKeyFromMnemonic} from "@chainsafe/bls-keygen";
 import {SecretKey} from "@lodestar/native/blst";
 import {interopSecretKey} from "@lodestar/state-transition";
-import {LogLevel, Logger, isValidHttpUrl} from "@lodestar/utils";
+import {LogLevel, Logger, isValidHttpUrl, toPrintableUrl} from "@lodestar/utils";
 import {Signer, SignerType, externalSignerGetKeys} from "@lodestar/validator";
 import {GlobalArgs, defaultNetwork} from "../../../options/index.js";
 import {YargsError, assertValidPubkeysHex} from "../../../util/index.js";
@@ -211,7 +211,7 @@ async function getRemoteSigners(
       })
     );
     if (failures.length > 0) {
-      const errorMessages = failures.map((f) => `  ${f.url}: ${f.error}`).join("\n");
+      const errorMessages = failures.map((f) => `  ${toPrintableUrl(f.url)}: ${f.error}`).join("\n");
       throw new YargsError(
         `Failed to fetch pubkeys from external signer(s):\n${errorMessages}\n` +
           "Please verify the signer URLs are correct and reachable."
@@ -227,8 +227,8 @@ async function getRemoteSigners(
           if (firstUrl !== undefined) {
             logger.warn("Duplicate pubkey found on multiple signers, using first occurrence only", {
               pubkey,
-              firstUrl,
-              duplicateUrl: url,
+              firstUrl: toPrintableUrl(firstUrl),
+              duplicateUrl: toPrintableUrl(url),
             });
             continue;
           }

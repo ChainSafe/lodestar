@@ -5,7 +5,7 @@ import {Readable} from "node:stream";
 import stream from "node:stream/promises";
 import {ReadableStream as NodeReadableStream} from "node:stream/web";
 import yaml from "js-yaml";
-import {fetch} from "@lodestar/utils";
+import {fetch, toPrintableUrl} from "@lodestar/utils";
 
 const {load, dump, FAILSAFE_SCHEMA, Type} = yaml;
 
@@ -143,7 +143,7 @@ export async function downloadFile(pathDest: string, url: string): Promise<void>
     mkdir(path.dirname(pathDest));
     const res = await fetch(url);
     if (!res.ok) {
-      throw new Error(`Failed to download file from ${url}: ${res.status} ${res.statusText}`);
+      throw new Error(`Failed to download file from ${toPrintableUrl(url)}: ${res.status} ${res.statusText}`);
     }
 
     if (!res.body) {
@@ -165,12 +165,22 @@ export async function downloadOrLoadFile(pathOrUrl: string): Promise<Uint8Array>
       headers: {accept: "application/octet-stream"},
     });
     if (!res.ok) {
-      throw new Error(`Failed to download file from ${pathOrUrl}: ${res.status} ${res.statusText}`);
+      throw new Error(`Failed to download file from ${toPrintableUrl(pathOrUrl)}: ${res.status} ${res.statusText}`);
     }
     const arrayBuffer = await res.arrayBuffer();
     return new Uint8Array(arrayBuffer);
   }
   return fsReadFile(pathOrUrl);
+}
+
+/**
+ * Sanitize URL to prevent leaking secrets in logs, a local path or an invalid URL is returned as is
+ *
+ * Note: `isValidHttpUrl` is not used as it rejects some passwords with a `%`, which would then be printed
+ */
+export function toPrintablePathOrUrl(pathOrUrl: string): string {
+  const protocol = URL.parse(pathOrUrl)?.protocol;
+  return protocol === "http:" || protocol === "https:" ? toPrintableUrl(pathOrUrl) : pathOrUrl;
 }
 
 /**
