@@ -2,6 +2,7 @@ import {ChainConfig, ChainForkConfig} from "@lodestar/config";
 import {
   KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH,
   KZG_COMMITMENTS_SUBTREE_INDEX,
+  MAX_SEED_LOOKAHEAD,
   MIN_SEED_LOOKAHEAD,
   NUMBER_OF_COLUMNS,
   isForkPostFulu,
@@ -137,7 +138,9 @@ export async function validateGossipFuluDataColumnSidecar(
   // Do not regenerate a state for a sidecar without a valid header signature
   if (!canUseParentState || chain.regen.getStateSync(parentBlock.stateRoot) === null) {
     if (blockHeader.proposerIndex >= chain.pubkeyCache.size) {
-      throw new DataColumnSidecarGossipError(GossipAction.REJECT, {
+      // Same as for gossip blocks: a proposer activated after the parent may not be in the pubkey cache yet
+      const action = blockEpoch - parentEpoch <= MAX_SEED_LOOKAHEAD ? GossipAction.REJECT : GossipAction.IGNORE;
+      throw new DataColumnSidecarGossipError(action, {
         code: DataColumnSidecarErrorCode.UNKNOWN_PROPOSER,
         slot: blockHeader.slot,
         root: blockRootHex,
