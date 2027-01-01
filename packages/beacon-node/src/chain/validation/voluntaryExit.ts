@@ -1,4 +1,4 @@
-import {FAR_FUTURE_EPOCH} from "@lodestar/params";
+import {FAR_FUTURE_EPOCH, ForkSeq} from "@lodestar/params";
 import {VoluntaryExitValidity, computeEpochAtSlot, getVoluntaryExitSignatureSet} from "@lodestar/state-transition";
 import {phase0} from "@lodestar/types";
 import {
@@ -87,6 +87,12 @@ async function validateVoluntaryExit(
   voluntaryExit: phase0.SignedVoluntaryExit,
   prioritizeBls = false
 ): Promise<void> {
+  // [IGNORE] Izar blocks can not include an exit, do not regenerate the state across the upgrade for one that arrives
+  // on the topic of the previous fork
+  if (chain.config.getForkSeq(chain.clock.currentSlotWithGossipDisparity) >= ForkSeq.izar) {
+    throw new VoluntaryExitError(GossipAction.IGNORE, {code: VoluntaryExitErrorCode.REMOVED_IN_IZAR});
+  }
+
   // [IGNORE] The voluntary exit is the first valid voluntary exit received for the validator with index
   // signed_voluntary_exit.message.validator_index.
   if (chain.opPool.hasSeenVoluntaryExit(voluntaryExit.message.validatorIndex)) {

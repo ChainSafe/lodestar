@@ -1,3 +1,4 @@
+import {ForkSeq} from "@lodestar/params";
 import {getBlsToExecutionChangeSignatureSet, isValidBlsToExecutionChange} from "@lodestar/state-transition";
 import {capella} from "@lodestar/types";
 import {BlsToExecutionChangeError, BlsToExecutionChangeErrorCode, GossipAction} from "../errors/index.js";
@@ -25,6 +26,13 @@ async function validateBlsToExecutionChange(
   opts: {ignoreExists?: boolean; prioritizeBls?: boolean} = {ignoreExists: false, prioritizeBls: false}
 ): Promise<void> {
   const {ignoreExists, prioritizeBls} = opts;
+
+  // [IGNORE] Izar blocks can not include a change. Peers must not be penalized for sending one on the topic of the
+  // previous fork.
+  if (chain.config.getForkSeq(chain.clock.currentSlot) >= ForkSeq.izar) {
+    throw new BlsToExecutionChangeError(GossipAction.IGNORE, {code: BlsToExecutionChangeErrorCode.REMOVED_IN_IZAR});
+  }
+
   // [IGNORE] The blsToExecutionChange is the first valid blsToExecutionChange received for the validator with index
   // signedBLSToExecutionChange.message.validatorIndex.
   if (!ignoreExists && chain.opPool.hasSeenBlsToExecutionChange(blsToExecutionChange.message.validatorIndex)) {
