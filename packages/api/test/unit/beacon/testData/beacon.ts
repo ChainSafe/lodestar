@@ -300,6 +300,20 @@ export const testData: GenericServerTestCases<Endpoints> = {
       meta: {executionOptimistic: true, finalized: false, version: ForkName.gloas},
     },
   },
+  getValidatorPQRegistrations: {
+    args: {stateId: "head"},
+    res: {
+      data: [ssz.heze.ValidatorPQRegistration.defaultValue()],
+      meta: {executionOptimistic: true, finalized: false, version: ForkName.heze},
+    },
+  },
+  getBuilderPQRegistrations: {
+    args: {stateId: "head"},
+    res: {
+      data: [ssz.heze.BuilderPQRegistration.defaultValue()],
+      meta: {executionOptimistic: true, finalized: false, version: ForkName.heze},
+    },
+  },
 
   // rewards
 

@@ -1,7 +1,7 @@
 import {CompactMultiProof} from "@chainsafe/persistent-merkle-tree";
 import {BitArray, ByteViews} from "@chainsafe/ssz";
 import type {BeaconConfig} from "@lodestar/config";
-import {ForkName, ForkPostElectra, ForkPostGloas, ForkSeq, isForkPostGloas} from "@lodestar/params";
+import {ForkName, ForkPostElectra, ForkPostGloas, ForkPostHeze, ForkSeq, isForkPostGloas} from "@lodestar/params";
 import {
   BeaconBlock,
   BeaconState,
@@ -25,6 +25,7 @@ import {
   electra,
   fulu,
   gloas,
+  heze,
   isBlindedBeaconBlock,
   phase0,
   rewards,
@@ -128,6 +129,8 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
   private cachedBuilderPendingPayments: gloas.BuilderPendingPayments | null = null;
   private cachedBuilderPendingWithdrawals: gloas.BuilderPendingWithdrawals | null = null;
   private cachedBuildersLength: number | null = null;
+  private cachedValidatorPqRegistrations: heze.ValidatorPQRegistrations | null = null;
+  private cachedBuilderPqRegistrations: heze.BuilderPQRegistrations | null = null;
   // Per-argument caches for argument-taking methods. The binding is treated as
   // immutable for the view's lifetime, so a given argument always yields the
   // same result. Maps grow only with touched arguments — typical call patterns
@@ -920,6 +923,22 @@ export class NativeBeaconStateView implements IBeaconStateViewLatestFork {
       this.cachedBuilderPendingWithdrawals = this.binding.builderPendingWithdrawals;
     }
     return this.cachedBuilderPendingWithdrawals;
+  }
+
+  get validatorPqRegistrations(): heze.ValidatorPQRegistrations {
+    if (this.cachedValidatorPqRegistrations === null) {
+      const type = sszTypesFor(this.forkName as ForkPostHeze).ValidatorPQRegistrations;
+      this.cachedValidatorPqRegistrations = type.deserialize(this.binding.validatorPqRegistrations);
+    }
+    return this.cachedValidatorPqRegistrations;
+  }
+
+  get builderPqRegistrations(): heze.BuilderPQRegistrations {
+    if (this.cachedBuilderPqRegistrations === null) {
+      const type = sszTypesFor(this.forkName as ForkPostHeze).BuilderPQRegistrations;
+      this.cachedBuilderPqRegistrations = type.deserialize(this.binding.builderPqRegistrations);
+    }
+    return this.cachedBuilderPqRegistrations;
   }
 
   getBuilder(index: BuilderIndex): gloas.Builder {

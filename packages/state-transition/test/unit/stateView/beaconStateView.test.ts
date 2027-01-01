@@ -1,4 +1,5 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
+import {ForkSeq} from "@lodestar/params";
 import {ssz} from "@lodestar/types";
 import {DataAvailabilityStatus, ExecutionPayloadStatus} from "../../../src/block/externalData.js";
 import type {CachedBeaconStateAllForks} from "../../../src/cache/stateCache.js";
@@ -54,5 +55,31 @@ describe("BeaconStateView", () => {
     expect(Array.from(balances)).toEqual([32, 0, 0]);
     expect(view.getEffectiveBalanceIncrementsZeroInactive()).toBe(balances);
     expect(forEachValue).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns Heze PQ registrations once and rejects them before Heze", () => {
+    const validatorPqRegistrations = [ssz.heze.ValidatorPQRegistration.defaultValue()];
+    const builderPqRegistrations = [ssz.heze.BuilderPQRegistration.defaultValue()];
+    const validatorToValue = vi.fn(() => validatorPqRegistrations);
+    const builderToValue = vi.fn(() => builderPqRegistrations);
+    const state = {
+      config: {getForkSeq: () => ForkSeq.heze},
+      slot: 0,
+      validatorPqRegistrations: {toValue: validatorToValue},
+      builderPqRegistrations: {toValue: builderToValue},
+    } as unknown as CachedBeaconStateAllForks;
+    const view = new BeaconStateView(state);
+
+    expect(view.validatorPqRegistrations).toBe(validatorPqRegistrations);
+    expect(view.validatorPqRegistrations).toBe(validatorPqRegistrations);
+    expect(view.builderPqRegistrations).toBe(builderPqRegistrations);
+    expect(view.builderPqRegistrations).toBe(builderPqRegistrations);
+    expect(validatorToValue).toHaveBeenCalledTimes(1);
+    expect(builderToValue).toHaveBeenCalledTimes(1);
+
+    const gloasState = {config: {getForkSeq: () => ForkSeq.gloas}, slot: 0} as unknown as CachedBeaconStateAllForks;
+    const gloasView = new BeaconStateView(gloasState);
+    expect(() => gloasView.validatorPqRegistrations).toThrow("before Heze");
+    expect(() => gloasView.builderPqRegistrations).toThrow("before Heze");
   });
 });

@@ -326,6 +326,11 @@ export declare class BeaconStateView {
   getIndicesInPayloadTimelinessCommittee(validatorIndex: number, slot: number): number[];
   /** Clone this view and apply serialized Gloas ExecutionRequests from the full parent. */
   withParentPayloadApplied(executionRequestsBytes: Uint8Array): BeaconStateView;
+  // Heze fields throw when called on an earlier fork.
+  /** SSZ serialized `validator_pq_registrations` */
+  validatorPqRegistrations: Uint8Array;
+  /** SSZ serialized `builder_pq_registrations` */
+  builderPqRegistrations: Uint8Array;
 
   getShufflingAtEpoch(epoch: number): EpochShuffling;
   getPreviousShuffling(): EpochShuffling;

@@ -14,6 +14,7 @@ import {
   electra,
   fulu,
   gloas,
+  heze,
   phase0,
   ssz,
 } from "@lodestar/types";
@@ -419,6 +420,32 @@ export type Endpoints = {
     gloas.BuilderPendingWithdrawals,
     ExecutionOptimisticFinalizedAndVersionMeta
   >;
+
+  /**
+   * Get State Validator PQ Registrations
+   *
+   * Returns validator post-quantum (PQ) registrations for state with given 'stateId'.
+   */
+  getValidatorPQRegistrations: Endpoint<
+    "GET",
+    StateArgs,
+    {params: {state_id: string}},
+    heze.ValidatorPQRegistrations,
+    ExecutionOptimisticFinalizedAndVersionMeta
+  >;
+
+  /**
+   * Get State Builder PQ Registrations
+   *
+   * Returns builder post-quantum (PQ) registrations for state with given 'stateId'.
+   */
+  getBuilderPQRegistrations: Endpoint<
+    "GET",
+    StateArgs,
+    {params: {state_id: string}},
+    heze.BuilderPQRegistrations,
+    ExecutionOptimisticFinalizedAndVersionMeta
+  >;
 };
 
 // biome-ignore lint/suspicious/noExplicitAny: We need to use `any` type here
@@ -730,6 +757,24 @@ export function getDefinitions(_config: ChainForkConfig): RouteDefinitions<Endpo
       req: stateIdOnlyReq,
       resp: {
         data: ssz.gloas.BuilderPendingWithdrawals,
+        meta: ExecutionOptimisticFinalizedAndVersionCodec,
+      },
+    },
+    getValidatorPQRegistrations: {
+      url: "/eth/v1/beacon/states/{state_id}/validator_pq_registrations",
+      method: "GET",
+      req: stateIdOnlyReq,
+      resp: {
+        data: ssz.heze.ValidatorPQRegistrations,
+        meta: ExecutionOptimisticFinalizedAndVersionCodec,
+      },
+    },
+    getBuilderPQRegistrations: {
+      url: "/eth/v1/beacon/states/{state_id}/builder_pq_registrations",
+      method: "GET",
+      req: stateIdOnlyReq,
+      resp: {
+        data: ssz.heze.BuilderPQRegistrations,
         meta: ExecutionOptimisticFinalizedAndVersionCodec,
       },
     },
