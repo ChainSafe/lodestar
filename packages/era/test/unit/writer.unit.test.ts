@@ -1,4 +1,4 @@
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {basename, join} from "node:path";
 import {afterEach, assert, beforeEach, describe, it} from "vitest";
@@ -39,6 +39,38 @@ describe("EraWriter (unit)", () => {
     await writer.writeCompressedState(SLOTS_PER_HISTORICAL_ROOT, "00000000", Uint8Array.of(1));
 
     assert.equal(basename(await writer.finish()), `${config.CONFIG_NAME}-00000-00000000.era`);
+  });
+
+  it("reads an era file whose index offsets were written with 6 bytes by earlier versions", async () => {
+    const writer = await EraWriter.create(config, join(tmpDir, "out.era"), 1);
+    await writer.writeCompressedBlock(2, Uint8Array.of(7));
+    await writer.writeCompressedState(SLOTS_PER_HISTORICAL_ROOT, "00000000", Uint8Array.of(9));
+    const eraPath = await writer.finish();
+
+    // Rewrite every negative index offset the way earlier versions did, with its two high bytes zero
+    const file = await readFile(eraPath);
+    const reader = await EraReader.open(config, eraPath);
+    const {stateIndex, blocksIndex} = reader.groups[0];
+    await reader.close();
+    assert.exists(blocksIndex);
+    for (const index of [stateIndex, blocksIndex]) {
+      for (let i = 0; i < index.offsets.length; i++) {
+        if (index.offsets[i] < 0) {
+          const pos = index.recordStart + 8 + 8 + 8 * i;
+          file.fill(0, pos + 6, pos + 8);
+        }
+      }
+    }
+    await writeFile(eraPath, file);
+
+    const legacyReader = await EraReader.open(config, eraPath);
+    try {
+      assert.deepEqual(await legacyReader.readCompressedState(), Uint8Array.of(9));
+      assert.isNull(await legacyReader.readCompressedBlock(1));
+      assert.deepEqual(await legacyReader.readCompressedBlock(2), Uint8Array.of(7));
+    } finally {
+      await legacyReader.close();
+    }
   });
 });
 
