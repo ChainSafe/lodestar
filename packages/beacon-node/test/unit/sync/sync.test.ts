@@ -198,7 +198,7 @@ describe("BeaconSync network halt", () => {
     vi.clearAllMocks();
   });
 
-  it("keeps serving and pauses gossip after the head falls behind with a peer at our head", async () => {
+  it("keeps serving and stays on gossip after the head falls behind with a peer at our head", async () => {
     const {chain, network, sync, tickEpoch, connectPeer, isGossipSubscribed} = fixture({headSlot: startSlot});
     try {
       connectPeer("peer");
@@ -210,8 +210,8 @@ describe("BeaconSync network halt", () => {
       await tickEpoch(behindSlot);
 
       expect(sync.state).toBe(SyncState.Stalled);
-      expect(network.unsubscribeGossipCoreTopics).toHaveBeenCalledTimes(1);
-      expect(isGossipSubscribed()).toBe(false);
+      expect(network.unsubscribeGossipCoreTopics).not.toHaveBeenCalled();
+      expect(isGossipSubscribed()).toBe(true);
       expect(chain.forkChoice.pauseFastConfirmation).toHaveBeenCalled();
       expect(() => notWhileSyncing(chain, sync.state)).not.toThrow();
 
@@ -241,8 +241,8 @@ describe("BeaconSync network halt", () => {
     }
   });
 
-  it("serves after a restart once a peer reports the same head", async () => {
-    const {chain, sync, tickEpoch, connectPeer} = fixture({headSlot: startSlot});
+  it("serves and joins gossip after a restart once a peer reports the same head", async () => {
+    const {chain, sync, tickEpoch, connectPeer, isGossipSubscribed} = fixture({headSlot: startSlot});
     try {
       await tickEpoch(behindSlot);
       expect(sync.state).toBe(SyncState.WaitingForPeers);
@@ -250,7 +250,31 @@ describe("BeaconSync network halt", () => {
       connectPeer("peer");
 
       expect(sync.state).toBe(SyncState.Stalled);
+      expect(isGossipSubscribed()).toBe(true);
+      expect(chain.forkChoice.resumeFastConfirmation).not.toHaveBeenCalled();
       expect(() => notWhileSyncing(chain, sync.state)).not.toThrow();
+    } finally {
+      sync.close();
+    }
+  });
+
+  it("pauses gossip after the head falls behind without a peer at our head", async () => {
+    const {chain, network, sync, tickEpoch, connectPeer, disconnectPeer, isGossipSubscribed} = fixture({
+      headSlot: startSlot,
+    });
+    try {
+      connectPeer("peer");
+      await tickEpoch(startSlot);
+      await tickEpoch(behindSlot);
+      expect(isGossipSubscribed()).toBe(true);
+
+      disconnectPeer("peer");
+      await tickEpoch(behindSlot + SLOTS_PER_EPOCH);
+
+      expect(sync.state).toBe(SyncState.WaitingForPeers);
+      expect(network.unsubscribeGossipCoreTopics).toHaveBeenCalledTimes(1);
+      expect(isGossipSubscribed()).toBe(false);
+      expect(chain.forkChoice.pauseFastConfirmation).toHaveBeenCalled();
     } finally {
       sync.close();
     }
