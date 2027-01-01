@@ -1,4 +1,4 @@
-import type {ForkPostGloas} from "@lodestar/params";
+import type {ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import type {
   BlobsBundle,
   ColumnIndex,
@@ -35,7 +35,7 @@ export type BuiltPayload = {
   sourceId: string;
   fork: ForkPostGloas;
   executionPayload: ExecutionPayload<ForkPostGloas>;
-  executionRequests: ExecutionRequests<ForkPostGloas>;
+  executionRequests: ExecutionRequests<ForkPostGloas & ForkPreIzar>;
   blobsBundle: BlobsBundle<ForkPostGloas>;
   executionPayloadValue: bigint;
 };
@@ -44,7 +44,7 @@ export type EnginePayloadResult = {
   executionPayload: ExecutionPayload<ForkPostGloas>;
   executionPayloadValue: bigint;
   blobsBundle?: BlobsBundle<ForkPostGloas>;
-  executionRequests?: ExecutionRequests<ForkPostGloas>;
+  executionRequests?: ExecutionRequests<ForkPostGloas & ForkPreIzar>;
 };
 
 /** Narrow Engine boundary whose transport owns serialization, retries, and request execution. */

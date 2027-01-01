@@ -17,7 +17,7 @@ import type {
 import type {AddressManager, ConnectionManager, Registrar, TransportManager} from "@libp2p/interface-internal";
 import type {Datastore} from "interface-datastore";
 import type {Libp2p as ILibp2p} from "libp2p";
-import {ForkAll} from "@lodestar/params";
+import {ForkAll, ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {
   AttesterSlashing,
   DataColumnSidecar,
@@ -119,7 +119,9 @@ export interface INetwork extends INetworkCorePublic {
   publishContributionAndProof(contributionAndProof: altair.SignedContributionAndProof): Promise<number>;
   publishLightClientFinalityUpdate(update: LightClientFinalityUpdate): Promise<number>;
   publishLightClientOptimisticUpdate(update: LightClientOptimisticUpdate): Promise<number>;
-  publishSignedExecutionPayloadEnvelope(signedEnvelope: SignedExecutionPayloadEnvelope): Promise<number>;
+  publishSignedExecutionPayloadEnvelope(
+    signedEnvelope: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>
+  ): Promise<number>;
   publishSignedExecutionPayloadBid(signedBid: gloas.SignedExecutionPayloadBid): Promise<number>;
   publishPayloadAttestationMessage(payloadAttestationMessage: gloas.PayloadAttestationMessage): Promise<number>;
   publishProposerPreferences(signedProposerPreferences: gloas.SignedProposerPreferences): Promise<number>;

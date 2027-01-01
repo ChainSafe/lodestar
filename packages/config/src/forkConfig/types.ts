@@ -61,7 +61,7 @@ export type ForkConfig = {
   /** Get post-deneb SSZ types by hard-fork*/
   getPostDenebForkTypes(slot: Slot): SSZTypesFor<ForkPostDeneb>;
   /** Get post-gloas SSZ types by hard-fork*/
-  getPostGloasForkTypes(slot: Slot): SSZTypesFor<ForkPostGloas>;
+  getPostGloasForkTypes<F extends ForkPostGloas = ForkPostGloas>(slot: Slot): SSZTypesFor<F>;
   /** Get max blobs per block at a given epoch */
   getMaxBlobsPerBlock(epoch: Epoch): number;
   /** Get blob parameters at a given epoch */
