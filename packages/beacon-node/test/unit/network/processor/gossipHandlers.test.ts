@@ -4,7 +4,7 @@ import {routes} from "@lodestar/api";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {config as defaultConfig} from "@lodestar/config/default";
 import {testLogger} from "@lodestar/logger/test-utils";
-import {ForkName} from "@lodestar/params";
+import {ForkName, SLOTS_PER_EPOCH} from "@lodestar/params";
 import {RootHex, SignedBeaconBlock, gloas, ssz, sszTypesFor} from "@lodestar/types";
 import {defer, toRootHex} from "@lodestar/utils";
 import {BlockInputNoData, BlockInputPreData} from "../../../../src/chain/blocks/blockInput/blockInput.js";
@@ -396,6 +396,117 @@ describe.each([ForkName.gloas, ForkName.heze] as const)("incomplete payload goss
 
     await sendEnvelope(maxTransactionCount);
     expect(payloadInput.hasPayloadEnvelope()).toBe(true);
+  });
+});
+
+describe("execution payload envelope type", () => {
+  const config = createBeaconConfig(
+    {
+      ...defaultConfig,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      GLOAS_FORK_EPOCH: 0,
+      HEZE_FORK_EPOCH: 1,
+      IZAR_FORK_EPOCH: 2,
+    },
+    new Uint8Array(32)
+  );
+  const gloasSlot = 1;
+  const hezeSlot = SLOTS_PER_EPOCH;
+
+  afterEach(() => {
+    vi.mocked(validateGossipExecutionPayloadEnvelope).mockClear();
+  });
+
+  function sendEnvelope(
+    slot: number,
+    envelopeFork: ForkName.gloas | ForkName.heze,
+    topicBoundary: {fork: ForkName; epoch: number}
+  ) {
+    const logger = testLogger();
+    const slotFork = config.getForkName(slot) as ForkName.gloas | ForkName.heze;
+    const block = sszTypesFor(slotFork).SignedBeaconBlock.defaultValue();
+    block.message.slot = slot;
+    const blockRoot = sszTypesFor(slotFork).BeaconBlock.hashTreeRoot(block.message);
+    const payloadInput = PayloadEnvelopeInput.createFromBlock({
+      block,
+      blockRootHex: toRootHex(blockRoot),
+      forkName: slotFork,
+      sampledColumns: [],
+      custodyColumns: [],
+      daOutOfRange: false,
+      source: PayloadEnvelopeInputSource.gossip,
+      seenTimestampSec: 0,
+    });
+    const chain = {
+      config,
+      clock: new ClockStopped(slot),
+      emitter: new ChainEventEmitter(),
+      logger,
+      processExecutionPayload: vi.fn().mockResolvedValue(undefined),
+      persistInvalidSszValue: vi.fn(),
+      forkChoice: {getBlockHexDefaultStatus: vi.fn().mockReturnValue(null)},
+      seenPayloadEnvelopeInputCache: {get: vi.fn().mockReturnValue(payloadInput)},
+      serializedCache: {set: vi.fn()},
+    } as unknown as IBeaconChain;
+    const handlers = getGossipHandlers(
+      {
+        aggregatorTracker: {} as AggregatorTracker,
+        chain,
+        config,
+        core: {reportPeer: vi.fn()} as unknown as INetworkCore,
+        events: new NetworkEventBus(),
+        logger,
+        metrics: null,
+      },
+      {}
+    );
+    const envelopeHandler = handlers[
+      GossipType.execution_payload
+    ] as SequentialGossipHandler<GossipType.execution_payload>;
+
+    const envelopeType = sszTypesFor(envelopeFork).SignedExecutionPayloadEnvelope;
+    const envelope = envelopeType.defaultValue();
+    envelope.message.beaconBlockRoot = blockRoot;
+    envelope.message.payload.slotNumber = slot;
+
+    const result = envelopeHandler({
+      gossipData: {serializedData: envelopeType.serialize(envelope)},
+      topic: {boundary: topicBoundary, type: GossipType.execution_payload},
+      peerIdStr: "16Uiu2HAmTestGossipPeer" as PeerIdStr,
+      seenTimestampSec: 0,
+    });
+    return {result, chain, payloadInput};
+  }
+
+  it("rejects a Gloas slot envelope in the Heze format on the Heze topic", async () => {
+    const {result, chain, payloadInput} = sendEnvelope(gloasSlot, ForkName.heze, {fork: ForkName.heze, epoch: 1});
+
+    await expect(result).rejects.toHaveProperty("action", GossipAction.REJECT);
+    await expect(result).rejects.toHaveProperty("type.code", ExecutionPayloadEnvelopeErrorCode.INCORRECT_TYPE);
+    expect(chain.serializedCache.set).not.toHaveBeenCalled();
+    expect(chain.persistInvalidSszValue).not.toHaveBeenCalled();
+    expect(validateGossipExecutionPayloadEnvelope).not.toHaveBeenCalled();
+    expect(payloadInput.hasPayloadEnvelope()).toBe(false);
+  });
+
+  it("rejects a Heze slot envelope in the Gloas format on the Gloas topic", async () => {
+    const {result, payloadInput} = sendEnvelope(hezeSlot, ForkName.gloas, {fork: ForkName.gloas, epoch: 0});
+
+    await expect(result).rejects.toThrow(
+      new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
+        code: ExecutionPayloadEnvelopeErrorCode.INCORRECT_TYPE,
+        slot: hezeSlot,
+        blockRoot: payloadInput.blockRootHex,
+        topicFork: ForkName.gloas,
+      })
+    );
+    await expect(result).rejects.toHaveProperty("action", GossipAction.REJECT);
+    expect(validateGossipExecutionPayloadEnvelope).not.toHaveBeenCalled();
   });
 });
 
