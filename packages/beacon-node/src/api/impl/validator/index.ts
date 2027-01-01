@@ -130,6 +130,8 @@ const BLOCK_PRODUCTION_RACE_CUTOFF_BPS = 1667;
  * TODO GLOAS: revisit, the block propagates faster as it only commits to a bid and the attestation deadline changed
  */
 export const BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS = 1667;
+/** Time reserved ahead of the cutoff, one half to receive the bids of builders and the other to build the bid block */
+const BUILDER_BID_MARGIN_MS = 100;
 
 type BidCandidate = {
   signedBid: gloas.SignedExecutionPayloadBid;
@@ -1005,6 +1007,12 @@ export function getValidatorApi(
       const isBuilderEligible = (builderIndex: BuilderIndex): boolean =>
         !chain.builderCircuitBreaker.isBuilderBanned(builderIndex, slot);
 
+      // Cutoff time into the slot, ensures a slow local payload build does not delay the proposal when a
+      // builder bid block is available (and vice versa). Bids have to arrive ahead of it to be selected
+      const cutoffMs = config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
+      const bidCutoffMs = cutoffMs - BUILDER_BID_MARGIN_MS;
+      const msUntil = (msIntoSlot: number): number => Math.max(0, msIntoSlot - chain.clock.msFromSlot(slot));
+
       // Fire builder API bid requests while the local payload is built, one request per entry.
       // Any entry failure yields no bid and never fails block production.
       let builderApiBidsPromise: Promise<BuilderApiBid[]> = Promise.resolve([]);
@@ -1017,7 +1025,8 @@ export function getValidatorApi(
             slot,
             fromHex(bidParentBlockHash),
             parentBlockRoot,
-            proposerPubkey
+            proposerPubkey,
+            bidCutoffMs
           );
         } catch (e) {
           logger.warn("Unable to request builder API bids", {slot}, e as Error);
@@ -1032,17 +1041,12 @@ export function getValidatorApi(
           chain.executionPayloadBidPool.getBestBid(slot, bidParentBlockHash, parentBlockRootHex, isBuilderEligible) !==
             null);
 
-      // Cutoff time into the slot, ensures a slow local payload build does not delay the proposal when a
-      // builder bid block is available (and vice versa). Each timer waits for the time left until the cutoff
-      const cutoffMs = config.getSlotComponentDurationMs(fork, BLOCK_PRODUCTION_RACE_CUTOFF_GLOAS_BPS);
-      const msToCutoff = (): number => Math.max(0, cutoffMs - chain.clock.msFromSlot(slot));
-
       // Give p2p bids the same time to bid up as granted to builder API bid requests via the advertised
       // deadline, the pool is read once the deadline passed and the bid requests settled. A late request
-      // does not wait past the race cutoff, a pooled bid is still the fastest fallback if the local block fails
+      // does not wait past the bid cutoff, a pooled bid is still the fastest fallback if the local block fails
       const bidDeadlinePromise = circuitBreakerActive
         ? Promise.resolve()
-        : sleep(Math.min(chain.builderApiClient.bidDeadline, msToCutoff()));
+        : sleep(Math.min(chain.builderApiClient.bidDeadline, msUntil(bidCutoffMs)));
 
       let parentExecutionRequestsPromise: Promise<ExecutionRequests<ForkPostGloas>> | null = null;
       const getParentExecutionRequests = (): Promise<ExecutionRequests<ForkPostGloas>> => {
@@ -1055,10 +1059,10 @@ export function getValidatorApi(
       // earliest received builder API bid, so the signed block can be routed back to its
       // builder directly.
       const bestBidPromise: Promise<BidCandidate | null> = (async () => {
-        // Past the race cutoff a pooled p2p bid is used right away rather than waiting for pending
+        // Right before the race cutoff a pooled p2p bid is used rather than waiting for pending
         // builder API requests, the local block is selected at the cutoff anyway if it is ready
         let [builderApiBids] = await Promise.all([
-          Promise.race([builderApiBidsPromise, sleep(msToCutoff()).then(() => null)]),
+          Promise.race([builderApiBidsPromise, sleep(msUntil(cutoffMs - BUILDER_BID_MARGIN_MS / 2)).then(() => null)]),
           bidDeadlinePromise,
         ]);
 
@@ -1228,7 +1232,7 @@ export function getValidatorApi(
       });
 
       const [engineResult, bidBlockResult] = await resolveOrRacePromises([enginePromise, bidBlockPromise], {
-        resolveTimeoutMs: msToCutoff(),
+        resolveTimeoutMs: msUntil(cutoffMs),
         raceTimeoutMs: config.getSlotDurationMs(fork),
         signal: controller.signal,
       });
