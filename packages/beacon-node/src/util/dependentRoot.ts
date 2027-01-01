@@ -32,7 +32,7 @@ export function getShufflingDependentRoot(
     // shufflingDependentRoot ------^
     shufflingDependentRoot = forkChoice.getDependentRoot(protoBlock, EpochDifference.current);
   } else if (protoBlockEpoch < msgEpoch - 1) {
-    // this never happens with default chain option of maxSkipSlots = 32, however we still need to handle it
+    // with default chain option of maxSkipSlots = 32 this only happens if there is no block for more than an epoch
     // check the verifyHeadBlockAndTargetRoot() function above
     // given protoBlockEpoch = n-2, msgEpoch = n
     //        epoch:       (n-2)   (n-1)     n     (n+1)

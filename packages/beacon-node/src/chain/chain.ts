@@ -1783,9 +1783,9 @@ export class BeaconChain implements IBeaconChain {
   }
 
   /**
-   * Regenerate state for attestation verification, this does not happen with default chain option of maxSkipSlots = 32 .
-   * However, need to handle just in case. Lodestar doesn't support multiple regen state requests for attestation verification
-   * at the same time, bounded inside "ShufflingCache.insertPromise()" function.
+   * Regenerate state for attestation verification. With default chain option of maxSkipSlots = 32 this only happens for
+   * votes for our head block or from our own validators. Lodestar doesn't support multiple regen state requests for
+   * attestation verification at the same time, bounded inside "ShufflingCache.insertPromise()" function.
    * Leave this function in chain instead of attestatation verification code to make sure we're aware of its performance impact.
    */
   async regenStateForAttestationVerification(
