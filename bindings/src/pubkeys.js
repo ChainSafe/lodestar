@@ -70,3 +70,28 @@ export const pubkeyCache = {
     native.ensureCapacity(capacity);
   },
 };
+
+const xmss = bindings.xmssPubkeys;
+
+/** @type {import("./pubkeys.d.ts").XmssPubkeyCache} */
+export const xmssPubkeyCache = {
+  get: xmss.get,
+  getOrThrow(index) {
+    const key = xmss.get(index);
+    if (key === undefined) {
+      throw Object.assign(new Error(`xmssPubkeyCache: index ${index} not found`), {code: "PubkeyIndexNotFound"});
+    }
+    return key;
+  },
+  getIndex: xmss.getIndex,
+  append: xmss.append,
+  syncPubkeys: xmss.syncPubkeys,
+  ensureCapacity: xmss.ensureCapacity,
+  reset: xmss.reset,
+  get size() {
+    return xmss.size();
+  },
+  get capacity() {
+    return xmss.capacity();
+  },
+};

@@ -23,6 +23,7 @@ pub const SyncCommitteeCache = @import("./cache/sync_committee_cache.zig").SyncC
 pub const committee_indices = @import("./utils/committee_indices.zig");
 
 pub const PubkeyCache = @import("./cache/pubkey_cache.zig").PubkeyCache;
+pub const XmssPubkeyCache = @import("./cache/xmss_pubkey_cache.zig").XmssPubkeyCache;
 pub const CommitteePubkeys = @import("./cache/committee_pubkeys.zig").CommitteePubkeys;
 pub const CommitteeParticipants = @import("./cache/committee_pubkeys.zig").Participants;
 pub const builder_deposit_signature_cache = @import("./cache/builder_deposit_signature_cache.zig");

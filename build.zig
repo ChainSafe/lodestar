@@ -35,6 +35,7 @@ pub fn build(b: *std.Build) !void {
     b.step("spec-test-version", "Print the pinned spec test cache key").dependOn(&print_spec_test_version.step);
 
     configureEreVerifier(b, result);
+    configureKeccak(b, result);
 }
 
 /// `LODESTAR_TEST_DATA_DIR` moves the downloaded spec tests and era files out of the checkout so
@@ -52,6 +53,67 @@ fn shareTestData(b: *std.Build) !void {
     for (out_dirs) |out_dir| {
         if (b.user_input_options.contains(out_dir[0])) continue;
         _ = try b.addUserInputOption(out_dir[0], b.pathResolve(&.{ b.root.root_dir.path orelse ".", b.root.sub_path, dir, out_dir[1] }));
+    }
+}
+
+/// One module per row, named `keccak[_<feature>]_x<width>`: a copy of `src/keccak/sponge.zig`
+/// and `src/keccak/permute.zig` that hashes `width` inputs at a time, compiled for the build's
+/// target CPU plus the row's features. A target gets the rows for its architecture and the rows
+/// that name none. `src/keccak/engines.zig` groups rows into engines and checks at run time
+/// which engines the CPU supports.
+const keccak_rows = [_]struct {
+    arch: ?std.Target.Cpu.Arch = null,
+    features: []const []const u8 = &.{},
+    width: usize,
+}{
+    .{ .width = 1 },
+    // Test only: no engine uses these. They let the tests cover every width on any CPU.
+    .{ .width = 2 },
+    .{ .width = 4 },
+    .{ .width = 8 },
+    .{ .arch = .x86_64, .features = &.{ "bmi", "bmi2" }, .width = 1 },
+    .{ .arch = .x86_64, .features = &.{"avx2"}, .width = 4 },
+    .{ .arch = .x86_64, .features = &.{"avx512vl"}, .width = 2 },
+    .{ .arch = .x86_64, .features = &.{"avx512vl"}, .width = 4 },
+    .{ .arch = .x86_64, .features = &.{"avx512f"}, .width = 8 },
+    .{ .arch = .aarch64, .features = &.{"sha3"}, .width = 2 },
+};
+
+fn configureKeccak(b: *std.Build, result: zbuild.BuildResult) void {
+    const keccak = result.module("keccak").?;
+    const target = keccak.resolved_target.?;
+    // A source file can belong to only one module, so each row gets its own copies and its own
+    // options file.
+    const copies = b.addWriteFiles();
+    for (keccak_rows) |row| {
+        const arch = target.result.cpu.arch;
+        if (row.arch) |row_arch| {
+            if (row_arch != arch) continue;
+        }
+        var query = target.query;
+        var name: []const u8 = "keccak";
+        for (row.features) |feature_name| {
+            const feature = for (arch.allFeaturesList()) |feature| {
+                if (std.mem.eql(u8, feature.name, feature_name)) break feature;
+            } else std.debug.panic("{t} has no CPU feature {s}", .{ arch, feature_name });
+            query.cpu_features_add.addFeature(feature.index);
+            name = b.fmt("{s}_{s}", .{ name, feature_name });
+        }
+        name = b.fmt("{s}_x{d}", .{ name, row.width });
+        _ = copies.addCopyFile(b.path("src/keccak/permute.zig"), b.fmt("{s}/permute.zig", .{name}));
+        const module = b.createModule(.{
+            .root_source_file = copies.addCopyFile(
+                b.path("src/keccak/sponge.zig"),
+                b.fmt("{s}/sponge.zig", .{name}),
+            ),
+            .target = b.resolveTargetQuery(query),
+            .optimize = keccak.optimize,
+        });
+        module.addAnonymousImport("options", .{ .root_source_file = copies.add(
+            b.fmt("{s}/options.zig", .{name}),
+            b.fmt("pub const width = {d};\n", .{row.width}),
+        ) });
+        keccak.addImport(name, module);
     }
 }
 

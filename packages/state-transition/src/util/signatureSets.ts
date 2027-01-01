@@ -1,6 +1,7 @@
 import {BitArray} from "@chainsafe/ssz";
 import {BLS_VERIFIER_SET_TYPE, type BlsSignatureSet, verifySignatureSets} from "@lodestar/native/bls-verifier";
-import {Root, Slot} from "@lodestar/types";
+import {XMSS_MESSAGE_SIZE, type XmssIndexedSignatureSet, type XmssSignatureSet} from "@lodestar/native/xmss";
+import {Root, Slot, ssz} from "@lodestar/types";
 
 export enum SignatureSetType {
   single = "single",
@@ -127,6 +128,26 @@ export function toBlsSignatureSet(signatureSet: ISignatureSet): BlsSignatureSet 
     default:
       throw Error("Unknown signature set type");
   }
+}
+
+/**
+ * Keep validator indices for the worker to resolve against the shared duty cache.
+ * Builders and slashings require a single set with the exact 40-byte key from the verifying state.
+ */
+export function toXmssSignatureSet(signatureSet: ISignatureSet): XmssIndexedSignatureSet | XmssSignatureSet {
+  if (signatureSet.type !== SignatureSetType.indexed && signatureSet.type !== SignatureSetType.single) {
+    throw new TypeError(`Unsupported XMSS signature set type ${signatureSet.type}`);
+  }
+  const {signingRoot, signature} = signatureSet;
+  if (signingRoot.length !== ssz.Root.fixedSize) {
+    throw new RangeError(`Invalid XMSS signing root length ${signingRoot.length}`);
+  }
+
+  const message = new Uint8Array(XMSS_MESSAGE_SIZE);
+  message.set(signingRoot);
+  return signatureSet.type === SignatureSetType.indexed
+    ? {index: signatureSet.index, message, signature}
+    : {publicKey: signatureSet.pubkey, message, signature};
 }
 
 export function verifySignatureSet(signatureSet: ISignatureSet): boolean {

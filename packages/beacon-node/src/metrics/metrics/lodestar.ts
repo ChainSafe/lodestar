@@ -473,6 +473,37 @@ export function createLodestarMetrics(
       labelNames: ["source"],
     }),
 
+    xmss: {
+      pendingSets: register.gauge({
+        name: "lodestar_xmss_pending_signature_sets",
+        help: "XMSS signature sets queued or being verified by workers",
+      }),
+      workersBusy: register.gauge({
+        name: "lodestar_xmss_workers_busy",
+        help: "Number of workers currently verifying XMSS signatures",
+      }),
+      rejectedSets: register.counter({
+        name: "lodestar_xmss_rejected_signature_sets_total",
+        help: "XMSS signature sets rejected because the worker queue was full",
+      }),
+      batchSize: register.histogram({
+        name: "lodestar_xmss_batch_signature_sets",
+        help: "Number of XMSS signature sets sent to a worker in one batch",
+        buckets: [1, 2, 4, 8, 16, 32, 64, 128],
+      }),
+      queueWait: register.histogram({
+        name: "lodestar_xmss_queue_wait_seconds",
+        help: "Time from submission until an XMSS job is dispatched",
+        buckets: [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1],
+      }),
+      verificationDuration: register.histogram<{thread: "worker" | "main"}>({
+        name: "lodestar_xmss_verification_duration_seconds",
+        help: "XMSS batch verification time, including the round trip for worker batches",
+        labelNames: ["thread"],
+        buckets: [0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1],
+      }),
+    },
+
     // BLS verifier thread pool and queue
 
     bls: {
