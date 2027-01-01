@@ -16,7 +16,7 @@ import {ZERO_HASH} from "../../../../src/constants/index.js";
 import {ExecutionPayloadStatus} from "../../../../src/execution/index.js";
 import type {Metrics} from "../../../../src/metrics/metrics.js";
 import {PeerAction} from "../../../../src/network/index.js";
-import {MAX_BATCH_PROCESSING_ATTEMPTS} from "../../../../src/sync/constants.js";
+import {MAX_BATCH_DOWNLOAD_ATTEMPTS, MAX_BATCH_PROCESSING_ATTEMPTS} from "../../../../src/sync/constants.js";
 import {BatchError, BatchErrorCode} from "../../../../src/sync/range/batch.js";
 import {ChainTarget, SyncChain, SyncChainFns} from "../../../../src/sync/range/chain.js";
 import {DownloadByRangeError, DownloadByRangeErrorCode} from "../../../../src/sync/utils/downloadByRange.js";
@@ -592,6 +592,73 @@ describe("sync / range / chain", () => {
       initialSync.startSyncing(startEpoch);
     });
   });
+
+  it.each([
+    {persistent: false, alternativeLeaves: false},
+    {persistent: true, alternativeLeaves: false},
+    {persistent: false, alternativeLeaves: true},
+  ])(
+    "settles a batch after a download timeout (persistent=$persistent, alternativeLeaves=$alternativeLeaves)",
+    async ({persistent, alternativeLeaves}) => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      const clock = new Clock({config, genesisTime: 0, signal: controller.signal});
+      const onEnd = vi.fn<SyncChainFns["onEnd"]>();
+      let attempts = 0;
+      const alternative = "alternative";
+      const downloadByRange: SyncChainFns["downloadByRange"] = async ({peerId}) => {
+        if (peerId === alternative) {
+          throw new RequestError({code: RequestErrorCode.RESP_RATE_LIMITED, rateLimitedUntilMs: Date.now() + 1000});
+        }
+        if (++attempts === 1 || persistent) throw new RequestError({code: RequestErrorCode.REQUEST_TIMEOUT});
+        return {result: {blocks: [], payloadEnvelopes: null}, warnings: null};
+      };
+      const target = {slot: 0, root: ZERO_HASH};
+      const syncChain = new SyncChain(
+        0,
+        target,
+        RangeSyncType.Finalized,
+        {
+          processChainSegment: async () => {},
+          downloadByRange,
+          getConnectedPeerSyncMeta,
+          reportPeer,
+          pruneBlockInputs,
+          hasBlock,
+          onEnd,
+        },
+        {config, logger, clock, custodyConfig, metrics: null},
+        undefined
+      );
+
+      try {
+        syncChain.addPeer(peer, target);
+        syncChain.startSyncing(0);
+        if (alternativeLeaves) {
+          syncChain.addPeer(alternative, target);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(attempts).toBe(1);
+          expect(onEnd).not.toHaveBeenCalled();
+          syncChain.removePeer(alternative);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(attempts).toBe(persistent ? MAX_BATCH_DOWNLOAD_ATTEMPTS + 1 : 2);
+        expect(syncChain.getPeersToReStatus()).toEqual(persistent ? [] : [peer]);
+        if (persistent) {
+          expect(onEnd).toHaveBeenCalledWith(
+            expect.objectContaining({type: expect.objectContaining({code: BatchErrorCode.MAX_DOWNLOAD_ATTEMPTS})}),
+            null
+          );
+        } else {
+          expect(onEnd).toHaveBeenCalledWith(null, target);
+        }
+      } finally {
+        syncChain.remove();
+        controller.abort();
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it("Should retry a rate-limited peer if the chain is stopped and started during the backoff", async () => {
     vi.useFakeTimers();
