@@ -13,7 +13,7 @@ import {toRootHex} from "@lodestar/utils";
 import {SYNC_TOLERANCE_EPOCHS} from "../../../../../../src/api/impl/utils.js";
 import {getValidatorApi} from "../../../../../../src/api/impl/validator/index.js";
 import {defaultApiOptions} from "../../../../../../src/api/options.js";
-import {FAR_FUTURE_EPOCH} from "../../../../../../src/constants/index.js";
+import {FAR_FUTURE_EPOCH, ZERO_HASH, ZERO_HASH_HEX} from "../../../../../../src/constants/index.js";
 import {SyncState} from "../../../../../../src/sync/interface.js";
 import {ApiTestModules, getApiTestModules} from "../../../../../utils/api.js";
 import {createCachedBeaconStateTest} from "../../../../../utils/cachedBeaconState.js";
@@ -42,6 +42,7 @@ describe("get proposers api impl", () => {
     modules.chain.getHeadStateAtCurrentEpoch.mockResolvedValue(new BeaconStateView(cachedState));
     modules.forkChoice.getHead.mockReturnValue(zeroProtoBlock);
     modules.forkChoice.getFinalizedBlock.mockReturnValue(zeroProtoBlock);
+    modules.forkChoice.getFinalizedCheckpoint.mockReturnValue({epoch: 0, root: ZERO_HASH, rootHex: ZERO_HASH_HEX});
     modules.db.block.get.mockResolvedValue(ssz.fulu.SignedBeaconBlock.defaultValue());
 
     vi.spyOn(modules.sync, "state", "get").mockReturnValue(SyncState.Synced);
