@@ -15,7 +15,7 @@ import {
   getAttesterSlashingSignatureSets,
   getProposerSlashingSignatureSets,
 } from "@lodestar/state-transition";
-import {SignedBeaconBlock, capella, phase0, ssz} from "@lodestar/types";
+import {AttesterSlashing, SignedBeaconBlock, capella, phase0, ssz} from "@lodestar/types";
 import {BlsSingleThreadVerifier} from "../../../../src/chain/bls/singleThread.js";
 import {BlockType} from "../../../../src/chain/interface.js";
 import {OpPool} from "../../../../src/chain/opPools/opPool.js";
@@ -154,6 +154,12 @@ function makeAttesterSlashing(
   return slashing;
 }
 
+/** Insert a slashing that was verified at `slot`. Gossip validation ignores a target epoch of a future fork */
+function insertAttesterSlashing(pool: OpPool, slashing: AttesterSlashing, slot: number, beaconConfig = config): void {
+  const verifiedDomains = getAttesterSlashingSignatureDomains(beaconConfig, slot, slashing);
+  pool.insertAttesterSlashing(beaconConfig.getForkName(slot), slashing, verifiedDomains);
+}
+
 describe.each(forkTransitions)("slashing signature domains: $name", ({beaconConfig}) => {
   it("excludes proposer slashings with future-slot headers that become invalid at the fork", async () => {
     const chain = makeChain(makeState(beforeSlot, beaconConfig), beaconConfig);
@@ -172,12 +178,10 @@ describe.each(forkTransitions)("slashing signature domains: $name", ({beaconConf
     expect(pool.hasSeenProposerSlashing(0)).toBe(false);
   });
 
-  it("excludes attester slashings with future target epochs that become invalid at the fork", async () => {
-    const chain = makeChain(makeState(beforeSlot, beaconConfig), beaconConfig);
+  it("excludes attester slashings with future target epochs that become invalid at the fork", () => {
     const slashing = makeAttesterSlashing(1, beforeSlot, beaconConfig);
-    const verifiedDomains = await validateGossipAttesterSlashing(chain, slashing);
     const pool = new OpPool(beaconConfig, false);
-    pool.insertAttesterSlashing(beaconConfig.getForkName(beforeSlot), slashing, verifiedDomains);
+    insertAttesterSlashing(pool, slashing, beforeSlot, beaconConfig);
 
     const after = makeState(afterSlot, beaconConfig);
     expect(() =>
@@ -261,17 +265,12 @@ describe.each(forkTransitions)("slashing signature domains: $name", ({beaconConf
     expect(attesterSlashings).toEqual([attesterSlashing]);
   });
 
-  it("continues selecting attester slashings after an invalid candidate", async () => {
-    const chain = makeChain(makeState(beforeSlot, beaconConfig), beaconConfig);
+  it("continues selecting attester slashings after an invalid candidate", () => {
     const invalid = makeAttesterSlashing(1, beforeSlot, beaconConfig);
     const valid = makeAttesterSlashing(0, beforeSlot, beaconConfig, 1);
     const pool = new OpPool(beaconConfig, false);
     for (const slashing of [invalid, valid]) {
-      pool.insertAttesterSlashing(
-        beaconConfig.getForkName(beforeSlot),
-        slashing,
-        await validateGossipAttesterSlashing(chain, slashing)
-      );
+      insertAttesterSlashing(pool, slashing, beforeSlot, beaconConfig);
     }
 
     expect(pool.getSlashingsAndExits(makeState(afterSlot, beaconConfig), BlockType.Full, null)[0]).toEqual([valid]);
@@ -410,7 +409,8 @@ describe("slashing verification context", () => {
     "preserves the %s verification context when the head changes while awaiting BLS",
     async (kind) => {
       const before = makeState(beforeSlot);
-      const after = makeState(afterSlot);
+      // The second fork changes the domain of messages from before the first one
+      const after = makeState(2 * SLOTS_PER_EPOCH);
       const chain = makeChain(before);
       const bls = new BlsSingleThreadVerifier({metrics: null});
       chain.bls.verifySignatureSets.mockImplementation(async (sets) => {
@@ -420,8 +420,8 @@ describe("slashing verification context", () => {
         return valid;
       });
       const pool = new OpPool(config);
-      const proposerSlashing = makeProposerSlashing(afterSlot, beforeSlot);
-      const attesterSlashing = makeAttesterSlashing(1, beforeSlot);
+      const proposerSlashing = makeProposerSlashing(beforeSlot, beforeSlot);
+      const attesterSlashing = makeAttesterSlashing(0, beforeSlot);
       const validation =
         kind === "proposer"
           ? validateGossipProposerSlashing(chain, proposerSlashing).then((domain) =>
@@ -565,11 +565,7 @@ describe("persisted slashings", () => {
         pool.insertProposerSlashing(slashing, await validateGossipProposerSlashing(chain, slashing));
       }
       for (const slashing of [validAttester, invalidAttester]) {
-        pool.insertAttesterSlashing(
-          config.getForkName(beforeSlot),
-          slashing,
-          await validateGossipAttesterSlashing(chain, slashing)
-        );
+        insertAttesterSlashing(pool, slashing, beforeSlot);
       }
       const {db, close} = await startIsolatedTmpBeaconDb(config);
       try {
