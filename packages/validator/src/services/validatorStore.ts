@@ -17,6 +17,8 @@ import {
   DOMAIN_SELECTION_PROOF,
   DOMAIN_SYNC_COMMITTEE,
   DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF,
+  ForkPostGloas,
+  ForkPreIzar,
   ForkSeq,
   MAX_BUILDER_AUTH_DATA_SIZE,
 } from "@lodestar/params";
@@ -718,10 +720,10 @@ export class ValidatorStore {
 
   async signExecutionPayloadEnvelope(
     pubkey: BLSPubkey,
-    envelope: ExecutionPayloadEnvelope,
+    envelope: ExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>,
     currentSlot: Slot,
     logger?: LoggerVc
-  ): Promise<SignedExecutionPayloadEnvelope> {
+  ): Promise<SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>> {
     // Make sure the envelope slot is not higher than the current slot to avoid potential attacks.
     if (envelope.payload.slotNumber > currentSlot) {
       throw Error(

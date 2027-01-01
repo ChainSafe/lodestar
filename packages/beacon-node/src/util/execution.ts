@@ -1,6 +1,6 @@
 import {routes} from "@lodestar/api";
 import {ChainForkConfig} from "@lodestar/config";
-import {ForkPostFulu, NUMBER_OF_COLUMNS} from "@lodestar/params";
+import {ForkPostFulu, ForkPostGloas, ForkPreIzar, NUMBER_OF_COLUMNS} from "@lodestar/params";
 import {
   ColumnIndex,
   DataColumnSidecar,
@@ -278,7 +278,10 @@ export async function* reconstructExecutionPayloadEnvelopesByRange(
     const slot = archive.decodeKey(key);
     batch.push({
       slot,
-      ...decodeArchivedEnvelope(bytes, config.getPostGloasForkTypes(slot).SignedExecutionPayloadHeaderEnvelope),
+      ...decodeArchivedEnvelope(
+        bytes,
+        config.getPostGloasForkTypes<ForkPostGloas & ForkPreIzar>(slot).SignedExecutionPayloadHeaderEnvelope
+      ),
     });
     if (batch.length === MAX_BODIES_PER_REQUEST) {
       yield* reconstructBatch(config, executionEngine, logger, metrics, batch);
@@ -301,7 +304,7 @@ async function* reconstructBatch(
   metrics: Metrics | null,
   batch: RangeEntry[]
 ): AsyncIterable<SlotEnvelopeBytes> {
-  const headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[] = [];
+  const headerEnvelopes: SignedExecutionPayloadHeaderEnvelope<ForkPostGloas & ForkPreIzar>[] = [];
   for (const entry of batch) {
     if (entry.headerEnvelope !== undefined) headerEnvelopes.push(entry.headerEnvelope);
   }
@@ -340,9 +343,9 @@ export async function reconstructExecutionPayloadEnvelopes(
   config: ChainForkConfig,
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   metrics: Metrics | null,
-  headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[]
-): Promise<(SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
-  const out: (SignedExecutionPayloadEnvelope | RebuildMiss)[] = [];
+  headerEnvelopes: SignedExecutionPayloadHeaderEnvelope<ForkPostGloas & ForkPreIzar>[]
+): Promise<(SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar> | RebuildMiss)[]> {
+  const out: (SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar> | RebuildMiss)[] = [];
   for (let i = 0; i < headerEnvelopes.length; i += MAX_BODIES_PER_REQUEST) {
     out.push(
       ...(await reconstructEnvelopesBatch(
@@ -356,7 +359,9 @@ export async function reconstructExecutionPayloadEnvelopes(
   return out;
 }
 
-export function isRebuildMiss(result: SignedExecutionPayloadEnvelope | RebuildMiss): result is RebuildMiss {
+export function isRebuildMiss(
+  result: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar> | RebuildMiss
+): result is RebuildMiss {
   return "reason" in result;
 }
 
@@ -369,8 +374,8 @@ async function reconstructEnvelopesBatch(
   config: ChainForkConfig,
   executionEngine: Pick<IExecutionEngine, "getPayloadBodiesByHashV2">,
   metrics: Metrics | null,
-  headerEnvelopes: SignedExecutionPayloadHeaderEnvelope[]
-): Promise<(SignedExecutionPayloadEnvelope | RebuildMiss)[]> {
+  headerEnvelopes: SignedExecutionPayloadHeaderEnvelope<ForkPostGloas & ForkPreIzar>[]
+): Promise<(SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar> | RebuildMiss)[]> {
   if (headerEnvelopes.length === 0) return [];
   const hashes = headerEnvelopes.map((headerEnvelope) => toRootHex(headerEnvelope.message.payloadHeader.blockHash));
   const forks = headerEnvelopes.map((headerEnvelope) =>

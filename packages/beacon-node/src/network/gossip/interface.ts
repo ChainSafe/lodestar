@@ -2,7 +2,7 @@ import type {Message, TopicValidatorResult} from "@libp2p/gossipsub";
 import type {PeerIdStr} from "@libp2p/gossipsub/types";
 import type {Libp2p} from "libp2p";
 import {BeaconConfig, ForkBoundary} from "@lodestar/config";
-import {ForkAll} from "@lodestar/params";
+import {ForkAll, ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {
   AttesterSlashing,
   DataColumnSidecar,
@@ -107,7 +107,7 @@ export type GossipTypeMap = {
   [GossipType.light_client_finality_update]: LightClientFinalityUpdate;
   [GossipType.light_client_optimistic_update]: LightClientOptimisticUpdate;
   [GossipType.bls_to_execution_change]: capella.SignedBLSToExecutionChange;
-  [GossipType.execution_payload]: SignedExecutionPayloadEnvelope;
+  [GossipType.execution_payload]: SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
   [GossipType.payload_attestation_message]: gloas.PayloadAttestationMessage;
   [GossipType.execution_payload_bid]: gloas.SignedExecutionPayloadBid;
   [GossipType.proposer_preferences]: gloas.SignedProposerPreferences;

@@ -268,6 +268,16 @@ export async function validateGossipGloasDataColumnSidecar(
   gossipSubnet: SubnetID,
   metrics: Metrics | null
 ): Promise<void> {
+  // [IGNORE] The sidecar is from a slot greater than the latest finalized slot
+  const finalizedSlot = computeStartSlotAtEpoch(chain.forkChoice.getFinalizedCheckpoint().epoch);
+  if (dataColumnSidecar.slot <= finalizedSlot) {
+    throw new DataColumnSidecarGossipError(GossipAction.IGNORE, {
+      code: DataColumnSidecarErrorCode.WOULD_REVERT_FINALIZED_SLOT,
+      blockSlot: dataColumnSidecar.slot,
+      finalizedSlot,
+    });
+  }
+
   const blockRootHex = toRootHex(dataColumnSidecar.beaconBlockRoot);
   const block = chain.forkChoice.getBlockHexDefaultStatus(blockRootHex);
 

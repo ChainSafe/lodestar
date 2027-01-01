@@ -1,6 +1,7 @@
 import {Type} from "@chainsafe/ssz";
 import {ChainForkConfig} from "@lodestar/config";
 import {BUCKET_LENGTH, BinaryRepository, Db, DbBatch, encodeKey as encodeDbKey} from "@lodestar/db";
+import {ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {SignedExecutionPayloadHeaderEnvelope, Slot, ssz} from "@lodestar/types";
 import {bytesToInt} from "@lodestar/utils";
 import {Bucket, getBucketNameByValue} from "../buckets.js";
@@ -14,12 +15,13 @@ const HEADER_ENVELOPE_PREFIX = 0x00;
 
 /** An archive entry as the serving paths need it: full stays bytes, header is deserialized for reconstruction */
 export type ArchivedEnvelope =
-  | {headerEnvelope: SignedExecutionPayloadHeaderEnvelope; envelopeBytes?: undefined}
+  | {headerEnvelope: SignedExecutionPayloadHeaderEnvelope<ForkPostGloas & ForkPreIzar>; envelopeBytes?: undefined}
   | {headerEnvelope?: undefined; envelopeBytes: Uint8Array};
 
 export function decodeArchivedEnvelope(
   bytes: Uint8Array,
-  headerEnvelopeType: Type<SignedExecutionPayloadHeaderEnvelope> = ssz.gloas.SignedExecutionPayloadHeaderEnvelope
+  headerEnvelopeType: Type<SignedExecutionPayloadHeaderEnvelope<ForkPostGloas & ForkPreIzar>> = ssz.gloas
+    .SignedExecutionPayloadHeaderEnvelope
 ): ArchivedEnvelope {
   if (bytes[0] !== HEADER_ENVELOPE_PREFIX) {
     return {envelopeBytes: bytes};
@@ -28,8 +30,9 @@ export function decodeArchivedEnvelope(
 }
 
 export function encodeArchivedHeaderEnvelope(
-  headerEnvelope: SignedExecutionPayloadHeaderEnvelope,
-  headerEnvelopeType: Type<SignedExecutionPayloadHeaderEnvelope> = ssz.gloas.SignedExecutionPayloadHeaderEnvelope
+  headerEnvelope: SignedExecutionPayloadHeaderEnvelope<ForkPostGloas & ForkPreIzar>,
+  headerEnvelopeType: Type<SignedExecutionPayloadHeaderEnvelope<ForkPostGloas & ForkPreIzar>> = ssz.gloas
+    .SignedExecutionPayloadHeaderEnvelope
 ): Uint8Array {
   const value = headerEnvelopeType.serialize(headerEnvelope);
   const out = new Uint8Array(1 + value.length);

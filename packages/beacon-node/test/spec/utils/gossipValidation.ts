@@ -15,6 +15,7 @@ import {
   ForkPostGloas,
   ForkPreFulu,
   ForkPreGloas,
+  ForkPreIzar,
   isForkPostElectra,
   isForkPostFulu,
   isForkPostGloas,
@@ -245,7 +246,7 @@ function importBlockPayload(
   payloadStatus: MetaPayloadStatus | undefined
 ): void {
   const envelopeType = isForkPostGloas(fork)
-    ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+    ? sszTypesFor(fork as ForkPostGloas & ForkPreIzar).SignedExecutionPayloadEnvelope
     : ssz.gloas.SignedExecutionPayloadEnvelope;
   const envelope = envelopeType.deserialize(loadSszSnappy(testCaseDir, payloadName));
   const {payload} = envelope.message;
@@ -721,7 +722,7 @@ async function validateMessageForTopic(
 
     case GossipType.execution_payload: {
       const envelopeType = isForkPostGloas(fork)
-        ? sszTypesFor(fork).SignedExecutionPayloadEnvelope
+        ? sszTypesFor(fork as ForkPostGloas & ForkPreIzar).SignedExecutionPayloadEnvelope
         : ssz.gloas.SignedExecutionPayloadEnvelope;
       const signedEnvelope = rejectOnInvalidSerializedBytes(() => envelopeType.deserialize(bytes));
       const blockRootHex = toRootHex(signedEnvelope.message.beaconBlockRoot);

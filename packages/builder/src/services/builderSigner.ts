@@ -1,5 +1,6 @@
 import {BeaconConfig} from "@lodestar/config";
 import {PublicKey, SecretKey} from "@lodestar/native/blst";
+import {ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import {getExecutionPayloadBidSigningRoot, getExecutionPayloadEnvelopeSigningRoot} from "@lodestar/state-transition";
 import {ExecutionPayloadEnvelope, SignedExecutionPayloadEnvelope, gloas} from "@lodestar/types";
 
@@ -14,7 +15,9 @@ export class BuilderSigner {
     this.keypair = keypair;
   }
 
-  signExecutionPayloadEnvelope(envelope: ExecutionPayloadEnvelope): SignedExecutionPayloadEnvelope {
+  signExecutionPayloadEnvelope(
+    envelope: ExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>
+  ): SignedExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar> {
     const signingRoot = getExecutionPayloadEnvelopeSigningRoot(this.config, envelope);
 
     return {

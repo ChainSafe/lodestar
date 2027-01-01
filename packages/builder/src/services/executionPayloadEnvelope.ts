@@ -1,4 +1,4 @@
-import {ForkName, ForkPostGloas} from "@lodestar/params";
+import {ForkName, ForkPostGloas, ForkPreIzar} from "@lodestar/params";
 import type {BuilderIndex, ExecutionPayloadEnvelope, RootHex, Slot, deneb, gloas} from "@lodestar/types";
 import {ssz, sszTypesFor} from "@lodestar/types";
 import {LodestarError, byteArrayEquals, fromHex, toRootHex} from "@lodestar/utils";
@@ -13,7 +13,7 @@ export type ExecutionPayloadEnvelopeInput = {
 };
 
 export type ExecutionPayloadEnvelopeContents = {
-  envelope: ExecutionPayloadEnvelope;
+  envelope: ExecutionPayloadEnvelope<ForkPostGloas & ForkPreIzar>;
   kzgProofs: deneb.KZGProofs;
   blobs: deneb.Blobs;
 };
