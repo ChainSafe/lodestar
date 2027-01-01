@@ -1109,9 +1109,12 @@ export class ProtoArray {
       return {applied: false, reason: LVHNotAppliedReason.Contradiction};
     }
 
-    // Never invalidate the justified block, the EMPTY variant sharing its chain, or anything at or below it in
-    // the tree. The justified block's own payload (FULL variant) is not part of the checkpoint
-    const justifiedIndex = this.getDefaultNodeIndex(this.justifiedRoot) ?? -1;
+    // Never invalidate the justified block, the EMPTY variant sharing its chain, or any of its ancestors.
+    // The justified block's own payload (FULL variant) is not part of the checkpoint
+    const justifiedChain = new Set<number>();
+    for (let i = this.getDefaultNodeIndex(this.justifiedRoot); i !== undefined; i = this.nodes[i].parent) {
+      justifiedChain.add(i);
+    }
     let nodeIndex: number | undefined = invalidateFromIndex;
     // The node closest to the from node that carries the current node's payload
     let payloadTopIndex = invalidateFromIndex;
@@ -1126,7 +1129,7 @@ export class ProtoArray {
       }
       const conflict = node.executionStatus !== ExecutionStatus.Syncing;
       const justified =
-        nodeIndex <= justifiedIndex ||
+        justifiedChain.has(nodeIndex) ||
         (node.blockRoot === this.justifiedRoot && node.payloadStatus === PayloadStatus.EMPTY);
       if (conflict || justified) {
         if (!conflict) {

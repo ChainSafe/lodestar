@@ -1047,6 +1047,21 @@ test "onPayloadInvalid never crosses the justified block or a resolved payload" 
     try testing.expectEqual(ExecutionStatus.invalid, try forked.executionStatus(pendingOf(&forked, 0x50)));
     try testing.expectEqual(ExecutionStatus.syncing, try forked.executionStatus(pendingOf(&forked, 0x40)));
 
+    // 0x30 and 0x31 were imported before the justified 0x40, on another branch.
+    var side = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
+    defer side.deinit();
+    try side.onTick(side.slotStartMs(8));
+    try side.onBlockSummary(optimisticSummary(.{ .tag = 0x20, .parent = 1, .slot = 1 }));
+    try side.onBlockSummary(optimisticSummary(.{ .tag = 0x30, .parent = 0x20, .slot = 2 }));
+    try side.onBlockSummary(optimisticSummary(.{ .tag = 0x31, .parent = 0x30, .slot = 3 }));
+    try side.onBlockSummary(optimisticSummary(.{ .tag = 0x40, .parent = 0x20, .slot = 4 }));
+    side.justified_checkpoint.root = tagRoot(0x40);
+    try testing.expectEqual(VerdictResult.applied, try side.onPayloadInvalid(tagRoot(0x31), tagHash(0x31), tagHash(0x20), .from_block));
+    try testing.expectEqual(ExecutionStatus.invalid, try side.executionStatus(pendingOf(&side, 0x31)));
+    try testing.expectEqual(ExecutionStatus.invalid, try side.executionStatus(pendingOf(&side, 0x30)));
+    try testing.expectEqual(ExecutionStatus.syncing, try side.executionStatus(pendingOf(&side, 0x20)));
+    try testing.expectEqual(ExecutionStatus.syncing, try side.executionStatus(pendingOf(&side, 0x40)));
+
     var resolved = try Store.initFromSummary(allocator, config, 0, optimisticSummary(.{ .tag = 1, .parent = 0, .slot = 0, .status = .pre_merge }), 0, Provider.stateProvider());
     defer resolved.deinit();
     try resolved.onTick(resolved.slotStartMs(8));

@@ -792,6 +792,40 @@ describe("executionStatus / lenient verdicts never cross the justified node", ()
   );
 });
 
+describe("executionStatus / verdicts reach a branch imported before the justified node", () => {
+  const fc = setupForkChoice();
+  fc.applyScoreChanges({
+    attestationDeltas: Array.from({length: fc.nodes.length}, () => 0),
+    proposerBoost: null,
+    justifiedEpoch: 1,
+    justifiedRoot: "2B",
+    finalizedEpoch: 0,
+    finalizedRoot: "-",
+    currentSlot: 3,
+  });
+
+  /**
+   * 2A and 3A were inserted before the justified 2B but are not its ancestors.
+   */
+  it("invalidates down to the LVH", () => {
+    const applied = fc.validateLatestHash(
+      {
+        executionStatus: ExecutionStatus.Invalid,
+        latestValidExecHash: "1A",
+        invalidateFromBlockRoot: "3A",
+        invalidateFromBlockHash: "3A",
+        judged: LVHInvalidJudged.FromBlock,
+      },
+      3
+    );
+    expect(applied).toEqual({applied: true});
+    expect(fc.getNode("3A", PayloadStatus.FULL)?.executionStatus).toBe(ExecutionStatus.Invalid);
+    expect(fc.getNode("2A", PayloadStatus.FULL)?.executionStatus).toBe(ExecutionStatus.Invalid);
+    expect(fc.getNode("1A", PayloadStatus.FULL)?.executionStatus).toBe(ExecutionStatus.Syncing);
+    expect(fc.getNode("2B", PayloadStatus.FULL)?.executionStatus).toBe(ExecutionStatus.Syncing);
+  });
+});
+
 function collectProtoarrayValidationStatus(fcArray: ProtoArray): ValidationTestCase[] {
   const expectedForkChoice: ValidationTestCase[] = [];
 

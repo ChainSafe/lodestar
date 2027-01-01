@@ -1730,16 +1730,14 @@ pub const Store = struct {
 
         // Payloads in the justified checkpoint's chain are never invalidated. Starting from the
         // justified `pending` node skips a Gloas block's own payload, which is not part of the
-        // checkpoint. A zero-hash payload belongs to one block only, so `block < j` covers it.
-        const justified = self.blockIndex(self.justified_checkpoint.root);
+        // checkpoint.
         var justified_payloads: std.bit_set.Dynamic = try .initEmpty(self.allocator, self.payloads.len);
         defer justified_payloads.deinit(self.allocator);
-        if (justified) |j| {
-            var justified_chain = self.payloadChain(pendingNode(j));
+        if (self.blockIndex(self.justified_checkpoint.root)) |justified| {
+            var justified_chain = self.payloadChain(pendingNode(justified));
             while (justified_chain.next()) |block| {
                 const payload = own_payloads[block];
-                if (std.mem.eql(u8, &self.payloadHash(payload), &constants.ZERO_HASH)) continue;
-                justified_payloads.set(payload);
+                if (payload < PRE_MERGE_PAYLOAD) justified_payloads.set(payload);
             }
         }
         chain = self.payloadChain(start);
@@ -1752,10 +1750,9 @@ pub const Store = struct {
             const status = self.payloadStatus(payload);
             if (status == .invalid) continue;
             const conflict = status != .syncing;
-            const shares_justified_payload = payload < PRE_MERGE_PAYLOAD and justified_payloads.isSet(payload);
+            const justified = payload < PRE_MERGE_PAYLOAD and justified_payloads.isSet(payload);
             // A justified anchor ancestor has no known payloads, so protect the anchor and its ancestors directly.
-            const protected = (self.anchor_ancestor_count > 0 and block <= self.anchor_ancestor_count) or
-                if (justified) |j| block < j or shares_justified_payload else false;
+            const protected = justified or (self.anchor_ancestor_count > 0 and block <= self.anchor_ancestor_count);
             if (!conflict and !protected) continue;
             if (judged == .child_payload and conflict) return .contradiction;
             count = if (conflict) @min(i, 1) else i;
