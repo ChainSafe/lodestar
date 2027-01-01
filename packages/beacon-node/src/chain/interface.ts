@@ -312,7 +312,7 @@ export interface IBeaconChain {
     postState: IBeaconStateView,
     block: SignedBeaconBlock<ForkAll>
   ): Promise<void>;
-  persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock<ForkAll>): Promise<void>;
+  persistInvalidSignature(state: IBeaconStateView | null, block: SignedBeaconBlock<ForkAll>): Promise<void>;
   persistInvalidSszValue<T>(type: Type<T>, sszObject: T, suffix?: string, rootHex?: RootHex): void;
   regenStateForAttestationVerification(
     attEpoch: Epoch,

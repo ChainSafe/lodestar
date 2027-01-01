@@ -125,7 +125,8 @@ export type BlockErrorType =
   | {code: BlockErrorCode.INCORRECT_PROPOSER; slot: Slot; root: RootHex; proposerIndex: ValidatorIndex}
   | {code: BlockErrorCode.PROPOSAL_SIGNATURE_INVALID; slot: Slot; root: RootHex}
   | {code: BlockErrorCode.UNKNOWN_PROPOSER; slot: Slot; root: RootHex; proposerIndex: ValidatorIndex}
-  | {code: BlockErrorCode.INVALID_SIGNATURE; state: IBeaconStateView}
+  /** `state` is null if the block was rejected before a state was regenerated */
+  | {code: BlockErrorCode.INVALID_SIGNATURE; state: IBeaconStateView | null}
   | {
       code: BlockErrorCode.INVALID_STATE_ROOT;
       root: Uint8Array;
@@ -215,7 +216,7 @@ export function renderBlockErrorType(type: BlockErrorType): Record<string, strin
     case BlockErrorCode.INVALID_SIGNATURE:
       return {
         code: type.code,
-        slot: type.state.slot,
+        slot: type.state?.slot ?? null,
       };
 
     case BlockErrorCode.INVALID_STATE_ROOT:

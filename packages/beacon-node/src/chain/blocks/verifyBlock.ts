@@ -1,9 +1,10 @@
 import {ExecutionStatus, ProtoBlock} from "@lodestar/fork-choice";
-import {ForkName, ForkSeq, isForkPostFulu} from "@lodestar/params";
+import {ForkName, ForkSeq, MAX_SEED_LOOKAHEAD, isForkPostFulu} from "@lodestar/params";
 import {
   DataAvailabilityStatus,
   IBeaconStateView,
   computeEpochAtSlot,
+  getBlockProposerSignatureSet,
   signedBlockToSignedHeader,
 } from "@lodestar/state-transition";
 import {IndexedAttestation, SignedBeaconBlock, Slot, deneb} from "@lodestar/types";
@@ -84,6 +85,17 @@ export async function verifyBlocksInEpoch(
 
   // All blocks are in the same epoch
   const fork = this.config.getForkSeq(block0.message.slot);
+
+  // Do not regenerate a state for a block without a valid proposer signature. The states of the other blocks are derived
+  // from the one of the first block
+  if (
+    !opts.validSignatures &&
+    !opts.validProposerSignature &&
+    this.regen.getPreStateSync(block0.message) === null &&
+    !(await verifyProposerSignatureWithoutState(this, parentBlock, blockInputs[0]))
+  ) {
+    throw new BlockError(block0, {code: BlockErrorCode.INVALID_SIGNATURE, state: null});
+  }
 
   // TODO: Skip in process chain segment
   // Retrieve preState from cache (regen)
@@ -333,4 +345,26 @@ export async function verifyBlocksInEpoch(
   } finally {
     abortController.abort();
   }
+}
+
+async function verifyProposerSignatureWithoutState(
+  chain: BeaconChain,
+  parentBlock: ProtoBlock,
+  blockInput: IBlockInput
+): Promise<boolean> {
+  const block = blockInput.getBlock();
+  const {slot, proposerIndex} = block.message;
+  if (chain.seenBlockInputCache.isVerifiedProposerSignature(slot, blockInput.blockRootHex, block.signature)) {
+    return true;
+  }
+
+  if (proposerIndex >= chain.pubkeyCache.size) {
+    // The pubkey cache only holds activated validators. A proposer activated at an epoch transition after the parent can
+    // be active MAX_SEED_LOOKAHEAD + 1 epochs later, and its signature can only be verified with the regenerated state.
+    // Only allow this on top of our head, sync could not continue after a long gap otherwise
+    const epochsSinceParent = computeEpochAtSlot(slot) - computeEpochAtSlot(parentBlock.slot);
+    return epochsSinceParent > MAX_SEED_LOOKAHEAD && parentBlock.blockRoot === chain.forkChoice.getHead().blockRoot;
+  }
+
+  return chain.bls.verifySignatureSets([getBlockProposerSignatureSet(chain.config, block)], {priority: true});
 }

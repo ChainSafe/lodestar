@@ -1745,7 +1745,7 @@ export class BeaconChain implements IBeaconChain {
     }
   }
 
-  async persistInvalidSignature(state: IBeaconStateView, block: SignedBeaconBlock<ForkAll>): Promise<void> {
+  async persistInvalidSignature(state: IBeaconStateView | null, block: SignedBeaconBlock<ForkAll>): Promise<void> {
     if (!this.opts.persistInvalidSszObjects) {
       return;
     }
@@ -1759,12 +1759,13 @@ export class BeaconChain implements IBeaconChain {
           toRootHex(forkTypes.BeaconBlock.hashTreeRoot(block.message)),
           `${blockSlot}_invalid_signature`
         ),
-        this.persistSszObject(
-          "BeaconState",
-          state.serialize(),
-          toRootHex(state.hashTreeRoot()),
-          `${state.slot}_invalid_signature`
-        ),
+        state &&
+          this.persistSszObject(
+            "BeaconState",
+            state.serialize(),
+            toRootHex(state.hashTreeRoot()),
+            `${state.slot}_invalid_signature`
+          ),
       ]);
     } catch (e) {
       this.logger.error("Error persisting invalid signature objects", {slot: blockSlot}, e as Error);
