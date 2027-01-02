@@ -61,7 +61,6 @@ describe("network / peers / discover", () => {
     const discv5 = new EventEmitter();
     const discovery = new PeerDiscovery(
       {
-        privateKey,
         networkConfig: {config} as unknown as NetworkConfig,
         libp2p,
         clock: {currentSlot: 0, genesisTime: 0} as unknown as IClock,
@@ -121,7 +120,6 @@ describe("network / peers / discover", () => {
       const findRandomNode = vi.fn<Discv5Worker["findRandomNode"]>().mockResolvedValue([]);
       const discovery = new PeerDiscovery(
         {
-          privateKey: await generateKeyPair("secp256k1"),
           networkConfig: {config} as NetworkConfig,
           libp2p: libp2p as unknown as Libp2p,
           clock: {currentSlot: config.FULU_FORK_EPOCH * SLOTS_PER_EPOCH} as IClock,
@@ -235,7 +233,6 @@ describe("network / peers / discover", () => {
     } as unknown as Libp2p;
 
     const modules: PeerDiscoveryModules = {
-      privateKey,
       networkConfig: {config} as unknown as NetworkConfig,
       libp2p,
       clock: {currentSlot: 0, genesisTime: 0} as unknown as IClock,
@@ -281,7 +278,6 @@ describe("network / peers / discover", () => {
     });
     const discovery = new PeerDiscovery(
       {
-        privateKey: await generateKeyPair("secp256k1"),
         networkConfig: {config} as unknown as NetworkConfig,
         libp2p: libp2p as unknown as Libp2p,
         clock: {currentSlot: 0, genesisTime: 0} as unknown as IClock,

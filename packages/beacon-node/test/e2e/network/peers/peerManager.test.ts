@@ -108,7 +108,6 @@ describe("network / peers / PeerManager", () => {
 
     const peerManager = new PeerManager(
       {
-        privateKey,
         libp2p,
         reqResp,
         logger,
