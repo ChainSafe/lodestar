@@ -229,10 +229,7 @@ fn addDiscovered(
     source: types.Address,
 ) void {
     if (std.mem.eql(u8, &record.node_id, &self.local_id)) return;
-    const address = for (record.endpoints()) |endpoint| {
-        const address = endpoint orelse continue;
-        if (self.ip_mode.supports(address) and address.port() >= discovered_port_min and source.relayAllowed(address)) break address;
-    } else return;
+    const address = discoveredAddress(record, self.ip_mode, source) orelse return;
     if (self.findCandidate(&record.node_id)) |index| {
         const candidate = &self.candidates[index];
         if (candidate.state == .unqueried and record.sequence > candidate.record.sequence) {
@@ -246,6 +243,15 @@ fn addDiscovered(
         return;
     }
     self.appendCandidate(.{ .node_id = record.node_id, .address = address }, record);
+}
+
+/// Returns the first endpoint of a record received from `source` that we may contact, if any.
+pub fn discoveredAddress(record: *const enr.Record, ip_mode: types.Mode, source: types.Address) ?types.Address {
+    for (record.endpoints()) |endpoint| {
+        const address = endpoint orelse continue;
+        if (ip_mode.supports(address) and address.port() >= discovered_port_min and source.relayAllowed(address)) return address;
+    }
+    return null;
 }
 
 fn appendCandidate(

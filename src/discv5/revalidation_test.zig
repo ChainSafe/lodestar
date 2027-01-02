@@ -135,23 +135,68 @@ test "a PONG with a newer ENR sequence is followed by FINDNODE at distance 0" {
     const old = try record(2, 1);
     const newer = try record(2, 2);
     try addMember(&core, &old);
-    var out: [1_280]u8 = undefined;
     var now_ms: u64 = 0;
-    const ping_call = try nextCall(&core, &out, &now_ms);
-    const ping_req_id = try callRequestId(&core, ping_call.handle);
-    try respond(&core, &old, &try pong(ping_req_id, 2), now_ms + 1, 20);
-    try std.testing.expectEqual(@as(u64, 0), core.nextDeadlineMs());
-
-    const fetch = (try core.pollOutbound(now_ms + 1, &out)).?.call;
-    var decode: message.DecodeScratch = .{};
-    const request = try message.Message.decode(core.calls.get(fetch.handle).?.requestBytes(), &decode);
-    try std.testing.expectEqualSlices(u16, &.{0}, request.find_node.distances);
-    const raw = [_][]const u8{newer.slice()};
-    const nodes = message.Message{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &raw } };
-    try respond(&core, &newer, &nodes, now_ms + 2, 21);
+    try refetch(&core, &old, &newer, &now_ms);
     try std.testing.expectEqual(@as(u64, 2), core.routing.get(&old.node_id).?.record.sequence);
     try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
     try expectIdle(&core);
+}
+
+test "a member on a low port stays verified there when its fetched ENR still lists that endpoint" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const address = test_support.address4(203, 2, 1, 1, 443);
+    const old = try enr.Record.initTrusted(&try test_support.keyPair(2), 1, address);
+    const newer = try recordAt(2, address);
+    try addMember(&core, &old);
+    var now_ms: u64 = 0;
+    try refetch(&core, &old, &newer, &now_ms);
+    const member = core.routing.get(&old.node_id).?;
+    try std.testing.expectEqual(test_support.endpoint(&old), member.peer);
+    try std.testing.expectEqualSlices(u8, newer.slice(), member.record.slice());
+    try std.testing.expect(member.last_verified_ms != null);
+}
+
+test "a member whose fetched ENR drops its endpoint moves there and is relayed once that endpoint answers" {
+    var core = try initEngine();
+    defer core.deinit(std.testing.allocator);
+    const old = try record(2, 1);
+    const moved = try recordAt(2, test_support.address4(203, 2, 1, 2, 9_102));
+    const requester = test_support.address4(203, 9, 1, 1, 9_009);
+    const distances = [_]u16{types.logDistance(&core.localRecord().node_id, &old.node_id)};
+    var found: [1]enr.Record = undefined;
+    try addMember(&core, &old);
+    var now_ms: u64 = 0;
+    try refetch(&core, &old, &moved, &now_ms);
+
+    const member = core.routing.get(&old.node_id).?;
+    try std.testing.expectEqual(test_support.endpoint(&moved), member.peer);
+    try std.testing.expectEqualSlices(u8, moved.slice(), member.record.slice());
+    try std.testing.expectEqual(RoutingTable.List.fast, member.list);
+    try std.testing.expectEqual(@as(usize, 0), core.routing.findNodes(core.localRecord(), requester, &distances, &found).len);
+
+    test_support.installSession(&core, test_support.endpoint(&moved), 0x55);
+    try pass(&core, &moved, &now_ms);
+    const relayed = core.routing.findNodes(core.localRecord(), requester, &distances, &found);
+    try std.testing.expectEqual(@as(usize, 1), relayed.len);
+    try std.testing.expectEqualSlices(u8, moved.slice(), relayed[0].slice());
+}
+
+test "a fetched ENR cannot move a public member to a private address or a low port" {
+    for ([_]types.Address{
+        test_support.address4(10, 0, 0, 1, 9_002),
+        test_support.address4(203, 2, 1, 2, 53),
+    }) |address| {
+        var core = try initEngine();
+        defer core.deinit(std.testing.allocator);
+        const old = try record(2, 1);
+        try addMember(&core, &old);
+        var now_ms: u64 = 0;
+        try refetch(&core, &old, &try recordAt(2, address), &now_ms);
+        const member = core.routing.get(&old.node_id).?;
+        try std.testing.expectEqual(test_support.endpoint(&old), member.peer);
+        try std.testing.expectEqual(@as(u64, 1), member.record.sequence);
+    }
 }
 
 test "a PING missed at a member's old address does not count against its new one" {
@@ -332,6 +377,11 @@ fn record(seed: u8, sequence: u64) !enr.Record {
     return enr.Record.initTrusted(&key, sequence, test_support.address4(203, seed, 1, 1, 9_000 + @as(u16, seed)));
 }
 
+/// The second record of the node with key `seed`, listing only `address`.
+fn recordAt(seed: u8, address: types.Address) !enr.Record {
+    return enr.Record.initTrusted(&try test_support.keyPair(seed), 2, address);
+}
+
 fn initEngine() !Engine {
     var core: Engine = undefined;
     try core.init(std.testing.allocator, try test_support.keyPair(1), try record(1, 1), test_support.engineConfig(), &test_support.seed(1));
@@ -383,6 +433,24 @@ fn miss(core: *Engine, remote: *const enr.Record, now_ms: *u64) !void {
     try std.testing.expectEqual(test_support.endpoint(remote), call.peer);
     _ = core.failCall(call.handle, error.HandshakeUnsent, false);
     try std.testing.expectEqual(@as(usize, 0), test_support.callCount(&core.calls));
+}
+
+/// Passes the remote with key 2 at its `known` endpoint and answers the FINDNODE that follows with
+/// its `newer` record.
+fn refetch(core: *Engine, known: *const enr.Record, newer: *const enr.Record, now_ms: *u64) !void {
+    var out: [1_280]u8 = undefined;
+    const ping_call = try nextCall(core, &out, now_ms);
+    const ping_req_id = try callRequestId(core, ping_call.handle);
+    try respond(core, known, &try pong(ping_req_id, newer.sequence), now_ms.* + 1, 20);
+    try std.testing.expectEqual(@as(u64, 0), core.nextDeadlineMs());
+
+    const fetch = (try core.pollOutbound(now_ms.* + 1, &out)).?.call;
+    var decode: message.DecodeScratch = .{};
+    const request = try message.Message.decode(core.calls.get(fetch.handle).?.requestBytes(), &decode);
+    try std.testing.expectEqualSlices(u16, &.{0}, request.find_node.distances);
+    const raw = [_][]const u8{newer.slice()};
+    const nodes = message.Message{ .nodes = .{ .request_id = request.find_node.request_id, .total = 1, .enrs = &raw } };
+    try respond(core, known, &nodes, now_ms.* + 2, 21);
 }
 
 fn expectIdle(core: *const Engine) !void {
