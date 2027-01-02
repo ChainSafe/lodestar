@@ -157,6 +157,7 @@ export class NetworkCore implements INetworkCore {
       peerStoreDir,
       metrics: Boolean(metricsRegistry),
       metricsRegistry: metricsRegistry ?? undefined,
+      start: false,
     });
 
     const metrics = metricsRegistry ? createNetworkCoreMetrics(metricsRegistry) : null;
@@ -165,8 +166,8 @@ export class NetworkCore implements INetworkCore {
     const statusCache = new LocalStatusCache(initialStatus);
 
     // Bind discv5's ENR to local metadata
-    // resolve circular dependency by setting `discv5` variable after the peer manager is instantiated
-    let discv5: Discv5Worker | undefined;
+    // resolve circular dependency by setting `discv5` variable after the metadata is instantiated
+    let discv5: Discv5Worker | null = null;
     const onMetadataSetValue = function onMetadataSetValue(key: string, value: Uint8Array): void {
       discv5?.setEnrValue(key, value).catch((e) => logger.error("error on setEnrValue", {key}, e));
     };
@@ -209,8 +210,18 @@ export class NetworkCore implements INetworkCore {
       events,
     });
 
-    // Note: should not be necessary, already called in createNodeJsLibp2p()
-    await libp2p.start();
+    // Slow, so before gossipsub, which dials direct peers once shortly after it started.
+    // opts.discv5 === null, discovery is disabled
+    discv5 = opts.discv5
+      ? await Discv5Worker.init({
+          discv5: opts.discv5,
+          privateKey,
+          metrics: metrics ?? undefined,
+          logger,
+          config,
+          genesisTime: clock.genesisTime,
+        })
+      : null;
 
     await reqResp.start();
     // should be called before AttnetsService constructor so that node subscribe to deterministic attnet topics
@@ -228,9 +239,18 @@ export class NetworkCore implements INetworkCore {
     );
     const syncnetsService = new SyncnetsService(config, clock, gossip, metadata, logger, metrics, opts);
 
-    const peerManager = await PeerManager.init(
+    // Network spec decides version changes based on clock epoch, not head epoch
+    const boundary = config.getForkBoundaryAtEpoch(clock.currentEpoch);
+
+    // Register only ReqResp protocols relevant to clock's epoch
+    reqResp.registerProtocolsAtBoundary(boundary);
+
+    // Accept connections last. Lighthouse bans peers that do not support `status`, and requests served by the main thread
+    // hang until this method returns, so nothing slow may run after this.
+    await libp2p.start();
+
+    const peerManager = PeerManager.init(
       {
-        privateKey,
         libp2p,
         gossip,
         reqResp,
@@ -245,18 +265,9 @@ export class NetworkCore implements INetworkCore {
         peersData,
         statusCache,
       },
-      opts
+      opts,
+      discv5
     );
-
-    // Network spec decides version changes based on clock epoch, not head epoch
-    const boundary = config.getForkBoundaryAtEpoch(clock.currentEpoch);
-
-    // Register only ReqResp protocols relevant to clock's epoch
-    reqResp.registerProtocolsAtBoundary(boundary);
-
-    // Bind discv5's ENR to local metadata
-    // biome-ignore lint/complexity/useLiteralKeys: `discovery` is a private attribute
-    discv5 = peerManager["discovery"]?.discv5;
 
     // Initialize ENR with clock's fork
     metadata.upstreamValues(clock.currentEpoch);

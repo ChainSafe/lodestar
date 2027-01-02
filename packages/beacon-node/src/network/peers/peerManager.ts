@@ -1,4 +1,4 @@
-import {Connection, PeerId, PrivateKey} from "@libp2p/interface";
+import {Connection, PeerId} from "@libp2p/interface";
 import {createNodeId} from "@chainsafe/enr";
 import {BitArray} from "@chainsafe/ssz";
 import {BeaconConfig} from "@lodestar/config";
@@ -12,6 +12,7 @@ import {IClock} from "../../util/clock.js";
 import {computeColumnsForCustodyGroup, getCustodyGroups} from "../../util/dataColumns.js";
 import {callInNextEventLoop} from "../../util/eventLoop.js";
 import {NetworkCoreMetrics} from "../core/metrics.js";
+import {Discv5Worker} from "../discv5/index.js";
 import {LodestarDiscv5Opts} from "../discv5/types.js";
 import {INetworkEventBus, NetworkEvent, NetworkEventData} from "../events.js";
 import {Eth2Gossipsub} from "../gossip/gossipsub.js";
@@ -109,7 +110,6 @@ export interface IReqRespBeaconNodePeerManager {
 }
 
 export type PeerManagerModules = {
-  privateKey: PrivateKey;
   libp2p: Libp2p;
   logger: LoggerNode;
   metrics: NetworkCoreMetrics | null;
@@ -219,16 +219,21 @@ export class PeerManager {
     ];
   }
 
-  static async init(modules: PeerManagerModules, opts: PeerManagerOpts): Promise<PeerManager> {
+  static init(modules: PeerManagerModules, opts: PeerManagerOpts, discv5: Discv5Worker | null): PeerManager {
     // opts.discv5 === null, discovery is disabled
-    const discovery = opts.discv5
-      ? await PeerDiscovery.init(modules, {
-          maxPeers: opts.maxPeers,
-          discv5FirstQueryDelayMs: opts.discv5FirstQueryDelayMs ?? DEFAULT_DISCV5_FIRST_QUERY_DELAY_MS,
-          discv5: opts.discv5,
-          connectToDiscv5Bootnodes: opts.connectToDiscv5Bootnodes,
-        })
-      : null;
+    const discovery =
+      opts.discv5 && discv5
+        ? new PeerDiscovery(
+            modules,
+            {
+              maxPeers: opts.maxPeers,
+              discv5FirstQueryDelayMs: opts.discv5FirstQueryDelayMs ?? DEFAULT_DISCV5_FIRST_QUERY_DELAY_MS,
+              discv5: opts.discv5,
+              connectToDiscv5Bootnodes: opts.connectToDiscv5Bootnodes,
+            },
+            discv5
+          )
+        : null;
 
     return new PeerManager(modules, opts, discovery);
   }
