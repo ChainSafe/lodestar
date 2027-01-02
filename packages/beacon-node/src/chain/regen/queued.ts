@@ -6,6 +6,7 @@ import {BeaconBlock, Epoch, RootHex, Slot, phase0} from "@lodestar/types";
 import {Logger, fromHex, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
 import {JobItemQueue} from "../../util/queue/index.js";
+import {DatastoreKey} from "../stateCache/datastore/types.js";
 import {BlockStateCache, CheckpointHex, CheckpointStateCache} from "../stateCache/types.js";
 import {RegenError, RegenErrorCode} from "./errors.js";
 import {
@@ -58,14 +59,14 @@ export class QueuedStateRegenerator implements IStateRegenerator {
     this.logger = modules.logger;
   }
 
-  async init(persistedCheckpoints?: CheckpointHex[]): Promise<void> {
+  async init(persistedStateKeys?: DatastoreKey[]): Promise<void> {
     if (this.checkpointStateCache.init) {
       // Which persisted states are retained depends on the finalized epoch
       this.checkpointStateCache.onCheckpoint(
         this.forkChoice.getFinalizedCheckpoint().epoch,
         this.forkChoice.getJustifiedCheckpoint().epoch
       );
-      return this.checkpointStateCache.init(persistedCheckpoints);
+      return this.checkpointStateCache.init(persistedStateKeys);
     }
   }
 

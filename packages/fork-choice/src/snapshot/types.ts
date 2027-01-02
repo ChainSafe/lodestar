@@ -5,7 +5,7 @@ import {ProtoBlock} from "../protoArray/interface.js";
 /**
  * Fork choice inputs needed to rebuild it after a restart. Node weights, best child and descendant links and applied
  * votes are left out, the first head update recomputes them. The proposer boost, queued attestations of the capture
- * slot and fast confirmation state are not kept.
+ * slot, fast confirmation state and blocks the execution engine found invalid are not kept.
  */
 export type ForkChoiceSnapshot = {
   currentSlot: Slot;

@@ -5,7 +5,7 @@ import {Epoch, RootHex, Slot, ValidatorIndex} from "@lodestar/types";
 import {bitCount, toRootHex} from "@lodestar/utils";
 import {ForkChoiceError, ForkChoiceErrorCode} from "../forkChoice/errors.js";
 import {ForkChoiceSnapshotError, ForkChoiceSnapshotErrorCode} from "../snapshot/codec.js";
-import {ForkChoiceSnapshot, PtcVotesSnapshot} from "../snapshot/types.js";
+import {ForkChoiceSnapshot, PtcVotesSnapshot, SnapshotNode} from "../snapshot/types.js";
 import {ExecutionStatusTransition, ProtoArrayError, ProtoArrayErrorCode} from "./errors.js";
 import {
   ExecutionStatus,
@@ -174,8 +174,7 @@ export class ProtoArray {
    * Rebuild a proto array from `toSnapshot()` output. Weights and best child links start empty, the next
    * `applyScoreChanges()` recomputes them for every node.
    *
-   * Execution engine verdicts are not kept, every post-merge node becomes Syncing. A wrong verdict would otherwise
-   * outlive the faulty engine: a Valid node can never be invalidated, and nothing can be imported on an Invalid one.
+   * Every post-merge node becomes Syncing, a Valid one could never be invalidated after a wrong verdict.
    */
   static fromSnapshot(
     snapshot: Pick<ForkChoiceSnapshot, "nodes" | "ptcVotes">,
@@ -252,14 +251,35 @@ export class ProtoArray {
     return protoArray;
   }
 
-  /** Nodes and PTC votes needed by `fromSnapshot()`, copied so that later updates do not leak in */
-  toSnapshot(): Pick<ForkChoiceSnapshot, "nodes" | "ptcVotes"> {
-    const nodes = this.nodes.map((node) => ({...node}));
+  /**
+   * Nodes and PTC votes needed by `fromSnapshot()`, copied so that later updates do not leak in. Leaves out Invalid
+   * nodes, they have to be imported again with a new verdict like after a start from the finalized state.
+   */
+  toSnapshot(): Pick<ForkChoiceSnapshot, "nodes" | "ptcVotes"> & {
+    /** Index in the returned `nodes` by index in `this.nodes`, undefined for a node left out */
+    snapshotIndices: (number | undefined)[];
+  } {
+    const nodes: SnapshotNode[] = [];
+    const snapshotIndices: (number | undefined)[] = [];
+    const droppedBlocks = new Set<RootHex>();
+    for (const node of this.nodes) {
+      const parent = node.parent === undefined ? undefined : snapshotIndices[node.parent];
+      // Descendants of an Invalid node are Invalid too
+      if (node.executionStatus === ExecutionStatus.Invalid || (node.parent !== undefined && parent === undefined)) {
+        snapshotIndices.push(undefined);
+        // Only the payload is left out with an Invalid Gloas FULL node
+        if (!isGloasBlock(node) || node.payloadStatus === PayloadStatus.PENDING) droppedBlocks.add(node.blockRoot);
+        continue;
+      }
+      snapshotIndices.push(nodes.length);
+      nodes.push({...node, parent});
+    }
+
     const ptcVotes: PtcVotesSnapshot[] = [];
     for (const [blockRoot, attested] of this.ptcAttested) {
       const timeliness = this.payloadTimelinessVotes.get(blockRoot);
       const dataAvailability = this.payloadDataAvailabilityVotes.get(blockRoot);
-      if (timeliness === undefined || dataAvailability === undefined) continue;
+      if (timeliness === undefined || dataAvailability === undefined || droppedBlocks.has(blockRoot)) continue;
       ptcVotes.push({
         blockRoot,
         timeliness: timeliness.uint8Array.slice(),
@@ -267,7 +287,7 @@ export class ProtoArray {
         attested: attested.uint8Array.slice(),
       });
     }
-    return {nodes, ptcVotes};
+    return {nodes, ptcVotes, snapshotIndices};
   }
 
   /**

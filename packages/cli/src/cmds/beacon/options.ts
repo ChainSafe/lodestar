@@ -76,7 +76,7 @@ export const beaconExtraOptions: CliCommandOptions<BeaconExtraArgs> = {
 
   forceCheckpointSync: {
     description:
-      "Force syncing from checkpoint state even if db state is within weak subjectivity period. This helps to avoid long sync times after node has been offline for a while.",
+      "Force syncing from checkpoint state even if db state is within weak subjectivity period. This helps to avoid long sync times after node has been offline for a while. The fork choice persisted by the previous run is discarded.",
     type: "boolean",
     group: "weak subjectivity",
   },

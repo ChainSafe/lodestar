@@ -6,13 +6,19 @@ import {ACTIVE_PRESET, PresetName, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT} f
 import {
   BeaconStateView,
   IBeaconStateView,
+  ZERO_HASH,
   computeEpochAtSlot,
   computeStartSlotAtEpoch,
 } from "@lodestar/state-transition";
 import {Epoch, RootHex, phase0, ssz} from "@lodestar/types";
 import {fromHex, mapValues, toHex} from "@lodestar/utils";
 import {FIFOBlockStateCache} from "../../../../src/chain/index.js";
-import {CPStateDatastore, checkpointToDatastoreKey} from "../../../../src/chain/stateCache/datastore/index.js";
+import {
+  CPStateDatastore,
+  DatastoreKey,
+  datastoreKeyToCheckpoint,
+  toDatastoreKey,
+} from "../../../../src/chain/stateCache/datastore/index.js";
 import {
   CP_STATE_TIER_BASE,
   PersistentCheckpointStateCache,
@@ -61,7 +67,6 @@ describe("PersistentCheckpointStateCache", () => {
     cp1 = {epoch: 21, root: root1};
     cp2 = {epoch: 22, root: root2};
     [cp0aHex, cp0bHex, cp1Hex, cp2Hex] = [cp0a, cp0b, cp1, cp2].map((cp) => toCheckpointHex(cp));
-    persistent0bKey = toHex(checkpointToDatastoreKey(cp0b));
     const allStates = [cp0a, cp0b, cp1, cp2]
       .map((cp) => generateCachedState({slot: cp.epoch * SLOTS_PER_EPOCH}))
       .map((state, i) => {
@@ -97,6 +102,7 @@ describe("PersistentCheckpointStateCache", () => {
       cp2: allStates[3],
     };
     stateBytes = mapValues(states, (state) => state.serialize());
+    persistent0bKey = toHex(toDatastoreKey(cp0b, states["cp0b"].hashTreeRoot()));
   });
 
   beforeEach(() => {
@@ -1132,7 +1138,8 @@ describe("PersistentCheckpointStateCache", () => {
     it("persists the genesis checkpoint without reading a pre-genesis slot", async () => {
       const {cache, fileApisBuffer} = createTieredCache();
       const genesis = {epoch: 0, root: Buffer.alloc(32, 1)};
-      cache.add(genesis, new BeaconStateView(generateCachedState({slot: 0})));
+      const genesisState = new BeaconStateView(generateCachedState({slot: 0}));
+      cache.add(genesis, genesisState);
 
       const state = generateCachedState({slot: 1});
       state.blockRoots.set(0, genesis.root);
@@ -1141,7 +1148,7 @@ describe("PersistentCheckpointStateCache", () => {
 
       expect(await cache.processState(toHex(root1), view)).toEqual(1);
       expect(getBlockRootAtSlot).not.toHaveBeenCalledWith(-1);
-      expect(fileApisBuffer.has(toHex(checkpointToDatastoreKey(genesis)))).toBe(true);
+      expect(fileApisBuffer.has(toHex(toDatastoreKey(genesis, genesisState.hashTreeRoot())))).toBe(true);
     });
 
     function rootHexForEpoch(epoch: number, variant = 0): RootHex {
@@ -1152,7 +1159,7 @@ describe("PersistentCheckpointStateCache", () => {
     }
 
     function datastoreKeyHexFor(epoch: Epoch, rootHex: RootHex): string {
-      return toHex(checkpointToDatastoreKey({epoch, root: fromHex(rootHex)}));
+      return toHex(toDatastoreKey({epoch, root: fromHex(rootHex)}, ZERO_HASH));
     }
 
     /** Per-tier epoch keys of the on-disk retention tiers, read from the private field (test-only). */
@@ -1172,9 +1179,11 @@ describe("PersistentCheckpointStateCache", () => {
       cache: PersistentCheckpointStateCache,
       datastore: CPStateDatastore,
       epoch: Epoch,
-      rootHex: RootHex
+      rootHex: RootHex,
+      stateRoot: Uint8Array = ZERO_HASH
     ): Promise<void> {
-      const persistedKey = await datastore.write({epoch, root: fromHex(rootHex)}, new Uint8Array([epoch % 256]));
+      const stateBytes = new Uint8Array([epoch % 256]);
+      const persistedKey = await datastore.write({epoch, root: fromHex(rootHex)}, stateRoot, stateBytes);
       const cacheAny = cache as any;
       cacheAny.cache.set(`${rootHex}_${epoch}`, {type: CacheItemType.persisted, value: persistedKey});
       cacheAny.epochIndex.getOrDefault(epoch).add(rootHex);
@@ -1189,7 +1198,8 @@ describe("PersistentCheckpointStateCache", () => {
       rootHex: RootHex,
       tier: number
     ): Promise<void> {
-      const persistedKey = await datastore.write({epoch, root: fromHex(rootHex)}, new Uint8Array([epoch % 256]));
+      const stateBytes = new Uint8Array([epoch % 256]);
+      const persistedKey = await datastore.write({epoch, root: fromHex(rootHex)}, ZERO_HASH, stateBytes);
       const cacheAny = cache as any;
       cacheAny.cache.set(`${rootHex}_${epoch}`, {type: CacheItemType.persisted, value: persistedKey});
       cacheAny.epochIndex.getOrDefault(epoch).add(rootHex);
@@ -1475,10 +1485,12 @@ describe("PersistentCheckpointStateCache", () => {
         last.cache.onCheckpoint(0, 0);
         const lastEpoch = CP_STATE_TIER_BASE * 3;
         for (let epoch = 1; epoch <= lastEpoch; epoch++) {
-          await persistEpoch(last.cache, last.datastore, epoch, rootHexForEpoch(epoch));
+          // The newest one is rebuilt in memory below
+          const stateRoot = epoch === lastEpoch ? states["cp2"].hashTreeRoot() : undefined;
+          await persistEpoch(last.cache, last.datastore, epoch, rootHexForEpoch(epoch), stateRoot);
         }
         const droppedRoot = rootHexForEpoch(lastEpoch, 1);
-        await last.datastore.write({epoch: lastEpoch, root: fromHex(droppedRoot)}, new Uint8Array([1]));
+        await last.datastore.write({epoch: lastEpoch, root: fromHex(droppedRoot)}, ZERO_HASH, new Uint8Array([1]));
         const tiers = dumpTiers(last.cache);
         expect(tiers[1].length).toBeGreaterThan(0);
 
@@ -1495,19 +1507,87 @@ describe("PersistentCheckpointStateCache", () => {
         // Rebuilt in memory before the cache learns that it is persisted too
         const inMemory = {epoch: lastEpoch, root: fromHex(rootHexForEpoch(lastEpoch))};
         cache.add(inMemory, states["cp2"]);
-        await cache.init(tiers.flat().map((epoch) => ({epoch, rootHex: rootHexForEpoch(epoch)})));
+        const keys = (await last.datastore.readKeys()).filter(
+          (key) => toCheckpointHex(datastoreKeyToCheckpoint(key)).rootHex !== droppedRoot
+        );
+        await cache.init(keys);
 
         expect(dumpTiers(cache)).toEqual(tiers);
-        for (const epoch of tiers.flat().filter((epoch) => epoch !== lastEpoch)) {
-          const stateBytes = await cache.getStateOrBytes({epoch, rootHex: rootHexForEpoch(epoch)});
-          expect(stateBytes, `no state of epoch ${epoch}`).toEqual(new Uint8Array([epoch]));
-        }
+        expect(Array.from(last.fileApisBuffer.keys()).sort()).toEqual(keys.map(toHex).sort());
         expect(cache.get(toCheckpointHex(inMemory))).toBe(states["cp2"]);
-        expect(last.fileApisBuffer.has(datastoreKeyHexFor(lastEpoch, droppedRoot))).toBe(false);
 
         // The file of the state in memory is known too, so nothing is left on disk
         await cache.clear();
         expect(last.fileApisBuffer.size).toBe(0);
+      });
+
+      it("removes the file of a state that differs from the one rebuilt in memory", async () => {
+        const {cache, datastore, fileApisBuffer} = createTieredCache();
+        const key = await datastore.write(cp2, states["cp1"].hashTreeRoot(), stateBytes["cp1"]);
+        cache.add(cp2, states["cp2"]);
+
+        await cache.init([key]);
+
+        expect(fileApisBuffer.size).toBe(0);
+        expect(cache.get(cp2Hex)).toBe(states["cp2"]);
+      });
+
+      describe("states of the last run", () => {
+        let keys: DatastoreKey[];
+        beforeEach(async () => {
+          // Seed state to reload the others
+          const blockStateCache = new FIFOBlockStateCache({}, {});
+          blockStateCache.add(states["cp2"]);
+          const datastore = getTestDatastore(fileApisBuffer);
+          cache = new PersistentCheckpointStateCache(
+            {config, datastore, logger: testLogger(), blockStateCache},
+            {maxCPStateEpochsInMemory: 0}
+          );
+          cache.onCheckpoint(20, 20);
+          keys = [
+            await datastore.write(cp0b, states["cp0b"].hashTreeRoot(), stateBytes["cp0b"]),
+            await datastore.write(cp1, states["cp1"].hashTreeRoot(), stateBytes["cp1"]),
+          ];
+          await cache.init(keys);
+        });
+
+        it("are verified before they are served", async () => {
+          const state = await cache.getStateOrBytes(cp0bHex);
+          if (state === null || state instanceof Uint8Array) throw Error("state was not loaded");
+          expect(state.hashTreeRoot()).toEqual(states["cp0b"].hashTreeRoot());
+        });
+
+        it.each([
+          ["of another state", (): Uint8Array => stateBytes["cp2"]],
+          ["truncated", (): Uint8Array => stateBytes["cp1"].slice(0, 100)],
+          ["unreadable", (): null => null],
+        ])("are removed if the file is %s", async (_name, getBytes) => {
+          const bytes = getBytes();
+          if (bytes) fileApisBuffer.set(toHex(keys[1]), bytes);
+          else fileApisBuffer.delete(toHex(keys[1]));
+
+          expect(await cache.getStateOrBytes(cp1Hex)).toBeNull();
+
+          expect(await cache.getOrReloadLatest(cp1Hex.rootHex, cp1.epoch)).toBeNull();
+          expect(Array.from(fileApisBuffer.keys())).toEqual([toHex(keys[0])]);
+          expect(dumpTiers(cache)).toEqual([[cp0b.epoch]]);
+        });
+
+        it("do not take a state added during the read with them when they are corrupt", async () => {
+          fileApisBuffer.set(toHex(keys[1]), stateBytes["cp2"]);
+
+          const reloaded = cache.getOrReload(cp1Hex);
+          cache.add(cp1, states["cp1"]);
+
+          expect(await reloaded).toBeNull();
+          expect(cache.get(cp1Hex)).toBe(states["cp1"]);
+          expect(Array.from(fileApisBuffer.keys())).toEqual([toHex(keys[0])]);
+
+          // Persisted again, since its file is gone
+          expect(await cache.processState(toHex(cp2.root), states["cp2"])).toBe(1);
+          expect(cache.get(cp1Hex)).toBeNull();
+          expect((await cache.getOrReload(cp1Hex))?.hashTreeRoot()).toEqual(states["cp1"].hashTreeRoot());
+        });
       });
     });
 
@@ -1538,8 +1618,10 @@ describe("PersistentCheckpointStateCache", () => {
   }
 
   async function assertPersistedCheckpointState(cps: phase0.Checkpoint[], stateBytesArr: Uint8Array[]): Promise<void> {
-    const persistedKeys = cps.map((cp) => toHex(checkpointToDatastoreKey(cp)));
-    expect(Array.from(fileApisBuffer.keys())).toStrictEqual(persistedKeys);
+    const persistedKeys = Array.from(fileApisBuffer.keys());
+    expect(persistedKeys.map((key) => toCheckpointHex(datastoreKeyToCheckpoint(fromHex(key))))).toStrictEqual(
+      cps.map(toCheckpointHex)
+    );
     for (const [i, persistedKey] of persistedKeys.entries()) {
       expect(fileApisBuffer.get(persistedKey)).toStrictEqual(stateBytesArr[i]);
     }

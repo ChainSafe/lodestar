@@ -1,10 +1,10 @@
-import {readFile, readdir, rm} from "node:fs/promises";
+import {readFile, rm} from "node:fs/promises";
 import path from "node:path";
 import {promisify} from "node:util";
 import zlib from "node:zlib";
 import {RootHex, Slot} from "@lodestar/types";
 import {LodestarError, fromHex, toRootHex} from "@lodestar/utils";
-import {atomicWrite} from "../../db/flatFileStore/atomicWrite.js";
+import {atomicWrite, removePartFiles} from "../../db/flatFileStore/atomicWrite.js";
 
 const zstdCompress = promisify(zlib.zstdCompress);
 const zstdDecompress = promisify(zlib.zstdDecompress);
@@ -38,16 +38,7 @@ export class ForkChoiceSnapshotFileError extends LodestarError<{
   reason: string;
 }> {}
 
-/**
- * Two slot files written alternately, so a crash during a write leaves the previous generation intact. Each file is
- * self-describing and checksummed:
- *
- * ```
- * magic "LDFC" | crc32 of the rest u32 | containerVersion u16 | engine u8 | profile u8 | compression u8 |
- * generation u64 | createdAtSlot u64 | genesisValidatorsRoot 32 | preset len u8 + ascii |
- * uncompressedLen u32 | payload
- * ```
- */
+/** Two checksummed slot files written alternately, so a crash during a write leaves the previous generation intact */
 export class ForkChoiceSnapshotStore {
   private readonly dir: string;
 
@@ -59,10 +50,7 @@ export class ForkChoiceSnapshotStore {
     const payload = await zstdCompress(snapshotBytes);
     const file = encodeFile(meta, snapshotBytes.length, payload);
     await atomicWrite(this.slotPath(meta.generation % 2), file);
-    // Left behind by a crash during a write
-    for (const name of await readdir(this.dir)) {
-      if (name.includes(".part-")) await rm(path.join(this.dir, name), {force: true});
-    }
+    await removePartFiles(this.dir);
     return file.length;
   }
 

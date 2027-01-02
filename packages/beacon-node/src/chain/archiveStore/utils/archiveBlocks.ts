@@ -263,16 +263,17 @@ export async function archiveBlocks(
   return {blocks: orphanedBlocks, payloads: orphanedPayloads};
 }
 
+type BlockSlot = {blockRoot: RootHex; slot: Slot};
+
 /**
- * Hot DB data of non-canonical blocks and payloads found by `archiveBlocks()`. Deleted separately with
- * `deleteOrphanedBlocks()` after trying to persist the pruned fork choice, since a persisted fork choice that
- * references a deleted block can not be restored.
+ * Hot DB data of non-canonical blocks and payloads. Deleted separately from `archiveBlocks()`, after trying to persist
+ * the pruned fork choice, since a persisted fork choice that references a deleted block can not be restored.
  */
 export type OrphanedBlocks = {
-  /** Non-canonical block nodes, whose block is deleted */
-  blocks: ProtoBlock[];
-  /** Non-canonical FULL nodes, whose payload envelope and data columns are deleted */
-  payloads: ProtoBlock[];
+  /** Blocks to delete */
+  blocks: BlockSlot[];
+  /** Blocks whose payload envelope and data columns are deleted */
+  payloads: BlockSlot[];
 };
 
 export async function deleteOrphanedBlocks(
@@ -280,13 +281,11 @@ export async function deleteOrphanedBlocks(
   db: IBeaconDb,
   logger: Logger,
   orphans: OrphanedBlocks,
-  finalizedCheckpoint: CheckpointWithHex,
-  currentEpoch: Epoch,
+  logCtx: Record<string, string | number>,
   persistOrphanedBlocks?: boolean,
   persistOrphanedBlocksDir?: string
 ): Promise<void> {
   const {blocks: orphanedBlocks, payloads: orphanedPayloads} = orphans;
-  const logCtx = {currentEpoch, finalizedEpoch: finalizedCheckpoint.epoch, finalizedRoot: finalizedCheckpoint.rootHex};
   const orphanedBlockRoots = orphanedBlocks.map((block) => fromHex(block.blockRoot));
 
   if (orphanedPayloads.length > 0) {
@@ -389,14 +388,14 @@ export async function sweepUnknownHotBlocks(
   );
 
   const canonical: BlockRootSlot[] = [];
-  const orphans: {root: Uint8Array; slot: Slot}[] = [];
+  const orphans: BlockSlot[] = [];
   const canonicalParents = new Set([finalizedBlock.parentRoot]);
   for (const {root, rootHex, entry} of oldBlocks.sort((a, b) => b.entry.slot - a.entry.slot)) {
     if (canonicalParents.has(rootHex) || (await db.blockArchive.getSlotByParentRoot(root)) !== null) {
       canonical.push({slot: entry.slot, root});
       if (entry.parentRoot !== null) canonicalParents.add(entry.parentRoot);
     } else {
-      orphans.push({root, slot: entry.slot});
+      orphans.push({blockRoot: rootHex, slot: entry.slot});
     }
   }
   const canonicalRoots = new Set(canonical.map(({root}) => toRootHex(root)));
@@ -414,47 +413,26 @@ export async function sweepUnknownHotBlocks(
     unknownHotEntries.payloadEnvelopes,
     finalizedBlockSlot
   );
-  const orphanedPayloads: {root: Uint8Array; slot: Slot}[] = [];
+  const orphanedPayloads: BlockSlot[] = [];
   for (const {root, rootHex, entry} of oldPayloads) {
     if (canonicalRoots.has(rootHex) || (await db.blockArchive.getSlotByRoot(root)) !== null) {
       unknownHotEntries.keptPayloadEnvelopes.add(rootHex);
       continue;
     }
-    orphanedPayloads.push({root, slot: entry.slot});
+    orphanedPayloads.push({blockRoot: rootHex, slot: entry.slot});
   }
 
-  const columnItems = [...orphans, ...orphanedPayloads]
-    .filter(({slot}) => config.getForkSeq(slot) >= ForkSeq.fulu)
-    .map(({root, slot}) => ({slot, blockRoot: toRootHex(root)}));
-  // Sidecars first, so a failure leaves the block key behind to retry on the next run
-  if (columnItems.length > 0) await db.dataColumns.deleteMany(columnItems);
-  if (orphanedPayloads.length > 0) {
-    await db.executionPayloadEnvelope.batchDelete(orphanedPayloads.map(({root}) => root));
-  }
-  if (orphans.length > 0) {
-    if (persistOrphanedBlocks) {
-      for (const {root, slot} of orphans) {
-        const bytes = await db.block.getBinary(root);
-        if (bytes) {
-          await persistOrphanedBlock(slot, toRootHex(root), bytes, {
-            persistOrphanedBlocksDir: persistOrphanedBlocksDir ?? "orphaned_blocks",
-          });
-        }
-      }
-    }
-    const roots = orphans.map(({root}) => root);
-    await db.block.batchDelete(roots);
-  }
-
-  if (orphans.length > 0 || orphanedPayloads.length > 0) {
-    logger.verbose("Swept hot DB entries unknown to fork choice", {
-      finalizedBlockSlot,
-      blocks: orphans.length,
-      blockSlots: prettyPrintIndices(orphans.map(({slot}) => slot).sort((a, b) => a - b)),
-      payloadEnvelopes: orphanedPayloads.length,
-      payloadEnvelopeSlots: prettyPrintIndices(orphanedPayloads.map(({slot}) => slot).sort((a, b) => a - b)),
-    });
-  }
+  // The data columns of a block can be stored without its payload envelope
+  const payloads = new Map([...orphans, ...orphanedPayloads].map((block) => [block.blockRoot, block]));
+  await deleteOrphanedBlocks(
+    config,
+    db,
+    logger,
+    {blocks: orphans, payloads: Array.from(payloads.values())},
+    {finalizedBlockSlot},
+    persistOrphanedBlocks,
+    persistOrphanedBlocksDir
+  );
 }
 
 /**

@@ -4,19 +4,20 @@ import path from "node:path";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createBeaconConfig} from "@lodestar/config";
 import {config as chainConfig} from "@lodestar/config/default";
-import {ExecutionStatus, ForkChoiceSnapshot, PayloadStatus, encodeForkChoiceSnapshot} from "@lodestar/fork-choice";
+import {ForkChoiceSnapshot, PayloadStatus, encodeForkChoiceSnapshot} from "@lodestar/fork-choice";
 import {testLogger} from "@lodestar/logger/test-utils";
 import {ACTIVE_PRESET, SLOTS_PER_EPOCH} from "@lodestar/params";
-import {DataAvailabilityStatus, IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
+import {IBeaconStateView, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {SignedBeaconBlock, ssz} from "@lodestar/types";
 import {LogLevel, fromHex, toHex} from "@lodestar/utils";
 import {
   ForkChoiceRestoreResult,
+  RestoredForkChoice,
   loadPersistedForkChoice,
 } from "../../../../src/chain/forkChoice/loadPersistedForkChoice.js";
 import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore} from "../../../../src/chain/forkChoice/snapshotStore.js";
 import {MAX_EPOCH_TO_PROCESS} from "../../../../src/chain/regen/regen.js";
-import {CPStateDatastore} from "../../../../src/chain/stateCache/datastore/index.js";
+import {CPStateDatastore, datastoreKeyToCheckpoint} from "../../../../src/chain/stateCache/datastore/index.js";
 import {MockedBeaconDb, getMockedBeaconDb} from "../../../mocks/mockedBeaconDb.js";
 import {getTestDatastore} from "../../../utils/chain/stateCache/datastore.js";
 import {generateProtoBlock} from "../../../utils/typeGenerator.js";
@@ -28,6 +29,7 @@ describe("loadPersistedForkChoice", () => {
   const root = (n: number): string => toHex(Buffer.alloc(32, n));
   const rootA = root(0xa);
   const rootB = root(0xb);
+  const stateRootA = root(0xa1);
   const stateRootB = root(0xb1);
   const finalizedSlot = computeStartSlotAtEpoch(1);
   const checkpointA = {epoch: 1, root: fromHex(rootA), rootHex: rootA};
@@ -126,7 +128,10 @@ describe("loadPersistedForkChoice", () => {
       unrealizedFinalized: checkpointA,
       equivocatingIndices: [],
       nodes: [
-        {...generateProtoBlock({slot: finalizedSlot, blockRoot: rootA, ...checkpoints}), parent: undefined},
+        {
+          ...generateProtoBlock({slot: finalizedSlot, blockRoot: rootA, stateRoot: stateRootA, ...checkpoints}),
+          parent: undefined,
+        },
         {
           ...generateProtoBlock({
             slot: finalizedSlot + 1,
@@ -174,8 +179,14 @@ describe("loadPersistedForkChoice", () => {
     });
 
   /** Persist a checkpoint state, whose bytes are its epoch only */
-  const persistState = (epoch: number, rootHex: string) =>
-    cpStateDatastore.write({epoch, root: fromHex(rootHex)}, Uint8Array.of(epoch));
+  const persistState = (epoch: number, rootHex: string, stateRoot = root(epoch)) =>
+    cpStateDatastore.write({epoch, root: fromHex(rootHex)}, fromHex(stateRoot), Uint8Array.of(epoch));
+
+  const persistedEpochs = (restored: RestoredForkChoice | null): [number, string][] | undefined =>
+    restored?.persistedStateKeys.map((key) => {
+      const checkpoint = datastoreKeyToCheckpoint(key);
+      return [checkpoint.epoch, toHex(checkpoint.root)];
+    });
 
   /** An anchor that loads the states written by `persistState()`, with their epoch as state root */
   function anchorLoadingStates(opts: Parameters<typeof anchorState>[0] = {}): IBeaconStateView {
@@ -212,7 +223,6 @@ describe("loadPersistedForkChoice", () => {
     await write();
     const restored = await load();
     expect(restored?.head).toEqual({blockRoot: rootB, stateRoot: stateRootB});
-    expect(restored?.slot).toBe(finalizedSlot + 4);
     expect(toHex(restored?.headState.hashTreeRoot() ?? new Uint8Array())).toBe(stateRootB);
     expect(restored?.checkpointStates).toEqual([]);
     expect(replayed).toEqual([finalizedSlot + 1]);
@@ -241,6 +251,20 @@ describe("loadPersistedForkChoice", () => {
     hotBlocks.clear();
     expect(await load()).toBeNull();
     expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.missingBlock]);
+  });
+
+  it("reads a Gloas block once for all its nodes", async () => {
+    const data = snapshot();
+    const gloasNode = {
+      ...data.nodes[1],
+      parentBlockHash: root(0xe),
+      payloadStatus: PayloadStatus.PENDING,
+    };
+    data.nodes[1] = gloasNode;
+    data.nodes.push({...gloasNode, payloadStatus: PayloadStatus.EMPTY, parent: 1});
+    await write({}, data);
+    expect(await load()).not.toBeNull();
+    expect(db.block.has).toHaveBeenCalledTimes(1);
   });
 
   it("restores nodes whose blocks were migrated to the archive before the snapshot was replaced", async () => {
@@ -305,22 +329,14 @@ describe("loadPersistedForkChoice", () => {
   });
 
   it.each(["justified", "unrealizedJustified"] as const)(
-    "rejects a snapshot whose %s block is invalid",
+    "rejects a snapshot whose %s block was left out",
     async (name) => {
       const warn = vi.spyOn(logger, LogLevel.warn);
       const data = snapshot();
-      data[name] = {...data[name], checkpoint: {epoch: 2, root: fromHex(rootB), rootHex: rootB}};
-      data.nodes[1] = {
-        ...data.nodes[1],
-        executionPayloadBlockHash: root(0xb2),
-        executionPayloadNumber: 1,
-        executionPayloadGasLimit: 30_000_000,
-        executionStatus: ExecutionStatus.Invalid,
-        dataAvailabilityStatus: DataAvailabilityStatus.Available,
-      };
+      data[name] = {...data[name], checkpoint: {epoch: 2, root: fromHex(root(0xc)), rootHex: root(0xc)}};
       await write({}, data);
       expect(await load()).toBeNull();
-      expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.invalidJustified]);
+      expect(rejections(warn)).toEqual([ForkChoiceRestoreResult.missingJustifiedNode]);
     }
   );
 
@@ -412,17 +428,16 @@ describe("loadPersistedForkChoice", () => {
     expect(restored.head.blockRoot).toBe(rootC);
     expect(restored.checkpointStates.map(({checkpoint}) => checkpoint.epoch)).toEqual([headEpoch - 1, headEpoch]);
     // The older ones are left on disk
-    expect(restored.persistedCheckpoints).toEqual(epochs.map((epoch) => ({epoch, rootHex: rootB})));
+    expect(persistedEpochs(restored)).toEqual(epochs.map((epoch) => [epoch, rootB]));
     expect(liveStates).toEqual(
       new Set([anchor, restored.headState, ...restored.checkpointStates.map(({state}) => state)])
     );
 
-    // An unreadable state is skipped
+    // A state that does not match its recorded root is skipped
     const {loadOtherState} = anchor;
-    anchor.loadOtherState = (bytes, ...args) => {
-      if (bytes[0] === headEpoch - 1) throw Error("corrupt");
-      return loadOtherState(bytes, ...args);
-    };
+    anchor.loadOtherState = (bytes, ...args) =>
+      loadOtherState(bytes[0] === headEpoch - 1 ? Uint8Array.of(0xff) : bytes, ...args);
+    liveStates = new Set([anchor]);
     await write({}, data);
     const fromOlder = await load(anchor, headSlot + 2);
     expect(fromOlder?.checkpointStates.map(({checkpoint}) => checkpoint.epoch)).toEqual([
@@ -431,7 +446,10 @@ describe("loadPersistedForkChoice", () => {
       headEpoch,
     ]);
     // Its file must not replace the rebuilt state
-    expect(fromOlder?.persistedCheckpoints.map(({epoch}) => epoch)).toEqual([2, headEpoch - 2]);
+    expect(persistedEpochs(fromOlder)?.map(([epoch]) => epoch)).toEqual([2, headEpoch - 2]);
+    expect(liveStates).toEqual(
+      new Set([anchor, fromOlder?.headState, ...(fromOlder?.checkpointStates ?? []).map(({state}) => state)])
+    );
 
     // A wrong state fails the head state root, and is released
     hotBlocks.set(rootC, block(headSlot, rootB, root(0xff)));
@@ -463,17 +481,18 @@ describe("loadPersistedForkChoice", () => {
     extend(data, [{slot: computeStartSlotAtEpoch(3), blockRoot: rootC}]);
     await write({}, data);
     await persistState(0, rootA); // before finalized
-    await persistState(1, rootA); // post-state of A
+    await persistState(1, rootA, stateRootA); // post-state of A
+    await persistState(1, rootA); // not the post-state of A
     await persistState(2, rootB); // C was applied on top of it
     await persistState(2, root(0xd)); // unknown block
-    await persistState(3, rootC); // post-state of C
+    await persistState(3, rootC, stateRootB); // post-state of C
     await persistState(4, rootC); // no block on top of it
 
     const restored = await load(anchorState(), data.currentSlot + 1);
-    expect(restored?.persistedCheckpoints).toEqual([
-      {epoch: 1, rootHex: rootA},
-      {epoch: 2, rootHex: rootB},
-      {epoch: 3, rootHex: rootC},
+    expect(persistedEpochs(restored)).toEqual([
+      [1, rootA],
+      [2, rootB],
+      [3, rootC],
     ]);
   });
 

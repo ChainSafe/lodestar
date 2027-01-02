@@ -1,7 +1,6 @@
 import {BeaconConfig} from "@lodestar/config";
 import {
   CheckpointWithHex,
-  ExecutionStatus,
   ForkChoice,
   ForkChoiceOpts,
   ForkChoiceSnapshot,
@@ -21,14 +20,17 @@ import {
   computeStartSlotAtEpoch,
 } from "@lodestar/state-transition";
 import {RootHex, SignedBeaconBlock, Slot, phase0} from "@lodestar/types";
-import {Logger, byteArrayEquals, fromHex, toRootHex} from "@lodestar/utils";
+import {LodestarError, Logger, byteArrayEquals, fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
 import {Metrics} from "../../metrics/index.js";
 import {PERSIST_TEMP_STATE_EVERY_EPOCHS} from "../archiveStore/strategies/frequencyStateArchiveStrategy.js";
 import {MAX_EPOCH_TO_PROCESS} from "../regen/regen.js";
-import {CPStateDatastore, checkpointToDatastoreKey, datastoreKeyToCheckpoint} from "../stateCache/datastore/index.js";
-import {toCheckpointHex} from "../stateCache/persistentCheckpointsCache.js";
-import {CheckpointHex} from "../stateCache/types.js";
+import {
+  CPStateDatastore,
+  DatastoreKey,
+  datastoreKeyToCheckpoint,
+  datastoreKeyToStateRoot,
+} from "../stateCache/datastore/index.js";
 import {ForkChoiceSnapshotMeta, ForkChoiceSnapshotStore} from "./snapshotStore.js";
 
 type CheckpointState = {checkpoint: phase0.Checkpoint; state: IBeaconStateView};
@@ -39,8 +41,6 @@ type CheckpointState = {checkpoint: phase0.Checkpoint; state: IBeaconStateView};
  */
 export type RestoredForkChoice = {
   snapshot: ForkChoiceSnapshot;
-  /** Slot the fork choice was advanced to, the chain advances its own instance to the same slot */
-  slot: Slot;
   head: {blockRoot: RootHex; stateRoot: RootHex};
   headState: IBeaconStateView;
   /**
@@ -50,7 +50,7 @@ export type RestoredForkChoice = {
    */
   checkpointStates: CheckpointState[];
   /** Checkpoint states persisted by the last run to take over, on any branch */
-  persistedCheckpoints: CheckpointHex[];
+  persistedStateKeys: DatastoreKey[];
 };
 
 /** Upper bound of the replay from an archived anchor, which lags finality by at most one archive interval */
@@ -65,7 +65,7 @@ export enum ForkChoiceRestoreResult {
   finalizedNotFromAnchor = "finalized_not_from_anchor",
   tooFarFromAnchor = "too_far_from_anchor",
   missingFinalizedNode = "missing_finalized_node",
-  invalidJustified = "invalid_justified",
+  missingJustifiedNode = "missing_justified_node",
   restoreFailed = "restore_failed",
   /** The head is too far from the finalized state, and from any usable persisted checkpoint state */
   tooFarToRegen = "too_far_to_regen",
@@ -76,12 +76,9 @@ export enum ForkChoiceRestoreResult {
   chainInitFailed = "chain_init_failed",
 }
 
-class RestoreRejected extends Error {
-  constructor(
-    readonly result: ForkChoiceRestoreResult,
-    readonly detail: Record<string, string | number> = {}
-  ) {
-    super(result);
+class RestoreRejected extends LodestarError<{code: ForkChoiceRestoreResult} & Record<string, string | number>> {
+  constructor(code: ForkChoiceRestoreResult, detail: Record<string, string | number> = {}) {
+    super({...detail, code});
   }
 }
 
@@ -121,17 +118,18 @@ export async function loadPersistedForkChoice(
         nodes: restored.snapshot.nodes.length,
         finalizedEpoch: restored.snapshot.finalized.epoch,
         rebuiltCheckpoints: restored.checkpointStates.length,
-        persistedCheckpoints: restored.persistedCheckpoints.length,
+        persistedCheckpoints: restored.persistedStateKeys.length,
       });
       timer?.();
       return restored;
     } catch (e) {
-      const result = e instanceof RestoreRejected ? e.result : ForkChoiceRestoreResult.unreadable;
+      const isRejected = e instanceof RestoreRejected;
+      const {code: result, ...detail} = isRejected ? e.type : {code: ForkChoiceRestoreResult.unreadable};
       metrics?.forkChoiceSnapshot.restoreResult.inc({result});
       logger.warn(
         "Ignoring persisted fork choice",
-        {generation: meta.generation, result, ...(e instanceof RestoreRejected ? e.detail : {})},
-        e instanceof RestoreRejected ? undefined : (e as Error)
+        {generation: meta.generation, result, ...detail},
+        isRejected ? undefined : (e as Error)
       );
     }
   }
@@ -180,21 +178,15 @@ async function validateSnapshot(
   if (!snapshot.nodes.some((node) => node.blockRoot === finalized.rootHex)) {
     throw new RestoreRejected(ForkChoiceRestoreResult.missingFinalizedNode, {root: finalized.rootHex});
   }
-  // The head must descend from the justified block, which no later verdict can invalidate. Only the anchor state can
-  // lead to another branch. A Gloas block's own payload, on its FULL node, is not part of the checkpoint.
-  const justifiedRoots = [snapshot.justified.checkpoint.rootHex, snapshot.unrealizedJustified.checkpoint.rootHex];
-  const invalidJustified = snapshot.nodes.find(
-    (node) =>
-      node.executionStatus === ExecutionStatus.Invalid &&
-      justifiedRoots.includes(node.blockRoot) &&
-      (node.parentBlockHash === null || node.payloadStatus !== PayloadStatus.FULL)
-  );
-  if (invalidJustified) {
-    throw new RestoreRejected(ForkChoiceRestoreResult.invalidJustified, {root: invalidJustified.blockRoot});
+  // Left out of the snapshot if its payload is invalid. The head must descend from it, so only the anchor state can
+  // lead to another branch.
+  for (const {rootHex} of [snapshot.justified.checkpoint, snapshot.unrealizedJustified.checkpoint]) {
+    if (!snapshot.nodes.some((node) => node.blockRoot === rootHex)) {
+      throw new RestoreRejected(ForkChoiceRestoreResult.missingJustifiedNode, {root: rootHex});
+    }
   }
 
-  // Restore and advance a throwaway fork choice the same way the chain will, to find the head and fall back here on
-  // any error instead of failing the node start
+  // A throwaway fork choice, advanced the same way the chain will, to find the head
   let dryRun: ForkChoice;
   try {
     const store = ForkChoiceStore.fromSnapshot(
@@ -204,6 +196,7 @@ async function validateSnapshot(
     );
     dryRun = ForkChoice.fromSnapshot(config, store, snapshot, null, forkChoiceOpts);
     advanceRestoredForkChoice(dryRun, currentSlot);
+    dryRun.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead});
   } catch (e) {
     throw new RestoreRejected(ForkChoiceRestoreResult.restoreFailed, {error: (e as Error).message});
   }
@@ -212,12 +205,15 @@ async function validateSnapshot(
   // Unfinalized blocks and payloads must still be stored. Nodes up to the finalized block are skipped, the head state
   // replay starts above them.
   const finalizedBlockSlot = snapshot.nodes.find((node) => node.blockRoot === finalized.rootHex)?.slot ?? 0;
+  const isInHotDb = new Map<RootHex, boolean>();
   for (const node of snapshot.nodes) {
     // A late payload variant left behind by pruning references an orphan whose data is already deleted
     const isPrunedPayloadVariant = node.parent === undefined && node.parentBlockHash !== null;
     if (node.slot <= finalizedBlockSlot || isPrunedPayloadVariant) continue;
     const root = fromHex(node.blockRoot);
-    if (!(await db.block.has(root))) {
+    // Reads the whole block, and a Gloas block has up to 3 nodes
+    if (!isInHotDb.has(node.blockRoot)) isInHotDb.set(node.blockRoot, await db.block.has(root));
+    if (!isInHotDb.get(node.blockRoot)) {
       // A crash between migrating newly finalized blocks to the archive and persisting the pruned fork choice leaves
       // canonical nodes whose block and payload are only in the archive
       if ((await db.blockArchive.getSlotByRoot(root)) !== null) continue;
@@ -238,7 +234,7 @@ async function validateSnapshot(
   // Checked whichever state the head is replayed from, a persisted one alone does not tell which chain it belongs to
   const rootsFromAnchor = await getBlockRootsFromAnchor(db, anchorState, finalized);
 
-  const persistedCheckpoints = new Set(await getUsablePersistedCheckpoints(cpStateDatastore, snapshot));
+  const persistedStateKeys = new Set(await getUsablePersistedStates(cpStateDatastore, snapshot));
 
   // The head state is replayed from the finalized state when close enough, which also rebuilds the checkpoint states
   // finality can advance to. Otherwise from the newest persisted state of its chain, the older ones stay on disk.
@@ -249,7 +245,7 @@ async function validateSnapshot(
         state: await replayToFinalizedState(db, anchorState, finalized, rootsFromAnchor, logger),
         checkpoint: {epoch: finalized.epoch, root: finalized.root},
       }
-    : await loadNewestHeadCheckpointState(cpStateDatastore, persistedCheckpoints, dryRun, head, anchorState, logger);
+    : await loadNewestHeadCheckpointState(cpStateDatastore, persistedStateKeys, dryRun, head, anchorState, logger);
 
   let replayed: {headState: IBeaconStateView; checkpointStates: CheckpointState[]};
   try {
@@ -261,11 +257,10 @@ async function validateSnapshot(
   const {headState, checkpointStates} = replayed;
   return {
     snapshot,
-    slot: currentSlot,
     head: {blockRoot: head.blockRoot, stateRoot: head.stateRoot},
     headState,
     checkpointStates: base.state === anchorState ? checkpointStates : [base, ...checkpointStates],
-    persistedCheckpoints: Array.from(persistedCheckpoints),
+    persistedStateKeys: Array.from(persistedStateKeys),
   };
 }
 
@@ -274,61 +269,65 @@ async function validateSnapshot(
  * checkpoint block covers its own post-state, the one of a child block covers the state it was applied on. Any other
  * state may come from a faulty epoch transition, which would also be why no block was imported on top of it.
  */
-async function getUsablePersistedCheckpoints(
+async function getUsablePersistedStates(
   cpStateDatastore: CPStateDatastore,
   {nodes, finalized}: ForkChoiceSnapshot
-): Promise<CheckpointHex[]> {
-  const slots = new Map<RootHex, Slot>();
+): Promise<DatastoreKey[]> {
+  const blocks = new Map<RootHex, ProtoBlock>();
   const lastChildSlots = new Map<RootHex, Slot>();
-  for (const {blockRoot, parentRoot, slot} of nodes) {
-    slots.set(blockRoot, slot);
-    lastChildSlots.set(parentRoot, Math.max(slot, lastChildSlots.get(parentRoot) ?? 0));
+  for (const node of nodes) {
+    blocks.set(node.blockRoot, node);
+    lastChildSlots.set(node.parentRoot, Math.max(node.slot, lastChildSlots.get(node.parentRoot) ?? 0));
   }
 
-  return (await cpStateDatastore.readKeys())
-    .map((key) => toCheckpointHex(datastoreKeyToCheckpoint(key)))
-    .filter(({epoch, rootHex}) => {
-      const startSlot = computeStartSlotAtEpoch(epoch);
-      return (
-        epoch >= finalized.epoch &&
-        slots.has(rootHex) &&
-        (slots.get(rootHex) === startSlot || (lastChildSlots.get(rootHex) ?? 0) >= startSlot)
-      );
-    });
+  return (await cpStateDatastore.readKeys()).filter((key) => {
+    const {epoch, root} = datastoreKeyToCheckpoint(key);
+    const stateRoot = datastoreKeyToStateRoot(key);
+    const block = blocks.get(toRootHex(root));
+    if (epoch < finalized.epoch || stateRoot === null || block === undefined) return false;
+    const startSlot = computeStartSlotAtEpoch(epoch);
+    return block.slot === startSlot
+      ? block.stateRoot === toRootHex(stateRoot)
+      : (lastChildSlots.get(block.blockRoot) ?? 0) >= startSlot;
+  });
 }
 
-/**
- * Load the newest persisted checkpoint state that the head chain goes through and the head can be replayed from. Drops
- * those that fail to load from `persistedCheckpoints`, the replay rebuilds them.
- */
+/** Drops the states that fail to load from `persistedStateKeys`, the replay rebuilds them */
 async function loadNewestHeadCheckpointState(
   cpStateDatastore: CPStateDatastore,
-  persistedCheckpoints: Set<CheckpointHex>,
+  persistedStateKeys: Set<DatastoreKey>,
   forkChoice: ForkChoice,
   head: ProtoBlock,
   anchorState: IBeaconStateView,
   logger: Logger
 ): Promise<CheckpointState> {
-  for (const persistedCheckpoint of Array.from(persistedCheckpoints).sort((a, b) => b.epoch - a.epoch)) {
-    const {epoch, rootHex} = persistedCheckpoint;
+  const newestFirst = Array.from(persistedStateKeys, (key) => ({key, checkpoint: datastoreKeyToCheckpoint(key)})).sort(
+    (a, b) => b.checkpoint.epoch - a.checkpoint.epoch
+  );
+  for (const {key, checkpoint} of newestFirst) {
+    const {epoch, root} = checkpoint;
     const startSlot = computeStartSlotAtEpoch(epoch);
     if (startSlot > head.slot) continue;
     if (head.slot - startSlot > MAX_EPOCH_TO_PROCESS * SLOTS_PER_EPOCH) break;
-    if (forkChoice.getAncestor(head.blockRoot, startSlot).blockRoot !== rootHex) continue;
+    if (forkChoice.getAncestor(head.blockRoot, startSlot).blockRoot !== toRootHex(root)) continue;
 
-    const checkpoint = {epoch, root: fromHex(rootHex)};
     try {
-      const stateBytes = await cpStateDatastore.read(checkpointToDatastoreKey(checkpoint));
+      const stateBytes = await cpStateDatastore.read(key);
       if (stateBytes === null) continue;
       // Shares validators with the anchor state, and adds validators deposited since to the shared pubkey cache
       const state = anchorState.loadOtherState(stateBytes, undefined, {
         preloadValidatorsAndBalances: true,
         skipSyncPubkeys: false,
       });
+      const stateRoot = toHex(state.hashTreeRoot());
+      if (stateRoot !== toHex(datastoreKeyToStateRoot(key) ?? new Uint8Array())) {
+        state.release();
+        throw Error(`State root ${stateRoot} does not match the persisted one`);
+      }
       return {state, checkpoint};
     } catch (e) {
-      persistedCheckpoints.delete(persistedCheckpoint);
-      logger.warn("Failed to load persisted checkpoint state", {epoch, root: rootHex}, e as Error);
+      persistedStateKeys.delete(key);
+      logger.warn("Failed to load persisted checkpoint state", {epoch, root: toRootHex(root)}, e as Error);
     }
   }
   throw new RestoreRejected(ForkChoiceRestoreResult.tooFarToRegen, {headSlot: head.slot});
@@ -346,13 +345,8 @@ export function advanceRestoredForkChoice(forkChoice: IForkChoice, slot: Slot): 
   } finally {
     forkChoice.resumeFastConfirmation();
   }
-  forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead});
 }
 
-/**
- * Replay the stored blocks between the base checkpoint state and the head. Also returns the state of each checkpoint
- * in between, which the replay goes through anyway.
- */
 async function replayToHeadState(
   db: IBeaconDb,
   forkChoice: ForkChoice,
@@ -410,10 +404,7 @@ async function getStoredBlock(db: IBeaconDb, root: Uint8Array): Promise<SignedBe
   return (await db.block.get(root)) ?? (await db.blockArchive.getByRoot(root));
 }
 
-/**
- * Apply an already imported block, trusting its signatures, payload and data availability. `keepSource` when the source
- * state stays in use, by the chain or the state caches, otherwise it is released.
- */
+/** `keepSource` when the source state stays in use, by the chain or the state caches, otherwise it is released */
 function transitionReplayedBlock(
   state: IBeaconStateView,
   block: SignedBeaconBlock<ForkAll>,
@@ -452,10 +443,7 @@ function processReplayedSlots(state: IBeaconStateView, slot: Slot, keepSource: b
   }
 }
 
-/**
- * Walk the stored blocks from the finalized block back to the anchor block. Returns the roots after the anchor block in
- * ascending order, or rejects the snapshot when its finalized block does not descend from the anchor.
- */
+/** Roots after the anchor block up to the finalized block, in ascending order */
 async function getBlockRootsFromAnchor(
   db: IBeaconDb,
   anchorState: IBeaconStateView,
@@ -479,10 +467,7 @@ async function getBlockRootsFromAnchor(
   return roots.reverse();
 }
 
-/**
- * After a crash the anchor is the last archived finalized state, which can be up to PERSIST_TEMP_STATE_EVERY_EPOCHS
- * behind the snapshot. Replay the canonical blocks in between to get the snapshot's finalized checkpoint state.
- */
+/** After a crash the anchor is the last archived state, up to PERSIST_TEMP_STATE_EVERY_EPOCHS behind the snapshot */
 async function replayToFinalizedState(
   db: IBeaconDb,
   anchorState: IBeaconStateView,

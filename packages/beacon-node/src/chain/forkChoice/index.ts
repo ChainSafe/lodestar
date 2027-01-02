@@ -14,6 +14,7 @@ import {
   ProtoArray,
   ProtoBlock,
   ForkChoiceOpts as RawForkChoiceOpts,
+  UpdateHeadOpt,
 } from "@lodestar/fork-choice";
 import {ForkSeq, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX, isForkPostGloas} from "@lodestar/params";
 import {
@@ -108,13 +109,15 @@ export function initializeForkChoice(
 }
 
 /**
- * Initialize fork choice from a validated persisted snapshot, advanced to the slot the head state was rebuilt for.
- * Checkpoint events of that advance are emitted before most listeners are attached, the chain emits the finalized
- * checkpoint again once started. Throws if the rebuilt head differs from the replayed head.
+ * Initialize fork choice from a validated persisted snapshot, advanced to `currentSlot`. Checkpoint events of that
+ * advance are emitted before most listeners are attached, the chain emits the finalized checkpoint again once started.
+ * Throws if the head differs from the replayed one, e.g. after an epoch passed during the replay, since only the states
+ * of the replayed head chain are known to be available.
  */
 export function initializeForkChoiceFromSnapshot(
   config: ChainForkConfig,
   emitter: ChainEventEmitter,
+  currentSlot: Slot,
   restored: RestoredForkChoice,
   opts: ForkChoiceOpts,
   justifiedBalancesGetter: JustifiedBalancesGetter,
@@ -130,9 +133,8 @@ export function initializeForkChoiceFromSnapshot(
     onPtcQuorum: (data) => emitter.emit(ChainEvent.forkChoicePtcQuorum, data),
   });
   const forkChoice = ForkChoice.fromSnapshot(config, store, restored.snapshot, metrics, opts, logger);
-  advanceRestoredForkChoice(forkChoice, restored.slot);
-  // Same inputs as the restore that rebuilt the head state, so the same head
-  const head = forkChoice.getHead();
+  advanceRestoredForkChoice(forkChoice, currentSlot);
+  const {head} = forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead});
   if (head.blockRoot !== restored.head.blockRoot || head.stateRoot !== restored.head.stateRoot) {
     throw Error(
       `Restored fork choice head ${head.blockRoot} state ${head.stateRoot} differs from the replayed head ` +

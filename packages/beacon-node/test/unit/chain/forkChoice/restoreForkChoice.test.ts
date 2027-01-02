@@ -32,6 +32,7 @@ import {DEFAULT_MAX_CP_STATE_EPOCHS_IN_MEMORY} from "../../../../src/chain/state
 import {BeaconDb} from "../../../../src/db/index.js";
 import {ExecutionEngineDisabled} from "../../../../src/execution/index.js";
 import {ClockEvent} from "../../../../src/util/clock.js";
+import {getStateSlotFromBytes} from "../../../../src/util/multifork.js";
 import {ClockStopped} from "../../../mocks/clock.js";
 import {startIsolatedTmpBeaconDb} from "../../../utils/db.js";
 import {generateState} from "../../../utils/state.js";
@@ -89,10 +90,21 @@ describe("chain restored from a persisted fork choice", () => {
   const checkpointSlot = 2 * SLOTS_PER_EPOCH;
   const checkpointEpoch = 2;
 
-  /** Import a block at each slot, shut down, and restore the chain from disk */
+  /**
+   * Import a block at each slot, shut down, and restore the chain from disk. `beforeStart` runs between validating the
+   * persisted fork choice and creating the chain from it, `duringInit` once `chain.init()` runs.
+   */
   async function restartAfter(
     slots: number[],
-    editSnapshot?: (snapshot: ForkChoiceSnapshot) => void
+    {
+      editSnapshot,
+      beforeStart,
+      duringInit,
+    }: {
+      editSnapshot?: (snapshot: ForkChoiceSnapshot) => void;
+      beforeStart?: (clock: ClockStopped) => void;
+      duringInit?: (clock: ClockStopped) => void;
+    } = {}
   ): Promise<{chain: BeaconChain; roots: Map<number, string>; clock: ClockStopped}> {
     const genesisState = generateState({slot: 0}, chainConfig, true);
     genesisState.genesisTime = 0;
@@ -154,8 +166,11 @@ describe("chain restored from a persisted fork choice", () => {
     expect(restored?.head.blockRoot).toBe(roots.get(headSlot));
     if (restored) editSnapshot?.(restored.snapshot);
 
+    beforeStart?.(clock);
     const restarted = await createChain(config, anchorState, clock, restored);
-    await restarted.init();
+    const initialized = restarted.init();
+    duringInit?.(clock);
+    await initialized;
     return {chain: restarted, roots, clock};
   }
 
@@ -198,9 +213,11 @@ describe("chain restored from a persisted fork choice", () => {
   it("only persists a restored fork choice again once new votes advanced finality", async () => {
     const headSlot = 2;
     const pulledUpEpoch = 1;
-    const {chain, clock} = await restartAfter([1, headSlot], (snapshot) => {
-      // Finalized by votes the last run already had, the next epoch realizes it without any new one
-      snapshot.unrealizedFinalized = {...snapshot.unrealizedFinalized, epoch: pulledUpEpoch};
+    const {chain, clock} = await restartAfter([1, headSlot], {
+      editSnapshot: (snapshot) => {
+        // Finalized by votes the last run already had, the next epoch realizes it without any new one
+        snapshot.unrealizedFinalized = {...snapshot.unrealizedFinalized, epoch: pulledUpEpoch};
+      },
     });
     const store = new ForkChoiceSnapshotStore(dataDir);
     const readSnapshots = async (): Promise<unknown[]> => (await store.readAll()).snapshots;
@@ -235,6 +252,66 @@ describe("chain restored from a persisted fork choice", () => {
     }
   });
 
+  describe("when the next epoch moves the head to another branch", () => {
+    const headSlot = 2;
+    const forkRoot = toRootHex(Buffer.alloc(32, 0xf));
+    /** Add a fork of the block at slot 1 and justify it, which the next epoch realizes */
+    const justifyFork = (snapshot: ForkChoiceSnapshot): void => {
+      const headIndex = snapshot.nodes.length - 1;
+      snapshot.nodes.push({...snapshot.nodes[headIndex], blockRoot: forkRoot, stateRoot: forkRoot});
+      snapshot.unrealizedJustified = {
+        ...snapshot.unrealizedJustified,
+        checkpoint: {epoch: 1, root: fromHex(forkRoot), rootHex: forkRoot},
+      };
+    };
+    const startNextEpoch = (clock: ClockStopped): void => {
+      clock.setSlot(SLOTS_PER_EPOCH);
+      clock.emit(ClockEvent.slot, SLOTS_PER_EPOCH);
+    };
+
+    it("starts from the anchor state if that happens during the restore", async () => {
+      const {chain} = await restartAfter([1, headSlot], {editSnapshot: justifyFork, beforeStart: startNextEpoch});
+      try {
+        expect(chain.forkChoice.getHead().slot).toBe(0);
+        expect(chain.getHeadState().slot).toBe(0);
+      } finally {
+        await chain.close();
+      }
+    });
+
+    it("catches up with the slots that pass during the initialization in the same epoch", async () => {
+      const {chain} = await restartAfter([1, headSlot], {
+        duringInit: (clock) => {
+          clock.setSlot(headSlot + 1);
+          clock.emit(ClockEvent.slot, headSlot + 1);
+        },
+      });
+      try {
+        await chain.processBlock(buildBlockInput(chain.config, chain.getHeadState(), headSlot + 1));
+        expect(chain.forkChoice.getHead().slot).toBe(headSlot + 1);
+      } finally {
+        await chain.close();
+      }
+    });
+
+    it("keeps the head and its state until the chain is initialized", async () => {
+      const {chain, roots, clock} = await restartAfter([1, headSlot], {
+        editSnapshot: justifyFork,
+        duringInit: startNextEpoch,
+      });
+      try {
+        expect(chain.forkChoice.getHead().blockRoot).toBe(roots.get(headSlot));
+        expect(chain.getHeadState().slot).toBe(headSlot);
+
+        clock.setSlot(SLOTS_PER_EPOCH + 1);
+        clock.emit(ClockEvent.slot, SLOTS_PER_EPOCH + 1);
+        expect(chain.forkChoice.getHead().blockRoot).toBe(forkRoot);
+      } finally {
+        await chain.close();
+      }
+    });
+  });
+
   it("keeps the checkpoint states between finality and a head too far from it to replay", async () => {
     const headEpoch = MAX_EPOCH_TO_PROCESS + 5;
     const slots = Array.from({length: headEpoch}, (_, i) => computeStartSlotAtEpoch(i + 1));
@@ -245,6 +322,11 @@ describe("chain restored from a persisted fork choice", () => {
         const state = (await chain.getStateOrBytesByCheckpoint({epoch: i + 1, root: fromHex(rootHex), rootHex}))?.state;
         expect(state, `no state of epoch ${i + 1}`).toBeDefined();
       }
+
+      const persistedRoot = fromHex(roots.get(slots[0]) ?? "");
+      const stateBytes = await chain.getPersistedCheckpointState({epoch: 1, root: persistedRoot});
+      expect(stateBytes && getStateSlotFromBytes(stateBytes)).toBe(slots[0]);
+      expect(await chain.getPersistedCheckpointState({epoch: 2, root: persistedRoot})).toBeNull();
 
       // More than MAX_EPOCH_TO_PROCESS epochs before the head and after the finalized state
       const forkParentSlot = slots[MAX_EPOCH_TO_PROCESS];

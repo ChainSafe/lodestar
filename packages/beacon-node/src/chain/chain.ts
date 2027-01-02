@@ -167,12 +167,12 @@ import {SeenAttestationDatas} from "./seenCache/seenAttestationData.js";
 import {SeenBlockAttesters} from "./seenCache/seenBlockAttesters.js";
 import {SeenBlockInput} from "./seenCache/seenGossipBlockInput.js";
 import {ShufflingCache, ShufflingPromiseCancelReason} from "./shufflingCache.js";
-import {DbCPStateDatastore, checkpointToDatastoreKey} from "./stateCache/datastore/db.js";
+import {DbCPStateDatastore, datastoreKeyToCheckpoint} from "./stateCache/datastore/db.js";
 import {FileCPStateDatastore} from "./stateCache/datastore/file.js";
-import {CPStateDatastore} from "./stateCache/datastore/types.js";
+import {CPStateDatastore, DatastoreKey} from "./stateCache/datastore/types.js";
 import {FIFOBlockStateCache} from "./stateCache/fifoBlockStateCache.js";
 import {PersistentCheckpointStateCache} from "./stateCache/persistentCheckpointsCache.js";
-import {CheckpointHex, CheckpointStateCache} from "./stateCache/types.js";
+import {CheckpointStateCache} from "./stateCache/types.js";
 import {validateApiProposerSlashing} from "./validation/proposerSlashing.js";
 import {ValidatorMonitor} from "./validatorMonitor.js";
 
@@ -242,9 +242,10 @@ export class BeaconChain implements IBeaconChain {
   private lastCatchUpFcuEpoch: Epoch | null = null;
   private readonly forkChoicePersister: ForkChoicePersister;
   private readonly isForkChoiceRestored: boolean;
+  private isInitialized = false;
   /** Highest epoch the restored fork choice finalizes without new votes, null if it was not restored */
   private readonly restoredFinalizedEpoch: Epoch | null;
-  private readonly restoredPersistedCheckpoints: CheckpointHex[];
+  private readonly restoredStateKeys: DatastoreKey[];
   private readonly finalizedEpochBeforeInit: Epoch;
 
   // Ops pool
@@ -511,6 +512,7 @@ export class BeaconChain implements IBeaconChain {
         snapshotForkChoice = initializeForkChoiceFromSnapshot(
           config,
           emitter,
+          clock.currentSlot,
           restored,
           opts,
           this.justifiedBalancesGetter.bind(this),
@@ -558,7 +560,7 @@ export class BeaconChain implements IBeaconChain {
       );
     this.isForkChoiceRestored = restored !== null;
     this.restoredFinalizedEpoch = restored?.snapshot.unrealizedFinalized.epoch ?? null;
-    this.restoredPersistedCheckpoints = restored?.persistedCheckpoints ?? [];
+    this.restoredStateKeys = restored?.persistedStateKeys ?? [];
     this.finalizedEpochBeforeInit = restored?.snapshot.finalized.epoch ?? forkChoice.getFinalizedCheckpoint().epoch;
     this.forkChoicePersister = new ForkChoicePersister({
       store: new ForkChoiceSnapshotStore(dataDir),
@@ -732,18 +734,7 @@ export class BeaconChain implements IBeaconChain {
   }
 
   async init(): Promise<void> {
-    if (this.isForkChoiceRestored && this.clock.currentSlot > this.forkChoice.getTime()) {
-      // Restoring may have taken slots. Catch up before any await, so no block of those slots fails as a future block.
-      advanceRestoredForkChoice(this.forkChoice, this.clock.currentSlot);
-    }
-    await this.regen.init(this.restoredPersistedCheckpoints);
-    // The restore only built the states of its head chain, and the head may have moved since. Regenerate it before
-    // the archive store listens, archiving prunes the fork choice below the new finalized block, which cuts the replay
-    // off from its base state.
-    const head = this.forkChoice.getHead();
-    if (this.regen.getClosestHeadState(head) === null) {
-      this.regen.updateHeadState(head, await this.regen.getState(head.stateRoot, RegenCaller.restoreForkChoice));
-    }
+    await this.regen.init(this.restoredStateKeys);
     await this.archiveStore.init();
     const finalized = this.forkChoice.getFinalizedCheckpoint();
     if (finalized.epoch > this.finalizedEpochBeforeInit) {
@@ -751,7 +742,14 @@ export class BeaconChain implements IBeaconChain {
       this.emitter.emit(ChainEvent.forkChoiceFinalized, finalized);
     }
     await this.loadFromDisk();
+    this.isInitialized = true;
     if (this.isForkChoiceRestored) {
+      // Catch up with the skipped ticks, so that no block of those slots fails as a future block. Not into a new epoch,
+      // which can move the head.
+      const {currentSlot} = this.clock;
+      if (computeEpochAtSlot(currentSlot) === computeEpochAtSlot(this.forkChoice.getTime())) {
+        advanceRestoredForkChoice(this.forkChoice, currentSlot);
+      }
       // Point the EL at the restored head right away instead of waiting for the next imported block. Last, since an
       // INVALID verdict can move the head to a block without a cached state, and loadFromDisk() and Network.init() need
       // the head state.
@@ -877,15 +875,25 @@ export class BeaconChain implements IBeaconChain {
     if (!(this.forkChoice instanceof ForkChoice)) return null;
     if (this.hotDbWritePoisoned) {
       this.metrics?.forkChoiceSnapshot.writeErrors.inc({reason});
-      this.logger.warn("Not persisting fork choice after a failed hot DB write", {reason});
+      this.logger.warn("Not persisting fork choice, hot DB writes failed or did not finish in time", {reason});
       return null;
     }
-    if (!this.isForkChoiceProven()) {
-      this.logger.info("Not persisting unproven fork choice", {
+    // A faulty node can extend a bad branch on its own but not finalize it. Without new votes that advance finality the
+    // next start is from the finalized state, instead of restoring the same fault over and over.
+    const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
+    if (this.restoredFinalizedEpoch !== null && finalizedEpoch <= this.restoredFinalizedEpoch) {
+      this.logger.info("Not persisting fork choice, a restart before finality advances is from the finalized state", {
         reason,
-        finalizedEpoch: this.forkChoice.getFinalizedCheckpoint().epoch,
+        finalizedEpoch,
         restoredFinalizedEpoch: this.restoredFinalizedEpoch,
-        executionStatus: this.forkChoice.getHead().executionStatus,
+      });
+      return null;
+    }
+    const {executionStatus} = this.forkChoice.getHead();
+    if (executionStatus !== ExecutionStatus.Valid && executionStatus !== ExecutionStatus.PreMerge) {
+      this.logger.info("Not persisting fork choice, its head is not validated by the execution engine", {
+        reason,
+        executionStatus,
       });
       return null;
     }
@@ -903,22 +911,6 @@ export class BeaconChain implements IBeaconChain {
       this.logger.error("Error persisting fork choice", {reason}, e as Error);
       return null;
     }
-  }
-
-  /**
-   * Whether the execution engine validated the head and, after a restore, new votes advanced finality. A faulty node can
-   * extend a bad branch on its own but not finalize it, so the next start is from the finalized state instead of
-   * restoring the same fault over and over.
-   */
-  private isForkChoiceProven(): boolean {
-    if (
-      this.restoredFinalizedEpoch !== null &&
-      this.forkChoice.getFinalizedCheckpoint().epoch <= this.restoredFinalizedEpoch
-    ) {
-      return false;
-    }
-    const {executionStatus} = this.forkChoice.getHead();
-    return executionStatus === ExecutionStatus.Valid || executionStatus === ExecutionStatus.PreMerge;
   }
 
   async drainUnfinalizedWrites(): Promise<boolean> {
@@ -1109,8 +1101,10 @@ export class BeaconChain implements IBeaconChain {
 
     // TODO GLOAS: Need to revisit the design of this api. Currently we just retrieve FULL state of the checkpoint for backwards compatibility.
     // because pre-gloas we always store FULL checkpoint state.
-    const persistedKey = checkpointToDatastoreKey(checkpoint);
-    return this.cpStateDatastore.read(persistedKey);
+    const persistedKey = (await this.cpStateDatastore.readKeys()).find((key) =>
+      ssz.phase0.Checkpoint.equals(datastoreKeyToCheckpoint(key), checkpoint)
+    );
+    return persistedKey ? this.cpStateDatastore.read(persistedKey) : null;
   }
 
   getStateByCheckpoint(
@@ -2219,6 +2213,8 @@ export class BeaconChain implements IBeaconChain {
 
   private onClockSlot(slot: Slot): void {
     this.logger.verbose("Clock slot", {slot});
+    // A new epoch can move a restored head to a block whose state is not available, which fails the node start
+    if (this.isForkChoiceRestored && !this.isInitialized) return;
 
     const prevHead = this.forkChoice.getHead();
     try {

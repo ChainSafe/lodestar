@@ -1,5 +1,7 @@
-import {mkdir, open, rename, rm} from "node:fs/promises";
+import {mkdir, open, readdir, rename, rm} from "node:fs/promises";
 import path from "node:path";
+
+const PART_FILE_INFIX = ".part-";
 
 const pendingDirectorySyncs = new Map<string, string[]>();
 
@@ -10,7 +12,7 @@ const pendingDirectorySyncs = new Map<string, string[]>();
  */
 export async function atomicWrite(targetPath: string, data: Uint8Array): Promise<void> {
   const dir = path.dirname(targetPath);
-  const partPath = `${targetPath}.part-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const partPath = `${targetPath}${PART_FILE_INFIX}${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   await mkdirDurable(dir);
 
   try {
@@ -29,6 +31,13 @@ export async function atomicWrite(targetPath: string, data: Uint8Array): Promise
   } catch (e) {
     await rm(partPath, {force: true}).catch(() => {});
     throw e;
+  }
+}
+
+/** Remove the temp files that a crash during `atomicWrite()` left in `dir`. No write to `dir` may be running. */
+export async function removePartFiles(dir: string): Promise<void> {
+  for (const name of await readdir(dir)) {
+    if (name.includes(PART_FILE_INFIX)) await rm(path.join(dir, name), {force: true});
   }
 }
 

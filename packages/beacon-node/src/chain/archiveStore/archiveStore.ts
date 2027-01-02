@@ -313,8 +313,7 @@ export class ArchiveStore {
         this.db,
         this.logger,
         orphans,
-        finalized,
-        this.chain.clock.currentEpoch,
+        {currentEpoch: this.chain.clock.currentEpoch, finalizedEpoch, finalizedRoot: finalized.rootHex},
         this.chain.opts.persistOrphanedBlocks,
         this.chain.opts.persistOrphanedBlocksDir
       );

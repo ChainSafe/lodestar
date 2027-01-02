@@ -254,6 +254,16 @@ export class ForkChoice implements IForkChoice {
   captureSnapshot(): ForkChoiceSnapshot {
     const {justified, unrealizedJustified} = this.fcStore;
     const justifiedBalances = justified.balances.slice();
+    const {nodes, ptcVotes, snapshotIndices} = this.protoArray.toSnapshot();
+    const voteNextIndices = Uint32Array.from(this.voteNextIndices);
+    const voteNextSlots = Uint32Array.from(this.voteNextSlots);
+    for (let i = 0; i < voteNextIndices.length; i++) {
+      if (voteNextIndices[i] === NULL_VOTE_INDEX) continue;
+      const nodeIndex = snapshotIndices[voteNextIndices[i]];
+      voteNextIndices[i] = nodeIndex ?? NULL_VOTE_INDEX;
+      // So that the same vote counts again if its block is imported again
+      if (nodeIndex === undefined) voteNextSlots[i] = INIT_VOTE_SLOT;
+    }
     return {
       currentSlot: this.fcStore.currentSlot,
       justified: {checkpoint: justified.checkpoint, balances: justifiedBalances},
@@ -268,9 +278,10 @@ export class ForkChoice implements IForkChoice {
       finalizedBlockDependentRoots: this.fcStore.finalizedBlockDependentRoots,
       unrealizedFinalized: this.fcStore.unrealizedFinalizedCheckpoint,
       equivocatingIndices: Array.from(this.fcStore.equivocatingIndices),
-      ...this.protoArray.toSnapshot(),
-      voteNextIndices: Uint32Array.from(this.voteNextIndices),
-      voteNextSlots: Uint32Array.from(this.voteNextSlots),
+      nodes,
+      ptcVotes,
+      voteNextIndices,
+      voteNextSlots,
     };
   }
 

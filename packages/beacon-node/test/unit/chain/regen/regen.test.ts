@@ -205,7 +205,7 @@ describe("regen", () => {
         validatorMonitor: null,
       } as unknown as RegenModules);
 
-      expect(await regen.getState(stateRoot, RegenCaller.restoreForkChoice)).toBe(postState);
+      expect(await regen.getState(stateRoot, RegenCaller.onForkChoiceFinalized)).toBe(postState);
       expect(getByRoot).toHaveBeenCalledWith(fromHex(blockRoot));
       expect(stateTransition.mock.calls[0][0]).toMatchObject({block: archivedBlock});
     });

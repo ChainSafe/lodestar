@@ -17,7 +17,7 @@ describe("QueuedStateRegenerator", () => {
       logger: testLogger(),
       signal: new AbortController().signal,
     } as unknown as ConstructorParameters<typeof QueuedStateRegenerator>[0]);
-    const persisted = [{epoch: 5, rootHex: "0x01"}];
+    const persisted = [Uint8Array.of(5)];
 
     await regen.init(persisted);
 

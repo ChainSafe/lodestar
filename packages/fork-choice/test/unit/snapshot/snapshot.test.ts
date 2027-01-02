@@ -121,7 +121,7 @@ describe("fork choice snapshot", () => {
     expect(dWeight).toBe(BigInt(5 * BALANCE_INCREMENT) * 1_000_000_000n);
   });
 
-  it("lets the execution engine judge every block again", () => {
+  it("leaves out invalid blocks and lets the execution engine judge the others again", () => {
     const protoArray = ProtoArray.initialize(
       toProtoBlock(0, toHex(Buffer.alloc(32)), false, {executionPayloadBlockHash: payloadHash(0)}),
       0
@@ -150,26 +150,24 @@ describe("fork choice snapshot", () => {
     const original = new ForkChoice(gloasConfig, store, protoArray, VALIDATOR_COUNT, null);
     original.onAttestation(vote(2, cRoot, [0, 1]), "0xc");
     original.onAttestation(vote(3, dRoot, [2, 3, 4]), "0xd");
-    const invalidateD = (forkChoice: ForkChoice) =>
-      forkChoice.validateLatestHash({
+    expect(
+      original.validateLatestHash({
         executionStatus: ExecutionStatus.Invalid,
         latestValidExecHash: payloadHash(1),
         invalidateFromBlockRoot: dRoot,
         invalidateFromBlockHash: payloadHash(3),
         judged: LVHInvalidJudged.FromBlock,
-      });
-    expect(invalidateD(original)).toEqual({applied: true});
+      })
+    ).toEqual({applied: true});
     original.updateHead();
     expect(original.getHead().blockRoot).toBe(cRoot);
 
     const restored = restore(encodeForkChoiceSnapshot(original.captureSnapshot()));
 
     const head = restored.getHead();
-    expect([head.blockRoot, head.executionStatus]).toEqual([dRoot, ExecutionStatus.Syncing]);
-    // The same verdict moves the head away again
-    expect(invalidateD(restored)).toEqual({applied: true});
-    restored.updateHead();
-    expect(restored.getHead().blockRoot).toBe(cRoot);
+    expect([head.blockRoot, head.executionStatus]).toEqual([cRoot, ExecutionStatus.Syncing]);
+    expect(restored.hasBlockHexUnsafe(dRoot)).toBe(false);
+
     // C was Valid before, an engine that no longer agrees can invalidate it
     expect(
       restored.validateLatestHash({
@@ -180,8 +178,39 @@ describe("fork choice snapshot", () => {
         judged: LVHInvalidJudged.FromBlock,
       })
     ).toEqual({applied: true});
-    restored.updateHead();
-    expect(restored.getHead().blockRoot).toBe(bRoot);
+  });
+
+  it("leaves out an invalid Gloas payload and its descendants, but not its block", () => {
+    // Restored once, so that B's payload is Syncing and can be invalidated
+    const original = restore(encodeForkChoiceSnapshot(build().captureSnapshot()));
+    expect(
+      original.validateLatestHash({
+        executionStatus: ExecutionStatus.Invalid,
+        latestValidExecHash: payloadHash(0),
+        invalidateFromBlockRoot: bRoot,
+        invalidateFromBlockHash: payloadHash(1),
+        judged: LVHInvalidJudged.FromBlock,
+      })
+    ).toEqual({applied: true});
+
+    const snapshot = original.captureSnapshot();
+    const restored = restore(encodeForkChoiceSnapshot(snapshot));
+
+    expect(restored.getAllNodes().map((n) => [n.blockRoot, n.payloadStatus, n.parent])).toEqual([
+      [jRoot, PayloadStatus.FULL, undefined],
+      [bRoot, PayloadStatus.PENDING, 0],
+      [bRoot, PayloadStatus.EMPTY, 1],
+      [dRoot, PayloadStatus.PENDING, 2],
+      [dRoot, PayloadStatus.EMPTY, 3],
+    ]);
+    expect(restored.getHead().blockRoot).toBe(dRoot);
+    // The votes for C are gone, the ones for D moved with its node
+    expect(Array.from(snapshot.voteNextIndices.subarray(0, 9))).toEqual([
+      ...Array(4).fill(NULL_VOTE_INDEX),
+      ...Array(5).fill(3),
+    ]);
+    expect(Array.from(snapshot.voteNextSlots.subarray(0, 9))).toEqual([...Array(4).fill(0), ...Array(5).fill(3)]);
+    expect(restored.getPTCVotes(bRoot)).toEqual(original.getPTCVotes(bRoot));
   });
 
   it("validates the restored head and its ancestors with one verdict", () => {

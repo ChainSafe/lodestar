@@ -1,6 +1,7 @@
 import {routes} from "@lodestar/api";
 import {IBeaconStateView} from "@lodestar/state-transition";
 import {Epoch, RootHex, phase0} from "@lodestar/types";
+import {DatastoreKey} from "./datastore/types.js";
 
 export type CheckpointHex = {epoch: Epoch; rootHex: RootHex};
 
@@ -57,7 +58,7 @@ export interface BlockStateCache {
  * ```
  */
 export interface CheckpointStateCache {
-  init?: (keep?: CheckpointHex[]) => Promise<void>;
+  init?: (keep?: DatastoreKey[]) => Promise<void>;
   getOrReload(cp: CheckpointHex): Promise<IBeaconStateView | null>;
   getStateOrBytes(cp: CheckpointHex): Promise<IBeaconStateView | Uint8Array | null>;
   get(cpOrKey: CheckpointHex | string): IBeaconStateView | null;

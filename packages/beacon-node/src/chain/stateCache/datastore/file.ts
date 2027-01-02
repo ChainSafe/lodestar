@@ -1,14 +1,15 @@
 import {stat} from "node:fs/promises";
 import path from "node:path";
-import {phase0, ssz} from "@lodestar/types";
+import {phase0} from "@lodestar/types";
 import {fromHex, toHex} from "@lodestar/utils";
-import {atomicWrite} from "../../../db/flatFileStore/atomicWrite.js";
+import {atomicWrite, removePartFiles} from "../../../db/flatFileStore/atomicWrite.js";
 import {ensureDir, readFile, readFileNames, removeFile} from "../../../util/file.js";
-import {getLatestSafeDatastoreKey} from "./db.js";
+import {CHECKPOINT_KEY_LENGTH, DATASTORE_KEY_LENGTH, getLatestSafeDatastoreKey, toDatastoreKey} from "./db.js";
 import {CPStateDatastore, DatastoreKey} from "./types.js";
 
 const CHECKPOINT_STATES_FOLDER = "checkpoint_states";
-const CHECKPOINT_FILE_NAME_LENGTH = 82;
+/** `0x` prefixed hex of a key */
+const CHECKPOINT_FILE_NAME_LENGTHS = [CHECKPOINT_KEY_LENGTH, DATASTORE_KEY_LENGTH].map((length) => 2 + 2 * length);
 
 /**
  * Implementation of CPStateDatastore using file system, this is beneficial for debugging.
@@ -25,33 +26,31 @@ export class FileCPStateDatastore implements CPStateDatastore {
   async init(): Promise<void> {
     try {
       await ensureDir(this.folderPath);
+      await removePartFiles(this.folderPath);
     } catch (_) {
       // do nothing
     }
-    // Left behind by a crash during a write
-    const partFileNames = (await readFileNames(this.folderPath)).filter((fileName) => fileName.includes(".part-"));
-    await Promise.all(partFileNames.map((fileName) => removeFile(path.join(this.folderPath, fileName))));
   }
 
-  async write(cpKey: phase0.Checkpoint, stateBytes: Uint8Array): Promise<DatastoreKey> {
-    const serializedCheckpoint = ssz.phase0.Checkpoint.serialize(cpKey);
-    const filePath = path.join(this.folderPath, toHex(serializedCheckpoint));
+  async write(cpKey: phase0.Checkpoint, stateRoot: Uint8Array, stateBytes: Uint8Array): Promise<DatastoreKey> {
+    const key = toDatastoreKey(cpKey, stateRoot);
+    const filePath = path.join(this.folderPath, toHex(key));
     const exists = await stat(filePath).then(
       () => true,
       () => false
     );
     // Atomic since the next run may reuse the file
     if (!exists) await atomicWrite(filePath, stateBytes);
-    return serializedCheckpoint;
+    return key;
   }
 
-  async remove(serializedCheckpoint: DatastoreKey): Promise<void> {
-    const filePath = path.join(this.folderPath, toHex(serializedCheckpoint));
+  async remove(key: DatastoreKey): Promise<void> {
+    const filePath = path.join(this.folderPath, toHex(key));
     await removeFile(filePath);
   }
 
-  async read(serializedCheckpoint: DatastoreKey): Promise<Uint8Array | null> {
-    const filePath = path.join(this.folderPath, toHex(serializedCheckpoint));
+  async read(key: DatastoreKey): Promise<Uint8Array | null> {
+    const filePath = path.join(this.folderPath, toHex(key));
     return readFile(filePath);
   }
 
@@ -65,7 +64,7 @@ export class FileCPStateDatastore implements CPStateDatastore {
   async readKeys(): Promise<DatastoreKey[]> {
     const fileNames = await readFileNames(this.folderPath);
     return fileNames
-      .filter((fileName) => fileName.startsWith("0x") && fileName.length === CHECKPOINT_FILE_NAME_LENGTH)
+      .filter((fileName) => fileName.startsWith("0x") && CHECKPOINT_FILE_NAME_LENGTHS.includes(fileName.length))
       .map((fileName) => fromHex(fileName));
   }
 }

@@ -69,6 +69,7 @@ describe("block archiver task", () => {
       envelope.message.payload.slotNumber = slot;
       return ssz.gloas.SignedExecutionPayloadEnvelope.serialize(envelope);
     };
+    const config = createChainForkConfig({...defaultConfig, FULU_FORK_EPOCH: 0, GLOAS_FORK_EPOCH: 0});
     // Canonical chain: 5 <- 6 (hot, write landed after its archive run) <- 7 (archived) <- finalized block.
     // 8 and 9 are orphans, 3 is above the finalized slot, 1 is known to fork choice.
     const hotBlocks = new Map([
@@ -110,18 +111,22 @@ describe("block archiver task", () => {
     const finalizedBlock = generateProtoBlock({slot: 32, parentRoot: toHexString(root(7))});
     const unknownHotEntries = {blocks: new Map(), payloadEnvelopes: new Map(), keptPayloadEnvelopes: new Set<string>()};
 
-    await sweepUnknownHotBlocks(defaultConfig, dbStub, forkChoiceStub, logger, finalizedBlock, unknownHotEntries);
+    await sweepUnknownHotBlocks(config, dbStub, forkChoiceStub, logger, finalizedBlock, unknownHotEntries);
 
     expect(dbStub.blockArchive.batchArchiveAndDeleteHot).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({slot: 18}), expect.objectContaining({slot: 20})])
     );
     expect(dbStub.block.batchDelete).toHaveBeenLastCalledWith([root(9), root(8)]);
-    expect(dbStub.executionPayloadEnvelope.batchDelete).toHaveBeenCalledWith([root(9)]);
+    expect(dbStub.executionPayloadEnvelope.batchDelete).toHaveBeenCalledWith([root(9), root(8)]);
+    expect(dbStub.dataColumns.deleteMany).toHaveBeenCalledWith([
+      {slot: 21, blockRoot: toHexString(root(9))},
+      {slot: 19, blockRoot: toHexString(root(8))},
+    ]);
 
     // The block above the finalized slot and the envelope kept for the canonical block are not read again
     vi.mocked(dbStub.block.getBinary).mockClear();
     vi.mocked(dbStub.executionPayloadEnvelope.getBinary).mockClear();
-    await sweepUnknownHotBlocks(defaultConfig, dbStub, forkChoiceStub, logger, finalizedBlock, unknownHotEntries);
+    await sweepUnknownHotBlocks(config, dbStub, forkChoiceStub, logger, finalizedBlock, unknownHotEntries);
     expect(dbStub.block.getBinary).not.toHaveBeenCalled();
     expect(dbStub.executionPayloadEnvelope.getBinary).not.toHaveBeenCalled();
   });
@@ -751,6 +756,6 @@ describe("block archiver task", () => {
 /** Archive, then delete orphans as the archive store does once fork choice is pruned */
 async function archiveBlocksAndDeleteOrphans(...args: Parameters<typeof archiveBlocks>): Promise<void> {
   const orphans = await archiveBlocks(...args);
-  const [config, db, , , logger, finalizedCheckpoint, currentEpoch] = args;
-  await deleteOrphanedBlocks(config, db, logger, orphans, finalizedCheckpoint, currentEpoch);
+  const [config, db, , , logger] = args;
+  await deleteOrphanedBlocks(config, db, logger, orphans, {});
 }
