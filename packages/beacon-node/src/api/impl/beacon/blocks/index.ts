@@ -56,6 +56,7 @@ import {
   ExecutionPayloadEnvelopeError,
   ExecutionPayloadEnvelopeErrorCode,
 } from "../../../../chain/errors/index.js";
+import {attesterSlashingsDisabledAtSlot} from "../../../../chain/opPools/utils.js";
 import {
   BlockType,
   ProduceFullBellatrix,
@@ -456,6 +457,14 @@ export function getBeaconBlockApi(
 
     if (isForkPostGloas(fork)) {
       throw new ApiError(400, `Blinded blocks are not available for post-gloas fork=${fork}`);
+    }
+
+    if (
+      chain.opts.rejectAttesterSlashings !== false &&
+      attesterSlashingsDisabledAtSlot(config, slot) &&
+      signedBlindedBlock.message.body.attesterSlashings.length > 0
+    ) {
+      throw new ApiError(400, `Attester slashings are disabled at slot=${slot}`);
     }
 
     // Either the payload/blobs are cached from i) engine locally or ii) they are from the builder
