@@ -43,7 +43,7 @@ import {defaultChainOptions} from "../../../src/chain/options.js";
 import {SeenBlockProposers} from "../../../src/chain/seenCache/seenBlockProposers.js";
 import {SeenBlockInput} from "../../../src/chain/seenCache/seenGossipBlockInput.js";
 import {validateGloasBlockDataColumnSidecars} from "../../../src/chain/validation/dataColumnSidecar.js";
-import {validateGossipExecutionPayloadEnvelope} from "../../../src/chain/validation/executionPayloadEnvelope.js";
+import {validateSyncExecutionPayloadEnvelope} from "../../../src/chain/validation/executionPayloadEnvelope.js";
 import {ExecutionPayloadStatus} from "../../../src/execution/index.js";
 import {INetwork, NetworkEvent, NetworkEventBus, PeerAction} from "../../../src/network/index.js";
 import {PeerSyncMeta} from "../../../src/network/peers/peersData.js";
@@ -71,7 +71,7 @@ for (let i = 0; i < 2; i++) {
 }
 
 vi.mock("../../../src/chain/validation/executionPayloadEnvelope.js", () => ({
-  validateGossipExecutionPayloadEnvelope: vi.fn().mockResolvedValue(undefined),
+  validateSyncExecutionPayloadEnvelope: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../../../src/chain/validation/dataColumnSidecar.js", async (importActual) => {
@@ -2445,7 +2445,7 @@ describe("UnknownBlockSync", () => {
 
     beforeEach(() => {
       vi.useFakeTimers({shouldAdvanceTime: true});
-      vi.mocked(validateGossipExecutionPayloadEnvelope).mockReset().mockResolvedValue(undefined);
+      vi.mocked(validateSyncExecutionPayloadEnvelope).mockReset().mockResolvedValue(undefined);
       vi.mocked(validateGloasBlockDataColumnSidecars).mockReset().mockResolvedValue(undefined);
     });
 
@@ -2500,7 +2500,7 @@ describe("UnknownBlockSync", () => {
       expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledWith(peer, [blockRoot]);
       expect(sendDataColumnSidecarsByRoot).toHaveBeenCalledTimes(1);
       expect(sendDataColumnSidecarsByRoot).toHaveBeenCalledWith(peer, [{blockRoot, columns: [0]}]);
-      expect(validateGossipExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+      expect(validateSyncExecutionPayloadEnvelope).toHaveBeenCalledOnce();
       expect(validateGloasBlockDataColumnSidecars).toHaveBeenCalledOnce();
       expect(processExecutionPayload).toHaveBeenCalledTimes(1);
       expect(processExecutionPayload).toHaveBeenCalledWith(payloadInput);
@@ -2519,7 +2519,7 @@ describe("UnknownBlockSync", () => {
       const invalidEnvelope = ssz.gloas.SignedExecutionPayloadEnvelope.clone(envelope);
       invalidEnvelope.signature = Buffer.alloc(96, 0xff);
 
-      vi.mocked(validateGossipExecutionPayloadEnvelope).mockImplementation(async (_chain, signedEnvelope) => {
+      vi.mocked(validateSyncExecutionPayloadEnvelope).mockImplementation(async (_chain, signedEnvelope) => {
         if (signedEnvelope === invalidEnvelope) {
           throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
             code: ExecutionPayloadEnvelopeErrorCode.INVALID_SIGNATURE,
@@ -2665,7 +2665,7 @@ describe("UnknownBlockSync", () => {
           const invalidEnvelope = ssz.gloas.SignedExecutionPayloadEnvelope.clone(envelope);
           if (wrongField === "slot") invalidEnvelope.message.payload.slotNumber = 2;
           if (wrongField === "blockHash") invalidEnvelope.message.payload.blockHash = Buffer.alloc(32, 0xaa);
-          vi.mocked(validateGossipExecutionPayloadEnvelope).mockImplementation(async (_chain, signedEnvelope) => {
+          vi.mocked(validateSyncExecutionPayloadEnvelope).mockImplementation(async (_chain, signedEnvelope) => {
             if (signedEnvelope === invalidEnvelope) {
               throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
                 code,
@@ -2711,8 +2711,8 @@ describe("UnknownBlockSync", () => {
           sampledColumns: [],
           slot: 1,
         });
-        // Every copy fails once the block is finalized
-        vi.mocked(validateGossipExecutionPayloadEnvelope).mockRejectedValue(
+        // Every copy fails once a later block is finalized
+        vi.mocked(validateSyncExecutionPayloadEnvelope).mockRejectedValue(
           new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
             code: ExecutionPayloadEnvelopeErrorCode.BELONG_TO_FINALIZED_BLOCK,
             envelopeSlot: 1,
@@ -2736,7 +2736,7 @@ describe("UnknownBlockSync", () => {
         });
         await sleep(50);
 
-        expect(validateGossipExecutionPayloadEnvelope).toHaveBeenCalled();
+        expect(validateSyncExecutionPayloadEnvelope).toHaveBeenCalled();
         expect(reportPeer).not.toHaveBeenCalled();
       });
 
@@ -2751,7 +2751,7 @@ describe("UnknownBlockSync", () => {
         const invalidEnvelope = ssz.gloas.SignedExecutionPayloadEnvelope.clone(envelope);
         invalidEnvelope.message.payload.blockHash = Buffer.alloc(32, 0xaa);
         // The first validation fails for a reason that keeps the envelope, the second one finds the mismatch
-        vi.mocked(validateGossipExecutionPayloadEnvelope)
+        vi.mocked(validateSyncExecutionPayloadEnvelope)
           .mockRejectedValueOnce(new Error("state regen failed"))
           .mockRejectedValueOnce(
             new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
@@ -2783,7 +2783,7 @@ describe("UnknownBlockSync", () => {
         await sleep(50);
 
         expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenNthCalledWith(1, envelopePeer, expect.anything());
-        expect(validateGossipExecutionPayloadEnvelope).toHaveBeenCalledTimes(2);
+        expect(validateSyncExecutionPayloadEnvelope).toHaveBeenCalledTimes(2);
         expect(reportPeer).toHaveBeenCalledOnce();
         expect(reportPeer).toHaveBeenCalledWith(
           envelopePeer,
@@ -2881,7 +2881,7 @@ describe("UnknownBlockSync", () => {
           const invalidEnvelope = ssz.gloas.SignedExecutionPayloadEnvelope.clone(envelope);
           if (wrongField === "slot") invalidEnvelope.message.payload.slotNumber = 2;
           if (wrongField === "blockHash") invalidEnvelope.message.payload.blockHash = Buffer.alloc(32, 0xaa);
-          vi.mocked(validateGossipExecutionPayloadEnvelope).mockImplementation(async (_chain, signedEnvelope) => {
+          vi.mocked(validateSyncExecutionPayloadEnvelope).mockImplementation(async (_chain, signedEnvelope) => {
             if (signedEnvelope === invalidEnvelope) {
               throw new ExecutionPayloadEnvelopeError(GossipAction.REJECT, {
                 code,
@@ -3670,7 +3670,7 @@ describe("UnknownBlockSync", () => {
       expect(sendBeaconBlocksByRoot).toHaveBeenCalledTimes(1);
       expect(sendBeaconBlocksByRoot).toHaveBeenCalledWith(peer, [blockRoot]);
       expect(processBlock).toHaveBeenCalledTimes(1);
-      expect(validateGossipExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+      expect(validateSyncExecutionPayloadEnvelope).toHaveBeenCalledOnce();
       expect(processExecutionPayload).toHaveBeenCalledWith(payloadInput);
     });
 
@@ -3735,7 +3735,7 @@ describe("UnknownBlockSync", () => {
 
       // Reproduce BLOCK_ROOT_UNKNOWN: validation rejects while the block is absent from fork choice. The fix must
       // not call it until the block is imported.
-      vi.mocked(validateGossipExecutionPayloadEnvelope).mockImplementation(async () => {
+      vi.mocked(validateSyncExecutionPayloadEnvelope).mockImplementation(async () => {
         if (!blockImported) {
           throw new Error("EXECUTION_PAYLOAD_ENVELOPE_ERROR_BLOCK_ROOT_UNKNOWN");
         }
@@ -3815,7 +3815,7 @@ describe("UnknownBlockSync", () => {
       expect(processBlock).toHaveBeenCalledTimes(1);
       // Validation runs exactly once: the first reconcile pass seeds the envelope into payloadInput, so any
       // racing scheduler pass sees hasPayloadEnvelope() and skips revalidation.
-      expect(validateGossipExecutionPayloadEnvelope).toHaveBeenCalledOnce();
+      expect(validateSyncExecutionPayloadEnvelope).toHaveBeenCalledOnce();
       // Two racing scheduler passes may both reach processPayload, but every call carries the SAME payloadInput
       // object; chain.processExecutionPayload (via processPayloadEnvelopeJob's WeakMap) dedups them into one
       // real import. This mock bypasses that dedup, so assert on object identity rather than an exact count.
@@ -4037,7 +4037,7 @@ describe("UnknownBlockSync", () => {
 
       expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledTimes(1);
       expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledWith(peer, [blockRoot]);
-      expect(validateGossipExecutionPayloadEnvelope).not.toHaveBeenCalled();
+      expect(validateSyncExecutionPayloadEnvelope).not.toHaveBeenCalled();
       expect(processExecutionPayload).not.toHaveBeenCalled();
     });
 
@@ -4201,7 +4201,7 @@ describe("UnknownBlockSync", () => {
           });
           await vi.advanceTimersByTimeAsync(0);
           expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledOnce();
-          expect(validateGossipExecutionPayloadEnvelope).not.toHaveBeenCalled();
+          expect(validateSyncExecutionPayloadEnvelope).not.toHaveBeenCalled();
 
           vi.mocked(chain.forkChoice.hasBlockHex).mockReturnValue(true);
           vi.mocked(chain.seenPayloadEnvelopeInputCache.get).mockReturnValue(payloadInput);
@@ -4209,13 +4209,13 @@ describe("UnknownBlockSync", () => {
           if (stage === "reload") {
             vi.mocked(chain.seenPayloadEnvelopeInputCache.getOrReload).mockReturnValueOnce(reload.promise);
           } else {
-            vi.mocked(validateGossipExecutionPayloadEnvelope).mockReturnValueOnce(validation.promise);
+            vi.mocked(validateSyncExecutionPayloadEnvelope).mockReturnValueOnce(validation.promise);
           }
           const reloadCount = vi.mocked(chain.seenPayloadEnvelopeInputCache.getOrReload).mock.calls.length;
           emitter.emit(routes.events.EventType.block, {slot: 1, block: blockRootHex, executionOptimistic: false});
           await vi.advanceTimersByTimeAsync(0);
           expect(chain.seenPayloadEnvelopeInputCache.getOrReload).toHaveBeenCalledTimes(reloadCount + 1);
-          expect(validateGossipExecutionPayloadEnvelope).toHaveBeenCalledTimes(stage === "reload" ? 0 : 1);
+          expect(validateSyncExecutionPayloadEnvelope).toHaveBeenCalledTimes(stage === "reload" ? 0 : 1);
 
           emitter.emit(routes.events.EventType.block, {slot: 1, block: blockRootHex, executionOptimistic: false});
           await vi.advanceTimersByTimeAsync(0);
@@ -4260,14 +4260,14 @@ describe("UnknownBlockSync", () => {
         });
         await vi.advanceTimersByTimeAsync(0);
         expect(sendExecutionPayloadEnvelopesByRoot).toHaveBeenCalledOnce();
-        expect(validateGossipExecutionPayloadEnvelope).not.toHaveBeenCalled();
+        expect(validateSyncExecutionPayloadEnvelope).not.toHaveBeenCalled();
 
         vi.mocked(chain.forkChoice.hasBlockHex).mockReturnValue(true);
         vi.mocked(chain.seenPayloadEnvelopeInputCache.getOrReload).mockResolvedValue(payloadInput);
-        vi.mocked(validateGossipExecutionPayloadEnvelope).mockReturnValueOnce(validation.promise);
+        vi.mocked(validateSyncExecutionPayloadEnvelope).mockReturnValueOnce(validation.promise);
         emitter.emit(ChainEvent.incompletePayloadEnvelope, {payloadInput, peer, source: BlockInputSource.gossip});
         await vi.advanceTimersByTimeAsync(0);
-        expect(validateGossipExecutionPayloadEnvelope).toHaveBeenCalledExactlyOnceWith(chain, envelope);
+        expect(validateSyncExecutionPayloadEnvelope).toHaveBeenCalledExactlyOnceWith(chain, envelope);
         expect(payloadInput.hasPayloadEnvelope()).toBe(false);
         expect(chain.processExecutionPayload).not.toHaveBeenCalled();
 

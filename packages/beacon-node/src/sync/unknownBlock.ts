@@ -20,7 +20,7 @@ import {
 } from "../chain/errors/index.js";
 import {ChainEvent, ChainEventData, IBeaconChain} from "../chain/index.js";
 import {validateGloasBlockDataColumnSidecars} from "../chain/validation/dataColumnSidecar.js";
-import {validateGossipExecutionPayloadEnvelope} from "../chain/validation/executionPayloadEnvelope.js";
+import {validateSyncExecutionPayloadEnvelope} from "../chain/validation/executionPayloadEnvelope.js";
 import {Metrics} from "../metrics/index.js";
 import {INetwork, NetworkEvent, NetworkEventData, PeerAction, prettyPrintPeerIdStr} from "../network/index.js";
 import {PeerSyncMeta} from "../network/peers/peersData.js";
@@ -1559,7 +1559,7 @@ export class BlockInputSync {
 
     if (!payloadInput.hasPayloadEnvelope()) {
       const validationResult = await wrapError(
-        validateGossipExecutionPayloadEnvelope(this.chain, pendingPayload.envelope)
+        validateSyncExecutionPayloadEnvelope(this.chain, pendingPayload.envelope)
       );
       if (this.pendingPayloads.get(rootHex) !== pendingPayload) {
         return;
@@ -1900,7 +1900,7 @@ export class BlockInputSync {
         }
 
         if (!payloadInput.hasPayloadEnvelope()) {
-          await validateGossipExecutionPayloadEnvelope(this.chain, envelope);
+          await validateSyncExecutionPayloadEnvelope(this.chain, envelope);
         }
 
         let pendingPayload = this.toPendingPayloadInput(payloadInput, cacheItem, envelope);
@@ -1999,7 +1999,7 @@ export class BlockInputSync {
               case ExecutionPayloadEnvelopeErrorCode.ENVELOPE_ALREADY_KNOWN:
               case ExecutionPayloadEnvelopeErrorCode.PAYLOAD_ENVELOPE_INPUT_MISSING:
               case ExecutionPayloadEnvelopeErrorCode.UNKNOWN_BLOCK_STATE:
-              // Every copy fails once the block is finalized
+              // Every copy fails once a later block is finalized
               case ExecutionPayloadEnvelopeErrorCode.BELONG_TO_FINALIZED_BLOCK:
                 break;
               // The served copy is invalid, take the envelope from payloadInput or another peer on the next attempt
