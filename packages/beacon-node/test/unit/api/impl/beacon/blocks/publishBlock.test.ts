@@ -5,7 +5,7 @@ import {createBeaconConfig} from "@lodestar/config";
 import {config as configDef} from "@lodestar/config/default";
 import {ForkName} from "@lodestar/params";
 import {computeStartSlotAtEpoch} from "@lodestar/state-transition";
-import {fulu, ssz} from "@lodestar/types";
+import {SignedBlindedBeaconBlock, fulu, ssz} from "@lodestar/types";
 import {toRootHex} from "@lodestar/utils";
 import {getBeaconBlockApi} from "../../../../../../src/api/impl/beacon/blocks/index.js";
 import {defaultApiOptions} from "../../../../../../src/api/options.js";
@@ -425,5 +425,82 @@ describe("api - beacon - publishBlockV2", () => {
     const sentPeers = await metrics.register.getSingleMetricAsString("lodestar_data_column_sent_peers_per_subnet");
     expect(sentPeers).toContain(`lodestar_data_column_sent_peers_per_subnet_count ${columnCount - 1}`);
     expect(sentPeers).toContain(`lodestar_data_column_sent_peers_per_subnet_sum ${columnCount - 2}`);
+  });
+});
+
+describe("api - beacon - publishBlindedBlockV2", () => {
+  const ATTESTER_SLASHINGS_DISABLED_EPOCH = 1;
+  const config = createBeaconConfig(
+    {
+      ...configDef,
+      ALTAIR_FORK_EPOCH: 0,
+      BELLATRIX_FORK_EPOCH: 0,
+      CAPELLA_FORK_EPOCH: 0,
+      DENEB_FORK_EPOCH: 0,
+      ELECTRA_FORK_EPOCH: 0,
+      FULU_FORK_EPOCH: 0,
+      ATTESTER_SLASHINGS_DISABLED_EPOCH,
+    },
+    Buffer.alloc(32, 1)
+  );
+  let modules: ApiTestModules;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    modules = getApiTestModules({config});
+    Object.defineProperty(modules.chain, "blockProductionCache", {value: new Map()});
+    modules.chain.executionBuilder.submitBlindedBlockNoResponse = vi.fn().mockResolvedValue(undefined);
+    modules.chain.executionBuilder.submitBlindedBlock = vi.fn();
+  });
+
+  function createFuluBlindedBlock(slot: number, withAttesterSlashing: boolean): SignedBlindedBeaconBlock {
+    const signedBlindedBlock = ssz.fulu.SignedBlindedBeaconBlock.defaultValue();
+    signedBlindedBlock.message.slot = slot;
+    if (withAttesterSlashing) {
+      signedBlindedBlock.message.body.attesterSlashings = [ssz.fulu.AttesterSlashing.defaultValue()];
+    }
+    return signedBlindedBlock;
+  }
+
+  it("rejects a Fulu blinded block carrying an attester slashing once attester slashings are disabled", async () => {
+    const signedBlindedBlock = createFuluBlindedBlock(computeStartSlotAtEpoch(ATTESTER_SLASHINGS_DISABLED_EPOCH), true);
+    const api = getBeaconBlockApi(defaultApiOptions, modules);
+
+    const err = await api.publishBlindedBlockV2({signedBlindedBlock}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({statusCode: 400});
+    expect(modules.chain.executionBuilder.submitBlindedBlockNoResponse).not.toHaveBeenCalled();
+    expect(modules.chain.executionBuilder.submitBlindedBlock).not.toHaveBeenCalled();
+  });
+
+  it("submits a Fulu blinded block without attester slashings once attester slashings are disabled", async () => {
+    const signedBlindedBlock = createFuluBlindedBlock(
+      computeStartSlotAtEpoch(ATTESTER_SLASHINGS_DISABLED_EPOCH),
+      false
+    );
+    const api = getBeaconBlockApi(defaultApiOptions, modules);
+
+    await expect(api.publishBlindedBlockV2({signedBlindedBlock})).resolves.toBeUndefined();
+    expect(modules.chain.executionBuilder.submitBlindedBlockNoResponse).toHaveBeenCalledOnce();
+  });
+
+  it("submits a Fulu blinded block carrying an attester slashing before ATTESTER_SLASHINGS_DISABLED_EPOCH", async () => {
+    const signedBlindedBlock = createFuluBlindedBlock(
+      computeStartSlotAtEpoch(ATTESTER_SLASHINGS_DISABLED_EPOCH) - 1,
+      true
+    );
+    const api = getBeaconBlockApi(defaultApiOptions, modules);
+
+    await expect(api.publishBlindedBlockV2({signedBlindedBlock})).resolves.toBeUndefined();
+    expect(modules.chain.executionBuilder.submitBlindedBlockNoResponse).toHaveBeenCalledOnce();
+  });
+
+  it("submits a Fulu blinded block carrying an attester slashing when rejectAttesterSlashings is false", async () => {
+    modules.chain.opts.rejectAttesterSlashings = false;
+    const signedBlindedBlock = createFuluBlindedBlock(computeStartSlotAtEpoch(ATTESTER_SLASHINGS_DISABLED_EPOCH), true);
+    const api = getBeaconBlockApi(defaultApiOptions, modules);
+
+    await expect(api.publishBlindedBlockV2({signedBlindedBlock})).resolves.toBeUndefined();
+    expect(modules.chain.executionBuilder.submitBlindedBlockNoResponse).toHaveBeenCalledOnce();
   });
 });
