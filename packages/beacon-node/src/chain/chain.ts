@@ -167,7 +167,7 @@ import {SeenAttestationDatas} from "./seenCache/seenAttestationData.js";
 import {SeenBlockAttesters} from "./seenCache/seenBlockAttesters.js";
 import {SeenBlockInput} from "./seenCache/seenGossipBlockInput.js";
 import {ShufflingCache, ShufflingPromiseCancelReason} from "./shufflingCache.js";
-import {DbCPStateDatastore, datastoreKeyToCheckpoint} from "./stateCache/datastore/db.js";
+import {DbCPStateDatastore, datastoreKeyToCheckpoint, getLatestSafeDatastoreKey} from "./stateCache/datastore/db.js";
 import {FileCPStateDatastore} from "./stateCache/datastore/file.js";
 import {CPStateDatastore, DatastoreKey} from "./stateCache/datastore/types.js";
 import {FIFOBlockStateCache} from "./stateCache/fifoBlockStateCache.js";
@@ -528,6 +528,9 @@ export class BeaconChain implements IBeaconChain {
           {finalizedEpoch: restored.snapshot.finalized.epoch, headRoot: restored.head.blockRoot},
           e as Error
         );
+        const restoredStates = new Set([restored.headState, ...restored.checkpointStates.map(({state}) => state)]);
+        restoredStates.delete(anchorState);
+        for (const state of restoredStates) state.release();
         restored = null;
       }
     }
@@ -882,11 +885,14 @@ export class BeaconChain implements IBeaconChain {
     // next start is from the finalized state, instead of restoring the same fault over and over.
     const finalizedEpoch = this.forkChoice.getFinalizedCheckpoint().epoch;
     if (this.restoredFinalizedEpoch !== null && finalizedEpoch <= this.restoredFinalizedEpoch) {
-      this.logger.info("Not persisting fork choice, a restart before finality advances is from the finalized state", {
-        reason,
-        finalizedEpoch,
-        restoredFinalizedEpoch: this.restoredFinalizedEpoch,
-      });
+      this.logger.info(
+        "Not persisting fork choice, a restart before new votes advance finality is from the finalized state",
+        {
+          reason,
+          finalizedEpoch,
+          restoredFinalizedEpoch: this.restoredFinalizedEpoch,
+        }
+      );
       return null;
     }
     const {executionStatus} = this.forkChoice.getHead();
@@ -1094,17 +1100,25 @@ export class BeaconChain implements IBeaconChain {
       throw new Error("n-historical-state flag is not enabled");
     }
 
+    // Through regen, which checks a state kept from the last run against its state root
+    const readVerified = async (key: DatastoreKey): Promise<Uint8Array | null> => {
+      const {epoch, root} = datastoreKeyToCheckpoint(key);
+      const stateOrBytes = await this.regen.getCheckpointStateOrBytes({epoch, rootHex: toRootHex(root)});
+      return stateOrBytes === null || stateOrBytes instanceof Uint8Array ? stateOrBytes : stateOrBytes.serialize();
+    };
+    const persistedKeys = await this.cpStateDatastore.readKeys();
+
     if (checkpoint == null) {
       // return the last safe checkpoint state by default
-      return this.cpStateDatastore.readLatestSafe();
+      return getLatestSafeDatastoreKey(persistedKeys, readVerified);
     }
 
     // TODO GLOAS: Need to revisit the design of this api. Currently we just retrieve FULL state of the checkpoint for backwards compatibility.
     // because pre-gloas we always store FULL checkpoint state.
-    const persistedKey = (await this.cpStateDatastore.readKeys()).find((key) =>
+    const persistedKey = persistedKeys.find((key) =>
       ssz.phase0.Checkpoint.equals(datastoreKeyToCheckpoint(key), checkpoint)
     );
-    return persistedKey ? this.cpStateDatastore.read(persistedKey) : null;
+    return persistedKey ? readVerified(persistedKey) : null;
   }
 
   getStateByCheckpoint(

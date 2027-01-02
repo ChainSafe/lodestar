@@ -214,8 +214,8 @@ async function validateSnapshot(
     // Reads the whole block, and a Gloas block has up to 3 nodes
     if (!isInHotDb.has(node.blockRoot)) isInHotDb.set(node.blockRoot, await db.block.has(root));
     if (!isInHotDb.get(node.blockRoot)) {
-      // A crash between migrating newly finalized blocks to the archive and persisting the pruned fork choice leaves
-      // canonical nodes whose block and payload are only in the archive
+      // After a crash finality may have moved past the persisted fork choice, which leaves canonical nodes whose block
+      // and payload are only in the archive
       if ((await db.blockArchive.getSlotByRoot(root)) !== null) continue;
       throw new RestoreRejected(ForkChoiceRestoreResult.missingBlock, {slot: node.slot, root: node.blockRoot});
     }

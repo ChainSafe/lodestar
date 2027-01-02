@@ -268,7 +268,7 @@ describe("loadPersistedForkChoice", () => {
   });
 
   it("restores nodes whose blocks were migrated to the archive before the snapshot was replaced", async () => {
-    // A crash between archiving newly finalized blocks and persisting the pruned fork choice
+    // A crash after finality moved past the persisted fork choice
     const blockB = hotBlocks.get(rootB);
     hotBlocks.clear();
     db.blockArchive.getSlotByRoot = vi.fn(async (key: Uint8Array) => (toHex(key) === rootB ? finalizedSlot + 1 : null));

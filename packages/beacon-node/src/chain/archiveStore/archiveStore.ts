@@ -1,7 +1,7 @@
 import {CheckpointWithHex} from "@lodestar/fork-choice";
 import {LoggerNode} from "@lodestar/logger/node";
 import {SLOTS_PER_EPOCH} from "@lodestar/params";
-import {Slot} from "@lodestar/types";
+import {Epoch, Slot} from "@lodestar/types";
 import {Checkpoint} from "@lodestar/types/phase0";
 import {callFnWhenAwait} from "@lodestar/utils";
 import {IBeaconDb} from "../../db/index.js";
@@ -12,7 +12,7 @@ import {JobItemQueue, isQueueErrorAborted} from "../../util/queue/index.js";
 import {ChainEvent} from "../emitter.js";
 import {PersistForkChoiceReason} from "../forkChoice/persistForkChoice.js";
 import {IBeaconChain} from "../interface.js";
-import {PROCESS_FINALIZED_CHECKPOINT_QUEUE_LENGTH} from "./constants.js";
+import {CATCH_UP_PERSIST_FORK_CHOICE_EVERY_EPOCHS, PROCESS_FINALIZED_CHECKPOINT_QUEUE_LENGTH} from "./constants.js";
 import {HistoricalStateRegen} from "./historicalState/historicalStateRegen.js";
 import {ArchiveMode, ArchiveStoreOpts, StateArchiveStrategy} from "./interface.js";
 import {FrequencyStateArchiveStrategy} from "./strategies/frequencyStateArchiveStrategy.js";
@@ -54,6 +54,7 @@ export class ArchiveStore {
   private archiveDataEpochs?: number;
   // Finalized state writes are monotonic; reset on restart to include the newly persisted anchor.
   private statePruneFromSlot: Slot = 0;
+  private lastPersistForkChoiceEpoch: Epoch | null = null;
   private readonly statesArchiverStrategy: StateArchiveStrategy;
   private readonly chain: IBeaconChain;
   private readonly db: IBeaconDb;
@@ -302,10 +303,20 @@ export class ArchiveStore {
       const prunedBlocks = this.chain.forkChoice.prune(finalized.rootHex);
       timer?.({source: ArchiveStoreTask.ForkchoicePrune});
 
-      // Before deleting orphans, since a persisted fork choice that references a deleted block can not be restored
-      timer = this.metrics?.processFinalizedCheckpoint.durationByTask.startTimer();
-      await this.chain.persistForkChoice(PersistForkChoiceReason.finalized);
-      timer?.({source: ArchiveStoreTask.PersistForkChoice});
+      // Before deleting orphans, since a persisted fork choice that references a deleted block can not be restored. An
+      // older one without orphans still can until a newer state is archived, its blocks are in the archive.
+      if (
+        isNodeSynced ||
+        orphans.blocks.length > 0 ||
+        orphans.payloads.length > 0 ||
+        this.lastPersistForkChoiceEpoch === null ||
+        finalizedEpoch - this.lastPersistForkChoiceEpoch >= CATCH_UP_PERSIST_FORK_CHOICE_EVERY_EPOCHS
+      ) {
+        timer = this.metrics?.processFinalizedCheckpoint.durationByTask.startTimer();
+        this.lastPersistForkChoiceEpoch = finalizedEpoch;
+        await this.chain.persistForkChoice(PersistForkChoiceReason.finalized);
+        timer?.({source: ArchiveStoreTask.PersistForkChoice});
+      }
 
       timer = this.metrics?.processFinalizedCheckpoint.durationByTask.startTimer();
       await deleteOrphanedBlocks(

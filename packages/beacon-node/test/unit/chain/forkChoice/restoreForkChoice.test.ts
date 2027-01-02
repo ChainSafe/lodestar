@@ -1,5 +1,5 @@
 import {generateKeyPair} from "@libp2p/crypto/keys";
-import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {MockInstance, afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {BeaconConfig, createBeaconConfig} from "@lodestar/config";
 import {getConfig} from "@lodestar/config/test-utils";
 import {ExecutionStatus, ForkChoiceSnapshot, ProtoBlock} from "@lodestar/fork-choice";
@@ -18,7 +18,7 @@ import {
   getRandaoRevealSignatureSet,
 } from "@lodestar/state-transition";
 import {phase0, ssz} from "@lodestar/types";
-import {fromHex, toRootHex} from "@lodestar/utils";
+import {fromHex, toHex, toRootHex} from "@lodestar/utils";
 import {BlockInputPreData, BlockInputSource} from "../../../../src/chain/blocks/blockInput/index.js";
 import {RestoredForkChoice, loadPersistedForkChoice} from "../../../../src/chain/forkChoice/loadPersistedForkChoice.js";
 import {ForkChoiceSnapshotStore} from "../../../../src/chain/forkChoice/snapshotStore.js";
@@ -27,7 +27,11 @@ import {defaultChainOptions} from "../../../../src/chain/options.js";
 import {RegenCaller} from "../../../../src/chain/regen/interface.js";
 import {MAX_EPOCH_TO_PROCESS} from "../../../../src/chain/regen/regen.js";
 import {FileCPStateDatastore} from "../../../../src/chain/stateCache/datastore/file.js";
-import {datastoreKeyToCheckpoint} from "../../../../src/chain/stateCache/datastore/index.js";
+import {
+  DatastoreKey,
+  datastoreKeyToCheckpoint,
+  datastoreKeyToStateRoot,
+} from "../../../../src/chain/stateCache/datastore/index.js";
 import {DEFAULT_MAX_CP_STATE_EPOCHS_IN_MEMORY} from "../../../../src/chain/stateCache/persistentCheckpointsCache.js";
 import {BeaconDb} from "../../../../src/db/index.js";
 import {ExecutionEngineDisabled} from "../../../../src/execution/index.js";
@@ -102,7 +106,7 @@ describe("chain restored from a persisted fork choice", () => {
       duringInit,
     }: {
       editSnapshot?: (snapshot: ForkChoiceSnapshot) => void;
-      beforeStart?: (clock: ClockStopped) => void;
+      beforeStart?: (clock: ClockStopped, restored: RestoredForkChoice | null) => void;
       duringInit?: (clock: ClockStopped) => void;
     } = {}
   ): Promise<{chain: BeaconChain; roots: Map<number, string>; clock: ClockStopped}> {
@@ -120,7 +124,7 @@ describe("chain restored from a persisted fork choice", () => {
     const headSlot = slots.at(-1) ?? 0;
 
     const cpStateDatastore = new FileCPStateDatastore(dataDir);
-    const roots = new Map<number, string>();
+    const roots = new Map([[0, toRootHex(anchorState.computeAnchorCheckpoint().checkpoint.root)]]);
     const chain = await createChain(config, anchorState, clock);
     try {
       for (const slot of slots) {
@@ -166,7 +170,7 @@ describe("chain restored from a persisted fork choice", () => {
     expect(restored?.head.blockRoot).toBe(roots.get(headSlot));
     if (restored) editSnapshot?.(restored.snapshot);
 
-    beforeStart?.(clock);
+    beforeStart?.(clock, restored);
     const restarted = await createChain(config, anchorState, clock, restored);
     const initialized = restarted.init();
     duringInit?.(clock);
@@ -312,6 +316,58 @@ describe("chain restored from a persisted fork choice", () => {
     });
   });
 
+  describe("when the restored head is no longer the head", () => {
+    /** Add a child of the newest block, which takes over as head */
+    const addHead = ({nodes}: ForkChoiceSnapshot): void => {
+      const parent = nodes.length - 1;
+      const {slot, blockRoot} = nodes[parent];
+      nodes.push({
+        ...nodes[parent],
+        slot: slot + 1,
+        parent,
+        parentRoot: blockRoot,
+        blockRoot: toRootHex(Buffer.alloc(32, 0xf)),
+      });
+    };
+
+    it("releases the restored states", async () => {
+      const releases: MockInstance[] = [];
+      const {chain} = await restartAfter([1, SLOTS_PER_EPOCH + 1], {
+        editSnapshot: addHead,
+        beforeStart: (_, restored) => {
+          const states = restored ? [restored.headState, ...restored.checkpointStates.map(({state}) => state)] : [];
+          releases.push(...states.map((state) => vi.spyOn(state, "release")));
+        },
+      });
+      try {
+        expect(releases).toHaveLength(2);
+        for (const [i, release] of releases.entries()) {
+          expect(release, `state ${i} not released once`).toHaveBeenCalledOnce();
+        }
+        expect(chain.forkChoice.getHead().slot).toBe(0);
+      } finally {
+        await chain.close();
+      }
+    });
+
+    it("keeps the anchor state if it was the restored head state", async () => {
+      let releaseHeadState: MockInstance | undefined;
+      const {chain} = await restartAfter([], {
+        editSnapshot: addHead,
+        beforeStart: (_, restored) => {
+          if (restored) releaseHeadState = vi.spyOn(restored.headState, "release");
+        },
+      });
+      try {
+        expect(releaseHeadState).toBeDefined();
+        expect(releaseHeadState).not.toHaveBeenCalled();
+        expect(chain.forkChoice.getHead().slot).toBe(0);
+      } finally {
+        await chain.close();
+      }
+    });
+  });
+
   it("keeps the checkpoint states between finality and a head too far from it to replay", async () => {
     const headEpoch = MAX_EPOCH_TO_PROCESS + 5;
     const slots = Array.from({length: headEpoch}, (_, i) => computeStartSlotAtEpoch(i + 1));
@@ -332,6 +388,37 @@ describe("chain restored from a persisted fork choice", () => {
       const forkParentSlot = slots[MAX_EPOCH_TO_PROCESS];
       const preState = await getForkPreState(chain, roots, forkParentSlot);
       expect(preState.latestBlockHeader.slot).toBe(forkParentSlot);
+    } finally {
+      await chain.close();
+    }
+  });
+
+  it("does not serve a corrupt checkpoint state of the last run", async () => {
+    const headEpoch = MAX_EPOCH_TO_PROCESS + 5;
+    const slots = Array.from({length: headEpoch}, (_, i) => computeStartSlotAtEpoch(i + 1));
+    const {chain} = await restartAfter([...slots, computeStartSlotAtEpoch(headEpoch) + 1]);
+    try {
+      const datastore = new FileCPStateDatastore(dataDir);
+      const keys = (await datastore.readKeys()).sort(
+        (a, b) => datastoreKeyToCheckpoint(b).epoch - datastoreKeyToCheckpoint(a).epoch
+      );
+      const corrupt = async (key: DatastoreKey): Promise<Uint8Array> => {
+        const stateBytes = await datastore.read(key);
+        const stateRoot = datastoreKeyToStateRoot(key);
+        if (stateBytes === null || stateRoot === null) throw Error("No persisted state");
+        const corruptBytes = Uint8Array.from(stateBytes);
+        corruptBytes[0] ^= 1;
+        await datastore.remove(key);
+        await datastore.write(datastoreKeyToCheckpoint(key), stateRoot, corruptBytes);
+        return stateBytes;
+      };
+
+      // The newest one is the base of the replay, already verified and in memory
+      const newestBytes = await corrupt(keys[0]);
+      await corrupt(keys[1]);
+      const latestBytes = await chain.getPersistedCheckpointState();
+      expect(latestBytes && toHex(latestBytes) === toHex(newestBytes)).toBe(true);
+      expect(await chain.getPersistedCheckpointState(datastoreKeyToCheckpoint(keys[1]))).toBeNull();
     } finally {
       await chain.close();
     }

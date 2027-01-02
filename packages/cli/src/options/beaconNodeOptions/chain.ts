@@ -364,7 +364,7 @@ Will double processing times. Use only for debugging purposes.",
 
   "chain.ignorePersistedForkChoice": {
     description:
-      "Start from the finalized state and discard the fork choice persisted by the previous run instead of resuming from it. Use it to recover from a bad head, e.g. after an EL bug. Without this flag, a node that resumed still starts from the finalized state if it restarts again before finality has advanced, so restarts alternate between both while finality stalls",
+      "Start from the finalized state and discard the fork choice persisted by the previous run instead of resuming from it. Use it to recover from a bad head, e.g. after an EL bug. Without this flag, a node that resumed still starts from the finalized state if it restarts again before new votes advance finality past the resumed fork choice, so restarts alternate between both while finality stalls",
     type: "boolean",
     default: defaultOptions.chain.ignorePersistedForkChoice,
     group: "chain",
