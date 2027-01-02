@@ -40,6 +40,13 @@ describe("cmds / beacon / args handler", () => {
     expect(options.executionBuilder.userAgent).toBe(`Lodestar/${version}`);
   });
 
+  it("does not resume the persisted fork choice after a forced checkpoint sync", async () => {
+    const forced = await runBeaconHandlerInit({network: "dev", discv5: false, forceCheckpointSync: true});
+    expect(forced.options.chain.ignorePersistedForkChoice).toBe(true);
+    const {options} = await runBeaconHandlerInit({network: "dev", discv5: false});
+    expect(options.chain.ignorePersistedForkChoice).toBe(false);
+  });
+
   it.each(["mainnet", "hoodi", "dev"] as const)("keeps private mode on %s", async (network) => {
     const {options} = await runBeaconHandlerInit({network, discv5: false, private: true});
     expect(options.network.private).toBe(true);

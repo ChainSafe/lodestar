@@ -16,6 +16,8 @@ import {
   PayloadStatus,
   ProtoArray,
   ProtoBlock,
+  decodeForkChoiceSnapshot,
+  encodeForkChoiceSnapshot,
 } from "../../../src/index.js";
 import {getBlockRoot, getStateRoot} from "../../utils/index.js";
 
@@ -341,6 +343,19 @@ describe("Forkchoice", () => {
         });
         expect(getDependentRootAt(forkchoice, headSlot, EpochDifference.previous)).toBe(getBlockRoot(31));
         expect(getDependentRootAt(forkchoice, headSlot, EpochDifference.current)).toBe(getBlockRoot(63));
+      });
+
+      it("retains dependent roots below the finalized block across a snapshot", () => {
+        const forkchoice = initAnchorForkChoice({
+          blockRoot: anchorRoot,
+          previous: getBlockRoot(31),
+          current: getBlockRoot(63),
+        });
+        const snapshot = decodeForkChoiceSnapshot(encodeForkChoiceSnapshot(forkchoice.captureSnapshot()));
+        const store = ForkChoiceStore.fromSnapshot(snapshot, fcStore.justifiedBalancesGetter, fcStore.stateGetter);
+        const restored = ForkChoice.fromSnapshot(config, store, snapshot, null);
+        expect(getDependentRootAt(restored, headSlot, EpochDifference.previous)).toBe(getBlockRoot(31));
+        expect(getDependentRootAt(restored, headSlot, EpochDifference.current)).toBe(getBlockRoot(63));
       });
 
       it("throws without a record", () => {

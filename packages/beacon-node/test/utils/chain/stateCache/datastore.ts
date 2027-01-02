@@ -1,10 +1,10 @@
 import {fromHexString, toHexString} from "@chainsafe/ssz";
-import {CPStateDatastore, checkpointToDatastoreKey} from "../../../../src/chain/stateCache/datastore/index.js";
+import {CPStateDatastore, toDatastoreKey} from "../../../../src/chain/stateCache/datastore/index.js";
 
 export function getTestDatastore(fileApisBuffer: Map<string, Uint8Array>): CPStateDatastore {
   const datastore: CPStateDatastore = {
-    write: (cp, stateBytes) => {
-      const persistentKey = checkpointToDatastoreKey(cp);
+    write: (cp, stateRoot, stateBytes) => {
+      const persistentKey = toDatastoreKey(cp, stateRoot);
       const stringKey = toHexString(persistentKey);
       if (!fileApisBuffer.has(stringKey)) {
         fileApisBuffer.set(stringKey, stateBytes);

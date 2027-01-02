@@ -216,6 +216,11 @@ export async function beaconHandlerInit(args: BeaconArgs & GlobalArgs) {
 
   beaconNodeOptions.set({chain: {initialCustodyGroupCount: getInitialCustodyGroupCount(args, config, logger, enr)}});
 
+  if (args.forceCheckpointSync) {
+    // Used to leave a bad view behind, which the persisted fork choice would bring back
+    beaconNodeOptions.set({chain: {ignorePersistedForkChoice: true}});
+  }
+
   if (args.disableLightClientServer) {
     beaconNodeOptions.set({chain: {disableLightClientServer: true}});
   }

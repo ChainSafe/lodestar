@@ -58,3 +58,11 @@ export {
   isGloasBlock,
 } from "./protoArray/interface.js";
 export {ProtoArray} from "./protoArray/protoArray.js";
+export {
+  FORK_CHOICE_SNAPSHOT_VERSION,
+  ForkChoiceSnapshotError,
+  ForkChoiceSnapshotErrorCode,
+  decodeForkChoiceSnapshot,
+  encodeForkChoiceSnapshot,
+} from "./snapshot/codec.js";
+export type {ForkChoiceSnapshot} from "./snapshot/types.js";

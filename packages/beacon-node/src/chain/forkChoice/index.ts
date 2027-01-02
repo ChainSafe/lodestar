@@ -14,6 +14,7 @@ import {
   ProtoArray,
   ProtoBlock,
   ForkChoiceOpts as RawForkChoiceOpts,
+  UpdateHeadOpt,
 } from "@lodestar/fork-choice";
 import {ForkSeq, SLOTS_PER_EPOCH, SLOTS_PER_HISTORICAL_ROOT, ZERO_HASH_HEX, isForkPostGloas} from "@lodestar/params";
 import {
@@ -30,6 +31,7 @@ import {Logger, fromHex, toRootHex} from "@lodestar/utils";
 import {GENESIS_SLOT} from "../../constants/index.js";
 import {Metrics} from "../../metrics/index.js";
 import {ChainEvent, ChainEventEmitter} from "../emitter.js";
+import {RestoredForkChoice, advanceRestoredForkChoice} from "./loadPersistedForkChoice.js";
 
 export type ForkChoiceOpts = RawForkChoiceOpts & {
   /** Use the native (Zig) fork choice store instead of the proto-array */
@@ -104,6 +106,42 @@ export function initializeForkChoice(
         metrics,
         logger
       );
+}
+
+/**
+ * Initialize fork choice from a validated persisted snapshot, advanced to `currentSlot`. Checkpoint events of that
+ * advance are emitted before most listeners are attached, the chain emits the finalized checkpoint again once started.
+ * Throws if the head differs from the replayed one, e.g. after an epoch passed during the replay, since only the states
+ * of the replayed head chain are known to be available.
+ */
+export function initializeForkChoiceFromSnapshot(
+  config: ChainForkConfig,
+  emitter: ChainEventEmitter,
+  currentSlot: Slot,
+  restored: RestoredForkChoice,
+  opts: ForkChoiceOpts,
+  justifiedBalancesGetter: JustifiedBalancesGetter,
+  stateGetter: ForkChoiceStateGetter,
+  metrics: Metrics | null,
+  logger?: Logger
+): ForkChoice {
+  const store = ForkChoiceStore.fromSnapshot(restored.snapshot, justifiedBalancesGetter, stateGetter, {
+    onJustified: (cp) => emitter.emit(ChainEvent.forkChoiceJustified, cp),
+    onFinalized: (cp) => emitter.emit(ChainEvent.forkChoiceFinalized, cp),
+    onFastConfirmation: ({block, slot, currentSlot}) =>
+      emitter.emit(routes.events.EventType.fastConfirmation, {block, slot, currentSlot}),
+    onPtcQuorum: (data) => emitter.emit(ChainEvent.forkChoicePtcQuorum, data),
+  });
+  const forkChoice = ForkChoice.fromSnapshot(config, store, restored.snapshot, metrics, opts, logger);
+  advanceRestoredForkChoice(forkChoice, currentSlot);
+  const {head} = forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead});
+  if (head.blockRoot !== restored.head.blockRoot || head.stateRoot !== restored.head.stateRoot) {
+    throw Error(
+      `Restored fork choice head ${head.blockRoot} state ${head.stateRoot} differs from the replayed head ` +
+        `${restored.head.blockRoot} state ${restored.head.stateRoot}`
+    );
+  }
+  return forkChoice;
 }
 
 /**

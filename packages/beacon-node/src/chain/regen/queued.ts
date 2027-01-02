@@ -1,11 +1,12 @@
 import {routes} from "@lodestar/api";
 import {IForkChoice, ProtoBlock} from "@lodestar/fork-choice";
 import {ForkAll} from "@lodestar/params";
-import {IBeaconStateView, computeEpochAtSlot} from "@lodestar/state-transition";
+import {IBeaconStateView, computeEpochAtSlot, computeStartSlotAtEpoch} from "@lodestar/state-transition";
 import {BeaconBlock, Epoch, RootHex, Slot, phase0} from "@lodestar/types";
-import {Logger, toRootHex} from "@lodestar/utils";
+import {Logger, fromHex, toRootHex} from "@lodestar/utils";
 import {Metrics} from "../../metrics/index.js";
 import {JobItemQueue} from "../../util/queue/index.js";
+import {DatastoreKey} from "../stateCache/datastore/types.js";
 import {BlockStateCache, CheckpointHex, CheckpointStateCache} from "../stateCache/types.js";
 import {RegenError, RegenErrorCode} from "./errors.js";
 import {
@@ -58,9 +59,14 @@ export class QueuedStateRegenerator implements IStateRegenerator {
     this.logger = modules.logger;
   }
 
-  async init(): Promise<void> {
+  async init(persistedStateKeys?: DatastoreKey[]): Promise<void> {
     if (this.checkpointStateCache.init) {
-      return this.checkpointStateCache.init();
+      // Which persisted states are retained depends on the finalized epoch
+      this.checkpointStateCache.onCheckpoint(
+        this.forkChoice.getFinalizedCheckpoint().epoch,
+        this.forkChoice.getJustifiedCheckpoint().epoch
+      );
+      return this.checkpointStateCache.init(persistedStateKeys);
     }
   }
 
@@ -130,6 +136,21 @@ export class QueuedStateRegenerator implements IStateRegenerator {
    */
   getCheckpointStateSync(cp: CheckpointHex): IBeaconStateView | null {
     return this.checkpointStateCache.get(cp);
+  }
+
+  async regenCheckpointState(cp: CheckpointHex, rCaller: RegenCaller): Promise<IBeaconStateView> {
+    const block = this.forkChoice.getBlockHexDefaultStatus(cp.rootHex);
+    if (block === null) {
+      throw new RegenError({code: RegenErrorCode.BLOCK_NOT_IN_FORKCHOICE, blockRoot: cp.rootHex});
+    }
+    const state = await this.getBlockSlotState(
+      block,
+      computeStartSlotAtEpoch(cp.epoch),
+      {dontTransferCache: true},
+      rCaller
+    );
+    this.checkpointStateCache.add({epoch: cp.epoch, root: fromHex(cp.rootHex)}, state);
+    return state;
   }
 
   /**

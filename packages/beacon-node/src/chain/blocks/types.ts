@@ -22,6 +22,8 @@ export type ImportPayloadOpts = {
    * When false/undefined, both are verified during import.
    */
   validSignature?: boolean;
+  /** From RangeSync module */
+  fromRangeSync?: boolean;
 };
 
 export type ImportBlockOpts = {

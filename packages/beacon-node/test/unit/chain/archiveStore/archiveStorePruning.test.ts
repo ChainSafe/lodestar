@@ -29,10 +29,11 @@ describe("chain / archiveStore / state pruning progress", () => {
     ({db, close: closeDb} = await startIsolatedTmpBeaconDb(config, "lodestar-archive-store-pruning-"));
     chain = getMockedBeaconChain();
     chain.forkChoice.getHead.mockReturnValue(generateProtoBlock({slot: 0}));
+    chain.forkChoice.getFinalizedBlock = vi.fn().mockReturnValue(generateProtoBlock({slot: 0}));
     chain.forkChoice.prune = vi.fn().mockReturnValue([]);
     logger = testLogger();
     controller = new AbortController();
-    vi.spyOn(archiveBlocksModule, "archiveBlocks").mockResolvedValue();
+    vi.spyOn(archiveBlocksModule, "archiveBlocks").mockResolvedValue({blocks: [], payloads: []});
     vi.spyOn(FrequencyStateArchiveStrategy.prototype, "maybeArchiveState").mockResolvedValue();
     store = new ArchiveStore(
       {chain, db, logger, metrics: null},

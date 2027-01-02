@@ -8,24 +8,28 @@ import {
 } from "../../../util/sszBytes.js";
 import {CPStateDatastore, DatastoreKey} from "./types.js";
 
+/** Also the length of a whole key written by older versions, without the state root */
+export const CHECKPOINT_KEY_LENGTH = 40;
+export const DATASTORE_KEY_LENGTH = CHECKPOINT_KEY_LENGTH + 32;
+
 /**
  * Implementation of CPStateDatastore using db.
  */
 export class DbCPStateDatastore implements CPStateDatastore {
   constructor(private readonly db: IBeaconDb) {}
 
-  async write(cpKey: phase0.Checkpoint, stateBytes: Uint8Array): Promise<DatastoreKey> {
-    const serializedCheckpoint = checkpointToDatastoreKey(cpKey);
-    await this.db.checkpointState.putBinary(serializedCheckpoint, stateBytes);
-    return serializedCheckpoint;
+  async write(cpKey: phase0.Checkpoint, stateRoot: Uint8Array, stateBytes: Uint8Array): Promise<DatastoreKey> {
+    const key = toDatastoreKey(cpKey, stateRoot);
+    await this.db.checkpointState.putBinary(key, stateBytes);
+    return key;
   }
 
-  async remove(serializedCheckpoint: DatastoreKey): Promise<void> {
-    await this.db.checkpointState.delete(serializedCheckpoint);
+  async remove(key: DatastoreKey): Promise<void> {
+    await this.db.checkpointState.delete(key);
   }
 
-  async read(serializedCheckpoint: DatastoreKey): Promise<Uint8Array | null> {
-    return this.db.checkpointState.getBinary(serializedCheckpoint);
+  async read(key: DatastoreKey): Promise<Uint8Array | null> {
+    return this.db.checkpointState.getBinary(key);
   }
 
   async readLatestSafe(): Promise<Uint8Array | null> {
@@ -41,11 +45,18 @@ export class DbCPStateDatastore implements CPStateDatastore {
 }
 
 export function datastoreKeyToCheckpoint(key: DatastoreKey): phase0.Checkpoint {
-  return ssz.phase0.Checkpoint.deserialize(key);
+  return ssz.phase0.Checkpoint.deserialize(key.subarray(0, CHECKPOINT_KEY_LENGTH));
 }
 
-export function checkpointToDatastoreKey(cp: phase0.Checkpoint): DatastoreKey {
-  return ssz.phase0.Checkpoint.serialize(cp);
+export function datastoreKeyToStateRoot(key: DatastoreKey): Uint8Array | null {
+  return key.length === DATASTORE_KEY_LENGTH ? key.subarray(CHECKPOINT_KEY_LENGTH) : null;
+}
+
+export function toDatastoreKey(cp: phase0.Checkpoint, stateRoot: Uint8Array): DatastoreKey {
+  const key = new Uint8Array(DATASTORE_KEY_LENGTH);
+  key.set(ssz.phase0.Checkpoint.serialize(cp));
+  key.set(stateRoot, CHECKPOINT_KEY_LENGTH);
+  return key;
 }
 
 /**

@@ -72,6 +72,7 @@ describe.each([
       opts: {disableImportExecutionFcU: true},
       forkChoice,
       recomputeForkChoiceHead: () => forkChoice.updateAndGetHead({mode: UpdateHeadOpt.GetCanonicalHead}).head,
+      notifyHeadToExecutionEngine: BeaconChain.prototype.notifyHeadToExecutionEngine,
       unfinalizedBlockWrites: {waitForSpace: async () => {}, push: async () => {}},
       checkpointBalancesCache: {processState: () => {}},
       regen: {processState: () => {}},

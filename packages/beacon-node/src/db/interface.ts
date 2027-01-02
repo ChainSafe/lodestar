@@ -72,7 +72,7 @@ export interface IBeaconDb {
 
   compactLegacyDataColumns(prunedBeforeSlot: Slot, minSizeBytes?: number): Promise<void>;
 
-  pruneHotDb(): Promise<void>;
+  pruneHotDb(opts?: {keepBlobSidecars?: boolean}): Promise<void>;
 
   deleteDeprecatedEth1Data(): Promise<void>;
 

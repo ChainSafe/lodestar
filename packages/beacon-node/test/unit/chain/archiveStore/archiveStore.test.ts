@@ -5,6 +5,47 @@ import {ChainEvent, ChainEventEmitter} from "../../../../src/chain/emitter.js";
 import {nextEventLoop} from "../../../../src/util/eventLoop.js";
 
 describe("chain / archive / ArchiveStore", () => {
+  it("does not process finality before init", async () => {
+    const controller = new AbortController();
+    const logger = {
+      error: vi.fn(),
+    };
+    const emitter = new ChainEventEmitter();
+    const archiveStore = new ArchiveStore(
+      {
+        chain: {
+          bufferPool: {},
+          emitter,
+          regen: {},
+        },
+        db: {},
+        logger,
+        metrics: null,
+      } as never,
+      {
+        archiveMode: ArchiveMode.Frequency,
+        archiveStateEpochFrequency: 1,
+        anchorState: {finalizedCheckpoint: {epoch: 0, root: new Uint8Array(32)}},
+        dbName: "test",
+        dataColumnDir: "data_columns",
+      },
+      controller.signal
+    );
+    const push = vi.fn(async () => {});
+    (archiveStore as unknown as {jobQueue: {push(finalized: CheckpointWithHex): Promise<void>}}).jobQueue = {push};
+    const finalized: CheckpointWithHex = {epoch: 1, root: new Uint8Array(32), rootHex: "0x00"};
+
+    emitter.emit(ChainEvent.forkChoiceFinalized, finalized);
+    await nextEventLoop();
+    expect(push).not.toHaveBeenCalled();
+
+    await archiveStore.init();
+    emitter.emit(ChainEvent.forkChoiceFinalized, finalized);
+    await nextEventLoop();
+    expect(push).toHaveBeenCalledExactlyOnceWith(finalized);
+    controller.abort();
+  });
+
   it("does not throw through the finalized event when queueing fails synchronously", async () => {
     const controller = new AbortController();
     const logger = {
@@ -33,11 +74,11 @@ describe("chain / archive / ArchiveStore", () => {
     );
     const finalized: CheckpointWithHex = {epoch: 1, root: new Uint8Array(32), rootHex: "0x00"};
 
-    (archiveStore as unknown as {jobQueue: {push(finalized: CheckpointWithHex): Promise<void>}}).jobQueue = {
-      push: vi.fn(() => {
-        throw new Error("queueing failed");
-      }),
-    };
+    const push = vi.fn(() => {
+      throw new Error("queueing failed");
+    });
+    (archiveStore as unknown as {jobQueue: {push(finalized: CheckpointWithHex): Promise<void>}}).jobQueue = {push};
+    await archiveStore.init();
 
     expect(() => {
       emitter.emit(ChainEvent.forkChoiceFinalized, finalized);
@@ -49,6 +90,7 @@ describe("chain / archive / ArchiveStore", () => {
       {epoch: finalized.epoch, rootHex: finalized.rootHex},
       expect.any(Error)
     );
+    controller.abort();
   });
 
   it("init preserves earliestAvailableSlot despite older retained blocks", async () => {

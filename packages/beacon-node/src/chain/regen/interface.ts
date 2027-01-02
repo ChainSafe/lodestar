@@ -48,6 +48,8 @@ export interface IStateRegenerator extends IStateRegeneratorInternal {
   getPreStateSync(block: BeaconBlock<ForkAll>): IBeaconStateView | null;
   getCheckpointStateOrBytes(cp: CheckpointHex): Promise<IBeaconStateView | Uint8Array | null>;
   getCheckpointStateSync(cp: CheckpointHex): IBeaconStateView | null;
+  /** Regenerate a checkpoint state of a block known to fork choice and add it to the checkpoint state cache */
+  regenCheckpointState(cp: CheckpointHex, rCaller: RegenCaller): Promise<IBeaconStateView>;
   getClosestHeadState(head: ProtoBlock): IBeaconStateView | null;
   onCheckpoint(finalizedEpoch: Epoch, justifiedEpoch: Epoch, headStateRoot: RootHex): void;
   processState(blockRootHex: RootHex, postState: IBeaconStateView): void;

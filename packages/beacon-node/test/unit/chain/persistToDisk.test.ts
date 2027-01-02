@@ -19,10 +19,11 @@ describe("BeaconChain persistToDisk", () => {
   const config = getConfig(ForkName.phase0);
   const anchorSlot = 3 * SLOTS_PER_EPOCH;
   let db: BeaconDb;
+  let dataDir: string;
   let closeDb: () => Promise<void>;
 
   beforeEach(async () => {
-    ({db, close: closeDb} = await startIsolatedTmpBeaconDb(config, "lodestar-persist-to-disk-"));
+    ({db, dataDir, close: closeDb} = await startIsolatedTmpBeaconDb(config, "lodestar-persist-to-disk-"));
   });
 
   afterEach(async () => {
@@ -61,7 +62,7 @@ describe("BeaconChain persistToDisk", () => {
           config: beaconConfig,
           pubkeyCache,
           db,
-          dataDir: ".",
+          dataDir,
           dbName: ".",
           logger: testLogger(),
           processShutdownCallback: () => {},

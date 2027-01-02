@@ -119,7 +119,7 @@ describe("initBeaconState", () => {
     }
     if (opts.persistedCheckpoint) {
       const {checkpoint} = computeAnchorCheckpoint(config, opts.persistedCheckpoint.state);
-      await new DbCPStateDatastore(db).write(checkpoint, opts.persistedCheckpoint.bytes);
+      await new DbCPStateDatastore(db).write(checkpoint, Buffer.alloc(32), opts.persistedCheckpoint.bytes);
     }
     return db;
   }
