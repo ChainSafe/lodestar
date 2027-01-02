@@ -21,6 +21,7 @@ const std = @import("std");
 const ActiveCalls = @import("ActiveCalls.zig");
 const Engine = @import("Engine.zig");
 const enr = @import("identity/enr.zig");
+const Lookup = @import("Lookup.zig");
 const message = @import("wire/message.zig");
 const RoutingTable = @import("RoutingTable.zig");
 const types = @import("types.zig");
@@ -138,7 +139,14 @@ pub fn onEnrResponse(
     for (node_records) |*record| {
         if (!std.mem.eql(u8, &record.node_id, &call.peer.node_id)) continue;
         if (record.sequence <= known_sequence) continue;
-        core.routing.upsertVerified(peer, record, now_ms) catch {};
+        if (RoutingTable.recordHasAddress(record, peer.address)) {
+            core.routing.upsertVerified(peer, record, now_ms) catch {};
+            continue;
+        }
+        // The answer came from an endpoint the record no longer lists, so it proves nothing about
+        // the new one. The member moves there unverified and is not relayed until it answers.
+        const address = Lookup.discoveredAddress(record, core.ip_mode, peer.address) orelse continue;
+        core.routing.upsertInbound(&.{ .node_id = record.node_id, .address = address }, record) catch {};
     }
 }
 

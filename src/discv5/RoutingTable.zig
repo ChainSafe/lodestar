@@ -163,6 +163,7 @@ pub fn addKnown(self: *RoutingTable, peer: *const types.Endpoint, record: *const
 
 /// Admits or updates a peer from an authenticated inbound request. New entries are marked
 /// `.incoming` and left unverified (not relayed in FINDNODE) until they answer an outbound call.
+/// Revalidation also uses it to move a member to an endpoint its newer record lists.
 pub fn upsertInbound(
     self: *RoutingTable,
     peer: *const types.Endpoint,
@@ -183,8 +184,9 @@ pub fn upsertVerified(
     return self.upsert(peer, record, now_ms);
 }
 
-// `record` must have a verified signature and `peer` must have authenticated from an address in
-// it. An update whose new address has no quota left is a noop, as in geth:
+// `record` must have a verified signature and list the address of `peer`. With `verified_ms`, `peer`
+// must have answered from that address. An update whose new address has no quota left is a noop, as
+// in geth:
 // https://github.com/ethereum/go-ethereum/blob/0498c4c35bee32d7c3ed87a3d383fbd9845e5f7e/p2p/discover/table.go#L692-L698
 fn upsert(
     self: *RoutingTable,
@@ -489,7 +491,7 @@ fn validateNode(
     if (!peer.address.isUsable()) return error.InvalidRemoteRecord;
 }
 
-fn recordHasAddress(record: *const enr.Record, address: types.Address) bool {
+pub fn recordHasAddress(record: *const enr.Record, address: types.Address) bool {
     return switch (address) {
         .ip4 => |value| if (record.ip4) |ip|
             record.udp == value.port and std.mem.eql(u8, &ip, &value.octets)
