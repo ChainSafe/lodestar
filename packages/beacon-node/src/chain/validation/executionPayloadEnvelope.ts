@@ -5,7 +5,7 @@ import {
   getExecutionPayloadEnvelopeSignatureSet,
   isStatePostGloas,
 } from "@lodestar/state-transition";
-import {SignedExecutionPayloadEnvelope, ssz} from "@lodestar/types";
+import {SignedExecutionPayloadEnvelope, Slot, ssz} from "@lodestar/types";
 import {byteArrayEquals, toRootHex} from "@lodestar/utils";
 import {computeExecutionBlockHash} from "../../execution/engine/blockHash.js";
 import {
@@ -22,14 +22,30 @@ export async function validateApiExecutionPayloadEnvelope(
   chain: IBeaconChain,
   executionPayloadEnvelope: SignedExecutionPayloadEnvelope
 ): Promise<void> {
-  return validateExecutionPayloadEnvelope(chain, executionPayloadEnvelope);
+  return validateExecutionPayloadEnvelope(chain, executionPayloadEnvelope, getFinalizedEpochStartSlot(chain));
 }
 
 export async function validateGossipExecutionPayloadEnvelope(
   chain: IBeaconChain,
   executionPayloadEnvelope: SignedExecutionPayloadEnvelope
 ): Promise<void> {
-  return validateExecutionPayloadEnvelope(chain, executionPayloadEnvelope);
+  return validateExecutionPayloadEnvelope(chain, executionPayloadEnvelope, getFinalizedEpochStartSlot(chain));
+}
+
+/**
+ * Validate an envelope that was requested by root. Unlike on gossip, the one of the finalized block is accepted even if
+ * the finalized epoch started with empty slots: its payload is not finalized yet, and the blocks after it may build on
+ * it, such as after a checkpoint sync.
+ */
+export async function validateSyncExecutionPayloadEnvelope(
+  chain: IBeaconChain,
+  executionPayloadEnvelope: SignedExecutionPayloadEnvelope
+): Promise<void> {
+  return validateExecutionPayloadEnvelope(chain, executionPayloadEnvelope, chain.forkChoice.getFinalizedBlock().slot);
+}
+
+function getFinalizedEpochStartSlot(chain: IBeaconChain): Slot {
+  return computeStartSlotAtEpoch(chain.forkChoice.getFinalizedCheckpoint().epoch);
 }
 
 /**
@@ -76,7 +92,8 @@ export function validateGossipExecutionPayloadEnvelopeSerialized(
 
 async function validateExecutionPayloadEnvelope(
   chain: IBeaconChain,
-  executionPayloadEnvelope: SignedExecutionPayloadEnvelope
+  executionPayloadEnvelope: SignedExecutionPayloadEnvelope,
+  finalizedSlot: Slot
 ): Promise<void> {
   const envelope = executionPayloadEnvelope.message;
   const {payload} = envelope;
@@ -113,9 +130,7 @@ async function validateExecutionPayloadEnvelope(
     });
   }
 
-  // [IGNORE] The envelope is from a slot greater than or equal to the latest finalized slot -- i.e. validate that `payload.slotNumber >= compute_start_slot_at_epoch(store.finalized_checkpoint.epoch)`
-  const finalizedCheckpoint = chain.forkChoice.getFinalizedCheckpoint();
-  const finalizedSlot = computeStartSlotAtEpoch(finalizedCheckpoint.epoch);
+  // [IGNORE] The envelope is from a slot greater than or equal to the latest finalized slot -- i.e. on gossip validate that `payload.slotNumber >= compute_start_slot_at_epoch(store.finalized_checkpoint.epoch)`
   if (payload.slotNumber < finalizedSlot) {
     throw new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
       code: ExecutionPayloadEnvelopeErrorCode.BELONG_TO_FINALIZED_BLOCK,
@@ -227,13 +242,15 @@ async function validateExecutionPayloadEnvelope(
   // Get the block state to verify the payload against it and the builder's signature.
   const blockState = await chain.regen
     .getState(block.stateRoot, RegenCaller.validateGossipPayloadEnvelope)
-    .catch(() => {
-      throw new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
-        code: ExecutionPayloadEnvelopeErrorCode.UNKNOWN_BLOCK_STATE,
-        blockRoot: blockRootHex,
-        slot: payload.slotNumber,
-      });
+    // The anchor state is ahead of its block if the checkpoint epoch started with empty slots
+    .catch(() => chain.regen.getClosestHeadState(block));
+  if (blockState === null) {
+    throw new ExecutionPayloadEnvelopeError(GossipAction.IGNORE, {
+      code: ExecutionPayloadEnvelopeErrorCode.UNKNOWN_BLOCK_STATE,
+      blockRoot: blockRootHex,
+      slot: payload.slotNumber,
     });
+  }
   if (!isStatePostGloas(blockState)) {
     throw new Error(`Expected gloas+ state for execution payload envelope validation, got fork=${blockState.forkName}`);
   }
@@ -291,7 +308,8 @@ async function validateExecutionPayloadEnvelope(
   // [REJECT] The payload's block hash is computed correctly
   const timer = chain.metrics?.gossipExecutionPayloadEnvelope.blockHashTime.startTimer();
   const computedBlockHash = computeExecutionBlockHash(
-    blockState.forkName,
+    // Not the fork of the state, which can be ahead of the block
+    payloadInput.forkName,
     payload,
     envelope.parentBeaconBlockRoot,
     envelope.executionRequests
